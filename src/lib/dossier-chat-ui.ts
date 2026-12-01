@@ -21,6 +21,7 @@ import {
   calculateTrueSolarTime,
   formatTrueSolarClock,
 } from './ziwei/true-solar-time';
+import { normalizeChapterBody } from './ziwei/chapter-normalize';
 import {
   enforceCanonicalPalaceGroupHeadings,
   sanitizeAiVietnameseOutput,
@@ -259,6 +260,18 @@ export function sanitizeDossierChapterText(
   if (options?.invalidCitationIds && options.invalidCitationIds.length > 0) {
     cleaned = scrubInvalidCitationTags(cleaned, { invalidIds: options.invalidCitationIds });
   }
+  const normalizedMode = PALACE_GROUP_CHAPTER_IDS.has(chapterId)
+    ? 'palace_group'
+    : chapterId === 'year_2026' || chapterId === 'year_2027'
+      ? 'period'
+      : chapterId === 'horizon_5y' || chapterId === 'horizon_10y'
+        ? 'horizon'
+        : 'overview';
+  cleaned = normalizeChapterBody(cleaned, {
+    sectionId: chapterId,
+    chapterMode: normalizedMode,
+    chart,
+  });
   if (
     !options?.skipPeriodSiHuaCheck &&
     chart &&

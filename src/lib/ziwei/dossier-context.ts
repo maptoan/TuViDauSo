@@ -1062,8 +1062,8 @@ export function buildDossierSectionFactSheetVi(
         sectionId,
         titleVi: overview.titleVi,
         factSheetMarkdown: overview.factSheetMarkdown,
-        expectedMinWords: 900,
-        expectedMaxWords: 1100,
+        expectedMinWords: 1000,
+        expectedMaxWords: 1150,
       };
     }
     case 'palaces_core': {
@@ -1072,7 +1072,7 @@ export function buildDossierSectionFactSheetVi(
         sectionId,
         titleVi: grp.groupTitleVi,
         factSheetMarkdown: grp.factSheetMarkdown,
-        expectedMinWords: 950,
+        expectedMinWords: 1000,
         expectedMaxWords: 1100,
         palaceNamesVi: grp.palaces.map((p) => p.natalPalaceNameVi),
       };
@@ -1083,7 +1083,7 @@ export function buildDossierSectionFactSheetVi(
         sectionId,
         titleVi: grp.groupTitleVi,
         factSheetMarkdown: grp.factSheetMarkdown,
-        expectedMinWords: 950,
+        expectedMinWords: 1000,
         expectedMaxWords: 1100,
         palaceNamesVi: grp.palaces.map((p) => p.natalPalaceNameVi),
       };
@@ -1094,7 +1094,7 @@ export function buildDossierSectionFactSheetVi(
         sectionId,
         titleVi: grp.groupTitleVi,
         factSheetMarkdown: grp.factSheetMarkdown,
-        expectedMinWords: 950,
+        expectedMinWords: 1000,
         expectedMaxWords: 1100,
         palaceNamesVi: grp.palaces.map((p) => p.natalPalaceNameVi),
       };
@@ -1117,7 +1117,7 @@ export function buildDossierSectionFactSheetVi(
         titleVi: 'Đại Cục Tầm Nhìn 10 Năm (2026–2035)',
         factSheetMarkdown: `${horizon.compactMatrixMarkdown}\n\n${horizon.factSheetMarkdown}`,
         expectedMinWords: 1600,
-        expectedMaxWords: 1700,
+        expectedMaxWords: 1800,
         horizon,
       };
     }

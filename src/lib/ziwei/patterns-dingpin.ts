@@ -180,7 +180,7 @@ export const DING_PIN_GE: DingPinGe[] = [
       return sha.some(n => isXian(c, b, n));
     },
     why:
-      'Xét theo chuẩn thực tế thông hành: Mệnh Cung hội từ 2 sao trong Tứ Sát (Kình Dương, Đà La, Hỏa Tinh, Linh Tinh) trở lên và có ít nhất một sát tinh ở thế lạc hãm.',
+      'Xét theo chuẩn thực tế thông hành: Mệnh Cung hội từ 2 sao trong Tứ Sát (Kình Dương, Đà La, Hỏa Tinh, Linh Tinh) trở lên và có ít nhất một sao xấu ở thế lạc hãm.',
   },
   {
     no: 8,

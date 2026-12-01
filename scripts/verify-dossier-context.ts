@@ -186,12 +186,12 @@ async function runTests() {
 
     const corePrompt = buildStrictDossierSectionPrompt(adultChart, 'palaces_core');
     assert.ok(corePrompt.systemInstruction.includes('150–250 từ MỖI cung'));
-    assert.ok(corePrompt.systemInstruction.includes('950–1.100 từ'));
+    assert.ok(corePrompt.systemInstruction.includes('1.000–1.100 từ'));
     assert.ok(corePrompt.systemInstruction.includes('Mệnh Cung'));
     assert.ok(corePrompt.systemInstruction.includes('Giao Hữu') === false);
 
     const horizonPrompt = buildStrictDossierSectionPrompt(adultChart, 'horizon_10y');
-    assert.ok(horizonPrompt.systemInstruction.includes('1.600–1.700 từ'));
+    assert.ok(horizonPrompt.systemInstruction.includes('1.600–1.800 từ'));
     assert.ok(horizonPrompt.systemInstruction.includes('TUYỆT ĐỐI CẤM tự tính nhẩm'));
 
     const overLongExcerpt = 'A'.repeat(7_500);
@@ -846,7 +846,7 @@ async function runTests() {
       ['horizon_10y', h10Built.systemInstruction],
       ['period', periodBuilt.systemInstruction],
     ] as const) {
-      assert.ok(sys.includes('≤ 30 từ'), `${label}: thiếu chỉ thị P1 ≤ 30 từ`);
+      assert.ok(sys.includes('≤ 25 từ'), `${label}: thiếu chỉ thị P1 ≤ 25 từ`);
       assert.ok(sys.includes('≤ 60 từ'), `${label}: thiếu chỉ thị P1 ≤ 60 từ`);
       assert.ok(sys.includes('≤ 120 từ'), `${label}: thiếu chỉ thị P1 ≤ 120 từ`);
       assert.ok(sys.includes('≤ 100 từ'), `${label}: thiếu chỉ thị P5 mỗi gạch ≤ 100 từ`);
@@ -873,18 +873,18 @@ async function runTests() {
       assert.ok(groupBuilt.systemInstruction.includes('Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp'));
       assert.ok(groupBuilt.systemInstruction.includes('Mọi đoạn phi tinh của 12 cung BỎ hoàn toàn'));
       assert.ok(groupBuilt.systemInstruction.includes('150–250 từ MỖI cung'));
-      assert.ok(groupBuilt.systemInstruction.includes('950–1.100 từ'));
+      assert.ok(groupBuilt.systemInstruction.includes('1.000–1.100 từ'));
     }
 
     // Kiểm tra P5/P6/P9 + GAP-3/4/5/7 trên ch.1, ch.7, ch.8, kỳ hạn
-    assert.ok(ovBuilt.systemInstruction.includes('900–1.100 từ'));
+    assert.ok(ovBuilt.systemInstruction.includes('1.000–1.150 từ'));
     assert.equal(ovBuilt.systemInstruction.includes('Ngũ Hành Cục'), false, 'GAP-7: prompt ch.1 không chứa Ngũ Hành Cục');
     assert.ok(ovBuilt.systemInstruction.includes('Không lặp lại Kim Tứ Cục / Mệnh Chủ / Thân Chủ'));
     assert.ok(h5Built.systemInstruction.includes('1.700–1.900 từ'));
     assert.ok(h5Built.systemInstruction.includes('Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn"'));
     assert.ok(h5Built.systemInstruction.includes('Mỗi khối năm nêu đủ 4 Hóa'));
     assert.ok(h5Built.systemInstruction.includes('mỗi Hóa đúng 1 câu văn xuôi ngắn (≤ 40 từ, không chứa Hóa khác, không bảng liệt kê)'));
-    assert.ok(h10Built.systemInstruction.includes('1.600–1.700 từ'));
+    assert.ok(h10Built.systemInstruction.includes('1.600–1.800 từ'));
     assert.ok(h10Built.systemInstruction.includes('chỉ viết 5 khối năm sau ch.7'));
     assert.ok(periodBuilt.systemInstruction.includes('1.000–1.300 từ'));
     assert.ok(periodBuilt.systemInstruction.includes('4 gạch đầu dòng'), 'D-1 P5: period có 4 gạch đầu dòng');
@@ -896,17 +896,17 @@ async function runTests() {
     }
 
     // GAP-6: expectedMinWords / expectedMaxWords khớp mục tiêu prompt
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMinWords, 900);
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMaxWords, 1100);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMinWords, 1000);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMaxWords, 1150);
     for (const gSec of ['palaces_core', 'palaces_family', 'palaces_social_health'] as const) {
       const gCtx = buildDossierSectionFactSheetVi(sample1977, gSec);
-      assert.equal(gCtx.expectedMinWords, 950);
+      assert.equal(gCtx.expectedMinWords, 1000);
       assert.equal(gCtx.expectedMaxWords, 1100);
     }
     assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_5y').expectedMinWords, 1700);
     assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_5y').expectedMaxWords, 1900);
     assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_10y').expectedMinWords, 1600);
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_10y').expectedMaxWords, 1700);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_10y').expectedMaxWords, 1800);
 
     // GAP-2 bổ sung: lá An (16/08/1995) & lá trẻ em (2024 chưa vào Đại Hạn) chỉ nạp Kỳ đúng quy tắc
     const an1995 = generateChart({

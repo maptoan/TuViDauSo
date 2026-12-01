@@ -1,5 +1,11 @@
 import type { ZiweiChart } from "../../src/lib/ziwei/types.ts";
 import { translatePalaceName } from "../../src/lib/ziwei/vi-i18n.ts";
+import {
+  ALL_PALACE_NAMES,
+  CH8_STAR_RE,
+  PALACE_TO_CHAPTER,
+  SECTION_EXPECTED_PALACES,
+} from "../../src/lib/ziwei/chapter-normalize.ts";
 import { countAuditWords } from "./verifier.ts";
 
 export interface ChapterStyleAuditOptions {
@@ -12,14 +18,39 @@ export interface ChapterStyleAuditOptions {
   expectedHorizon10yYears?: number[];
 }
 
+export interface R05MatchDetail {
+  term: string;
+  preview: string;
+}
+
+export interface R03ViolationDetail {
+  palace: string;
+  reason: string;
+}
+
+export interface KyLabelViolationDetail {
+  linePreview: string;
+  reason: string;
+}
+
+export interface RepeatedSentenceDetail {
+  sentence: string;
+  count: number;
+}
+
 export interface ChapterStyleAuditResult {
   openingWordCount: number;
+  openingPreview: string;
   r01Violations: number;
   maxSentenceWords: number;
   longSentenceCount: number;
+  longSentencePreviews: string[];
   maxParagraphWords: number;
   longParagraphCount: number;
   r03Violations: number;
+  r03ViolationDetails: R03ViolationDetail[];
+  r05Violations: number;
+  r05Matches: R05MatchDetail[];
   missingCh8Sections: number[];
   wordCount: number;
   isTooShort: boolean;
@@ -27,9 +58,12 @@ export interface ChapterStyleAuditResult {
   bracketTagCount: number;
   kyLinesS3: string[];
   allowedKyLines: number;
+  kyLabelViolations: KyLabelViolationDetail[];
   ch7HuaViolations: number;
   ch7HuaViolationDetails: Ch7HuaViolationDetail[];
   ch7TableYears: number[];
+  ch7R04Count: number;
+  repeatedSentenceViolations: RepeatedSentenceDetail[];
   ch8R04PassedCount: number;
   ch8R04ExpectedCount: number;
   ch8R04MissingYears: number[];
@@ -54,27 +88,8 @@ const CH1_TO_6_SECTIONS = new Set([
   "year_2027",
 ]);
 
-const PALACE_TO_CHAPTER: Record<string, number> = {
-  "Mệnh": 2,
-  "Quan Lộc": 2,
-  "Tài Bạch": 2,
-  "Thiên Di": 2,
-  "Phu Thê": 3,
-  "Tử Nữ": 3,
-  "Điền Trạch": 3,
-  "Phúc Đức": 3,
-  "Phụ Mẫu": 4,
-  "Huynh Đệ": 4,
-  "Giao Hữu": 4,
-  "Tật Ách": 4,
-};
-
 /**
  * C4 (Gói 4): Bộ đếm dòng Kỳ chuẩn duy nhất theo luật S3 (gap_supplement.py:66-78).
- * Rủi ro đã biết của bộ lọc S3:
- * - Điều kiện loại "bản mệnh" có thể loại nhầm dòng Kỳ thật nếu dòng đó có nhắc "Bản Mệnh Hóa...".
- * - Kiểm tra mức dòng có thể đếm thừa câu văn xuôi dài vô tình đủ 4 Hóa + "Đại Hạn",
- *   hoặc đếm thiếu nếu 4 Hóa được tách qua nhiều dòng.
  */
 export function extractKyLinesS3(text: string): string[] {
   const result: string[] = [];
@@ -101,18 +116,22 @@ export function extractKyLinesS3(text: string): string[] {
   return result;
 }
 
-function resolveDaXianKyTargets(chart?: ZiweiChart): {
+export function resolveDaXianKyTargets(chart?: ZiweiChart): {
   currentPalaceVi: string | null;
   currentChapter: number | null;
+  currentAgeRange: string | null;
   nextPalaceVi: string | null;
   nextChapter: number | null;
+  nextAgeRange: string | null;
 } {
   if (!chart || !Array.isArray(chart.daXians) || chart.daXians.length === 0) {
     return {
       currentPalaceVi: null,
       currentChapter: null,
+      currentAgeRange: null,
       nextPalaceVi: null,
       nextChapter: null,
+      nextAgeRange: null,
     };
   }
   const idx =
@@ -125,11 +144,21 @@ function resolveDaXianKyTargets(chart?: ZiweiChart): {
   const nxt = idx >= 0 && idx + 1 < chart.daXians.length ? chart.daXians[idx + 1] : null;
   const currentPalaceVi = cur ? translatePalaceName(cur.palaceName) : null;
   const nextPalaceVi = nxt ? translatePalaceName(nxt.palaceName) : null;
+  const currentAgeRange =
+    cur && typeof cur.startAge === "number" && typeof cur.endAge === "number"
+      ? `${cur.startAge}–${cur.endAge}`
+      : null;
+  const nextAgeRange =
+    nxt && typeof nxt.startAge === "number" && typeof nxt.endAge === "number"
+      ? `${nxt.startAge}–${nxt.endAge}`
+      : null;
   return {
     currentPalaceVi,
     currentChapter: currentPalaceVi ? (PALACE_TO_CHAPTER[currentPalaceVi] ?? null) : null,
+    currentAgeRange,
     nextPalaceVi,
     nextChapter: nextPalaceVi ? (PALACE_TO_CHAPTER[nextPalaceVi] ?? null) : null,
+    nextAgeRange,
   };
 }
 
@@ -157,6 +186,96 @@ function getAllowedKyLinesForSection(
   return allowed;
 }
 
+const PALACE_NAME_ALT = [...ALL_PALACE_NAMES]
+  .sort((a, b) => b.length - a.length)
+  .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .join("|");
+
+const KY_GOVERNING_PALACE_RE = new RegExp(
+  `(?:đóng[^\\n]*?tại\\s+(?:cung\\s+)?|chuyển\\s+dịch\\s+vào\\s+cung\\s+)(${PALACE_NAME_ALT})(?!\\p{L})`,
+  "iu",
+);
+
+function normalizePalaceAlias(name: string): string {
+  const n = name.trim();
+  if (n === "Mệnh") return "Mệnh Cung";
+  if (n === "Nô Bộc") return "Giao Hữu";
+  return n;
+}
+
+function measureKyLabelViolations(
+  kyLines: string[],
+  chart?: ZiweiChart,
+): KyLabelViolationDetail[] {
+  if (kyLines.length === 0 || !chart) return [];
+  const targets = resolveDaXianKyTargets(chart);
+  if (!targets.currentAgeRange && !targets.nextAgeRange && !targets.currentPalaceVi && !targets.nextPalaceVi) {
+    return [];
+  }
+  const violations: KyLabelViolationDetail[] = [];
+
+  for (const line of kyLines) {
+    const ageMatch = line.match(/(\d{1,3})\s*[–-]\s*(\d{1,3})\s*tuổi/u);
+    const extractedAge = ageMatch ? `${ageMatch[1]}–${ageMatch[2]}` : null;
+    const palaceMatch = line.match(KY_GOVERNING_PALACE_RE);
+    const extractedPalace = palaceMatch ? normalizePalaceAlias(palaceMatch[1]) : null;
+
+    const hasCurrentLabel = /hiện\s+tại/iu.test(line);
+    const hasNextLabel = /kế\s+tiếp/iu.test(line);
+
+    const curPalaceNorm = targets.currentPalaceVi ? normalizePalaceAlias(targets.currentPalaceVi) : null;
+    const nextPalaceNorm = targets.nextPalaceVi ? normalizePalaceAlias(targets.nextPalaceVi) : null;
+
+    if (hasCurrentLabel) {
+      if (extractedAge && targets.nextAgeRange && extractedAge === targets.nextAgeRange) {
+        violations.push({
+          linePreview: line.slice(0, 90),
+          reason: `Ghi nhãn "hiện tại" nhưng khoảng tuổi (${extractedAge}) là của Đại Hạn kế tiếp (hiện tại là ${targets.currentAgeRange ?? "không rõ"})`,
+        });
+        continue;
+      }
+      if (extractedPalace && nextPalaceNorm && extractedPalace === nextPalaceNorm && extractedPalace !== curPalaceNorm) {
+        violations.push({
+          linePreview: line.slice(0, 90),
+          reason: `Ghi nhãn "hiện tại" nhưng cung chủ quản (${extractedPalace}) là của Đại Hạn kế tiếp`,
+        });
+        continue;
+      }
+    }
+
+    if (hasNextLabel) {
+      if (extractedAge && targets.currentAgeRange && extractedAge === targets.currentAgeRange) {
+        violations.push({
+          linePreview: line.slice(0, 90),
+          reason: `Ghi nhãn "kế tiếp" nhưng khoảng tuổi (${extractedAge}) là của Đại Hạn hiện tại (kế tiếp là ${targets.nextAgeRange ?? "không rõ"})`,
+        });
+        continue;
+      }
+      if (extractedPalace && curPalaceNorm && extractedPalace === curPalaceNorm && extractedPalace !== nextPalaceNorm) {
+        violations.push({
+          linePreview: line.slice(0, 90),
+          reason: `Ghi nhãn "kế tiếp" nhưng cung chủ quản (${extractedPalace}) là của Đại Hạn hiện tại`,
+        });
+        continue;
+      }
+    }
+
+    if (
+      extractedAge &&
+      (targets.currentAgeRange || targets.nextAgeRange) &&
+      extractedAge !== targets.currentAgeRange &&
+      extractedAge !== targets.nextAgeRange
+    ) {
+      violations.push({
+        linePreview: line.slice(0, 90),
+        reason: `Khoảng tuổi (${extractedAge}) không khớp Đại Hạn hiện tại (${targets.currentAgeRange ?? "?"}) hay kế tiếp (${targets.nextAgeRange ?? "?"})`,
+      });
+    }
+  }
+
+  return violations;
+}
+
 function isNonProseLine(trimmed: string): boolean {
   if (!trimmed) return true;
   if (
@@ -166,6 +285,8 @@ function isNonProseLine(trimmed: string): boolean {
     trimmed.startsWith("- ") ||
     trimmed.startsWith("* ") ||
     trimmed === "---" ||
+    trimmed === "***" ||
+    trimmed === "___" ||
     /^\d+\.\s+\*\*/.test(trimmed)
   ) {
     return true;
@@ -173,7 +294,11 @@ function isNonProseLine(trimmed: string): boolean {
   return false;
 }
 
-function measureOpeningSentenceWords(text: string): number {
+function isStandaloneAnchorLine(trimmed: string): boolean {
+  return trimmed === "***" || trimmed === "---" || trimmed === "___";
+}
+
+function measureOpeningSentence(text: string): { words: number; preview: string } {
   const lines = text.split(/\r?\n/);
   let firstProse = "";
   for (const raw of lines) {
@@ -186,24 +311,25 @@ function measureOpeningSentenceWords(text: string): number {
       s.startsWith("|") ||
       s.startsWith("- ") ||
       s.startsWith("* ") ||
-      s === "---"
+      s === "---" ||
+      s === "***" ||
+      s === "___"
     ) {
       continue;
     }
     firstProse = s;
     break;
   }
-  if (!firstProse) return 0;
+  if (!firstProse) return { words: 0, preview: "" };
 
-  // Spec port TS: bỏ qua mảnh dẫn chỉ có 1–2 từ + dấu ? (vd "Vì sao? ...")
   const leadMatch = firstProse.match(/^([^.!?]+)\?\s+(.+)$/);
   if (leadMatch && countAuditWords(leadMatch[1]) <= 2) {
-    const nextSent = leadMatch[2].split(/[.!?]+/)[0] ?? "";
-    return countAuditWords(nextSent);
+    const nextSent = (leadMatch[2].split(/[.!?]+/)[0] ?? "").trim();
+    return { words: countAuditWords(nextSent), preview: nextSent.slice(0, 90) };
   }
 
-  const firstSent = firstProse.split(/[.!?]+/)[0] ?? "";
-  return countAuditWords(firstSent);
+  const firstSent = (firstProse.split(/[.!?]+/)[0] ?? "").trim();
+  return { words: countAuditWords(firstSent), preview: firstSent.slice(0, 90) };
 }
 
 const CH7_HUA_TERMS = ["Hóa Lộc", "Hóa Quyền", "Hóa Khoa", "Hóa Kỵ"] as const;
@@ -293,23 +419,151 @@ function measureCh7HuaViolations(text: string): {
   return { details, tableYears };
 }
 
-// Port danh sách tên sao từ verify_gates_190.py (R-04 ch.8)
-const CH8_STAR_RE = new RegExp(
-  "(Thiên (?:Cơ|Đồng|Lương|Phủ|Tướng|Việt|Khôi|Mã|Hình|Không|Hư|Sứ|Nguyệt|Tài|Thương)|" +
-    "Thái (?:Âm|Dương)|Vũ Khúc|Tử Vi|Tham Lang|Liêm Trinh|Phá Quân|Cự Môn|" +
-    "Văn (?:Xương|Khúc)|Tả Phù|Hữu Bật|Kình Dương|Đà La|Linh Tinh|Hỏa Tinh|" +
-    "Địa (?:Không|Kiếp)|Long Trì|Giải Thần|Thiên (?:Khốc|Phúc)|Đài Phụ|Long Đức|" +
-    "Phó (?:Tuần|Triệt)|Triệt Không|Tuần Không|Hoa Cái|Tam Đài|Bát Tọa|Phong Cáo|" +
-    "Phi Liêm|Phá Toái)",
-);
+const PALACE_RE_CASE_SENSITIVE = new RegExp(`(?:${PALACE_NAME_ALT})`, "u");
+
+/**
+ * T7: Đo R-04 ch.7 sao đúng script cổng (mục 3. / Điểm rơi và mục 4. / Chiến lược).
+ */
+export function measureCh7R04(text: string): number {
+  const s3Match = text.match(
+    /^###\s*[^\n]*(?:3\.|Điểm rơi)[^\n]*\n([\s\S]*?)(?=^###\s|^##\s|(?![\s\S]))/imu,
+  );
+  const s4Match = text.match(
+    /^###\s*[^\n]*(?:4\.|Chiến lược)[^\n]*\n([\s\S]*?)(?=^###\s|^##\s|(?![\s\S]))/imu,
+  );
+  const scopes = [s3Match?.[1] ?? "", s4Match?.[1] ?? ""].filter(Boolean);
+  let count = 0;
+  for (const scope of scopes) {
+    const sents = scope
+      .split(/[.!?]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const sent of sents) {
+      if (CH8_STAR_RE.test(sent) && PALACE_RE_CASE_SENSITIVE.test(sent)) {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+const R05_PATTERNS: ReadonlyArray<{ term: string; re: RegExp }> = [
+  { term: "phi tinh", re: /(?<!\p{L})(?<!thị )phi tinh(?!\p{L})/giu },
+  {
+    term: "tự hóa",
+    re: /(?<!\p{L})tự hóa(?!\p{L})(?!\s+giải)(?!\s+(?:Lộc|Quyền|Khoa|Kỵ)(?!\p{L}))/giu,
+  },
+  { term: "cát tinh", re: /(?<!\p{L})cát tinh(?!\p{L})/giu },
+  { term: "sát tinh", re: /(?<!\p{L})sát tinh(?!\p{L})/giu },
+];
+
+function measureR05Violations(text: string): R05MatchDetail[] {
+  const matches: R05MatchDetail[] = [];
+  for (const { term, re } of R05_PATTERNS) {
+    for (const m of text.matchAll(re)) {
+      const idx = m.index ?? 0;
+      const start = Math.max(0, idx - 30);
+      const end = Math.min(text.length, idx + m[0].length + 50);
+      const preview = text.slice(start, end).replace(/\s+/g, " ").trim().slice(0, 90);
+      matches.push({ term, preview });
+    }
+  }
+  return matches;
+}
+
+function measureR03Violations(
+  normalized: string,
+  sectionId?: string,
+): { count: number; details: R03ViolationDetail[] } {
+  const headingRe = /^### (Cung [^\n]+)\n(?:\n)?(\*\*.+?\*\*)/gmu;
+  const headingOnlyRe = /^### (Cung [^\n]+)/gmu;
+
+  const expectedRaw =
+    sectionId && SECTION_EXPECTED_PALACES[sectionId]
+      ? SECTION_EXPECTED_PALACES[sectionId]
+      : null;
+
+  if (!expectedRaw) {
+    let count = 0;
+    const details: R03ViolationDetail[] = [];
+    for (const m of normalized.matchAll(headingRe)) {
+      const conclusion = m[2].replace(/\*/g, "");
+      const wc = countAuditWords(conclusion);
+      if (wc > 40) {
+        count += 1;
+        details.push({ palace: m[1], reason: `kết luận dài ${wc} từ (> 40)` });
+      }
+    }
+    return { count, details };
+  }
+
+  // Gộp alias "Mệnh" và "Mệnh Cung" thành 1 cung phân biệt
+  const distinctExpected = Array.from(
+    new Set(expectedRaw.map((p) => normalizePalaceAlias(p))),
+  );
+
+  const foundConclusionByPalace = new Map<string, number>();
+  const foundHeadingPalaces = new Set<string>();
+
+  for (const m of normalized.matchAll(headingOnlyRe)) {
+    const between = m[1].replace(/^Cung\s+/u, "").split("(")[0]?.trim() ?? "";
+    const norm = normalizePalaceAlias(between);
+    if (norm) foundHeadingPalaces.add(norm);
+  }
+
+  for (const m of normalized.matchAll(headingRe)) {
+    const between = m[1].replace(/^Cung\s+/u, "").split("(")[0]?.trim() ?? "";
+    const norm = normalizePalaceAlias(between);
+    const conclusion = m[2].replace(/\*/g, "");
+    const wc = countAuditWords(conclusion);
+    if (norm && !foundConclusionByPalace.has(norm)) {
+      foundConclusionByPalace.set(norm, wc);
+    }
+  }
+
+  const details: R03ViolationDetail[] = [];
+  for (const palace of distinctExpected) {
+    if (!foundHeadingPalaces.has(palace)) {
+      details.push({ palace, reason: "thiếu tiêu đề ### Cung" });
+      continue;
+    }
+    const wc = foundConclusionByPalace.get(palace);
+    if (wc === undefined) {
+      details.push({
+        palace,
+        reason: "thiếu dòng kết luận in đậm 1 dòng ngay dưới tiêu đề",
+      });
+      continue;
+    }
+    if (wc > 40) {
+      details.push({ palace, reason: `kết luận dài ${wc} từ (> 40)` });
+    }
+  }
+
+  return { count: details.length, details };
+}
+
+function measureRepeatedSentences(proseSentences: string[]): RepeatedSentenceDetail[] {
+  const counts = new Map<string, number>();
+  for (const sent of proseSentences) {
+    const cleaned = sent.replace(/\s+/g, " ").trim();
+    if (countAuditWords(cleaned) < 8) continue;
+    counts.set(cleaned, (counts.get(cleaned) ?? 0) + 1);
+  }
+  const result: RepeatedSentenceDetail[] = [];
+  for (const [sentence, count] of counts.entries()) {
+    if (count >= 3) {
+      result.push({ sentence: sentence.slice(0, 90), count });
+    }
+  }
+  return result;
+}
 
 function resolveExpectedHorizon10yYears(options?: ChapterStyleAuditOptions): number[] {
   if (Array.isArray(options?.expectedHorizon10yYears)) {
     return options.expectedHorizon10yYears;
   }
   if (!options?.chart) return [];
-  // Công thức: horizon_10y trong dossier-context.ts dùng khung 2026–2035;
-  // nửa sau thập kỷ là 5 năm [startYear + 5 .. startYear + 9] = [2031..2035].
   return [2031, 2032, 2033, 2034, 2035];
 }
 
@@ -320,7 +574,6 @@ function measureCh8R04(
   if (expectedYears.length === 0) {
     return { passedCount: 0, expectedCount: 0, missingYears: [] };
   }
-  // Phạm vi kiểm tra giới hạn ở §3 ch.8 (hoặc toàn văn bản nếu không tìm thấy tiêu đề §3)
   const s3Match = text.match(/^###\s*3\.[^\n]*\n([\s\S]*?)(?=^###\s|^##\s|(?![\s\S]))/m);
   const scopeText = s3Match ? s3Match[1] : text;
   let passedCount = 0;
@@ -367,58 +620,78 @@ export function auditChapterStyle(
   const normalized = (text || "").normalize("NFC");
   const lines = normalized.split(/\r?\n/);
 
-  const openingWordCount = measureOpeningSentenceWords(normalized);
+  const opening = measureOpeningSentence(normalized);
+  const openingWordCount = opening.words;
+  const openingPreview = opening.preview;
   const r01Violations = openingWordCount > 30 ? 1 : 0;
 
   const proseLines: string[] = [];
-  const paragraphs: string[] = [];
+  const paragraphs: Array<{ text: string; anchorOffset: number }> = [];
   let currentPara: string[] = [];
+  let pendingAnchorOffset = 0;
 
   for (const raw of lines) {
     const s = raw.trim();
+    if (isStandaloneAnchorLine(s)) {
+      if (currentPara.length > 0) {
+        paragraphs.push({ text: currentPara.join(" "), anchorOffset: pendingAnchorOffset });
+        currentPara = [];
+        pendingAnchorOffset = 0;
+      }
+      pendingAnchorOffset = 1;
+      continue;
+    }
     if (!s || isNonProseLine(s)) {
       if (currentPara.length > 0) {
-        paragraphs.push(currentPara.join(" "));
+        paragraphs.push({ text: currentPara.join(" "), anchorOffset: pendingAnchorOffset });
         currentPara = [];
+        pendingAnchorOffset = 0;
       }
+      if (s) pendingAnchorOffset = 0;
       continue;
     }
     proseLines.push(s);
     currentPara.push(s);
   }
   if (currentPara.length > 0) {
-    paragraphs.push(currentPara.join(" "));
+    paragraphs.push({ text: currentPara.join(" "), anchorOffset: pendingAnchorOffset });
   }
 
   const prose = proseLines.join(" ");
   const sentences = prose
+    .replace(/(\d)\.(\d)/g, "$1\u0000$2")
     .split(/[.!?…]+/)
-    .map((x) => x.trim())
+    .map((x) => x.replace(/\u0000/g, ".").trim())
     .filter(Boolean);
 
   let maxSentenceWords = 0;
   let longSentenceCount = 0;
+  const longSentencePreviews: string[] = [];
   for (const sent of sentences) {
     const wc = countAuditWords(sent);
     if (wc > maxSentenceWords) maxSentenceWords = wc;
-    if (wc > 60) longSentenceCount += 1;
+    if (wc > 60) {
+      longSentenceCount += 1;
+      if (longSentencePreviews.length < 3) {
+        longSentencePreviews.push(sent.slice(0, 90));
+      }
+    }
   }
 
   let maxParagraphWords = 0;
   let longParagraphCount = 0;
   for (const para of paragraphs) {
-    const wc = countAuditWords(para);
+    const wc = countAuditWords(para.text) + para.anchorOffset;
     if (wc > maxParagraphWords) maxParagraphWords = wc;
     if (wc > 120) longParagraphCount += 1;
   }
 
-  let r03Violations = 0;
-  for (const m of normalized.matchAll(/^### (Cung [^\n]+)\n(?:\n)?(\*\*.+?\*\*)/gmu)) {
-    const conclusion = m[2].replace(/\*/g, "");
-    if (countAuditWords(conclusion) > 40) {
-      r03Violations += 1;
-    }
-  }
+  const r03 = measureR03Violations(normalized, options?.sectionId);
+  const r03Violations = r03.count;
+  const r03ViolationDetails = r03.details;
+
+  const r05Matches = measureR05Violations(normalized);
+  const r05Violations = r05Matches.length;
 
   const missingCh8Sections =
     options?.sectionId === "horizon_10y" ? measureMissingCh8Sections(normalized) : [];
@@ -434,12 +707,20 @@ export function auditChapterStyle(
   const kyLinesS3 = isCh1To6 ? extractKyLinesS3(normalized) : [];
   const allowedKyLines = getAllowedKyLinesForSection(options?.sectionId, options?.chart);
   const extraKyLines = Math.max(0, kyLinesS3.length - allowedKyLines);
+  const kyLabelViolations = isCh1To6
+    ? measureKyLabelViolations(kyLinesS3, options?.chart)
+    : [];
 
-  const ch7Hua =
-    options?.sectionId === "horizon_5y"
-      ? measureCh7HuaViolations(normalized)
-      : { details: [], tableYears: [] };
+  const isHorizon5y = options?.sectionId === "horizon_5y";
+  const ch7Hua = isHorizon5y
+    ? measureCh7HuaViolations(normalized)
+    : { details: [], tableYears: [] };
   const ch7HuaViolations = ch7Hua.details.length;
+  const ch7R04Count = isHorizon5y ? measureCh7R04(normalized) : 0;
+  const ch7R04Failed = isHorizon5y && ch7R04Count < 2;
+  const repeatedSentenceViolations = isHorizon5y
+    ? measureRepeatedSentences(sentences)
+    : [];
 
   const expectedCh8Years =
     options?.sectionId === "horizon_10y" ? resolveExpectedHorizon10yYears(options) : [];
@@ -454,14 +735,22 @@ export function auditChapterStyle(
     isTooShort && typeof options?.expectedMinWords === "number"
       ? options.expectedMinWords - wordCount
       : 0;
-  const shortPenalty = shortDeficit === 0 ? 0 : shortDeficit <= 50 ? 3 : 5;
+  const shortPenalty =
+    shortDeficit === 0 ? 0 : Math.min(10, Math.ceil(shortDeficit / 50));
+
+  const r05Penalty = Math.min(12, r05Violations * 3);
+  const ch7R04Penalty = ch7R04Failed ? 3 : 0;
 
   const styleScore =
     missingCh8Sections.length * 10 +
     extraKyLines * 5 +
+    kyLabelViolations.length * 5 +
     shortPenalty +
+    r05Penalty +
     ch7HuaViolations * 3 +
     ch7Hua.tableYears.length * 3 +
+    ch7R04Penalty +
+    repeatedSentenceViolations.length * 3 +
     ch8R04Violations * 3 +
     (longSentenceCount + longParagraphCount) * 3 +
     (r01Violations + r03Violations) * 2;
@@ -469,21 +758,30 @@ export function auditChapterStyle(
   const passed =
     r01Violations === 0 &&
     r03Violations === 0 &&
+    r05Violations === 0 &&
     extraKyLines === 0 &&
+    kyLabelViolations.length === 0 &&
     !isTooShort &&
     ch7HuaViolations === 0 &&
     ch7Hua.tableYears.length === 0 &&
+    !ch7R04Failed &&
+    repeatedSentenceViolations.length === 0 &&
     !ch8R04Failed &&
     styleScore <= 3;
 
   return {
     openingWordCount,
+    openingPreview,
     r01Violations,
     maxSentenceWords,
     longSentenceCount,
+    longSentencePreviews,
     maxParagraphWords,
     longParagraphCount,
     r03Violations,
+    r03ViolationDetails,
+    r05Violations,
+    r05Matches,
     missingCh8Sections,
     wordCount,
     isTooShort,
@@ -491,9 +789,12 @@ export function auditChapterStyle(
     bracketTagCount,
     kyLinesS3,
     allowedKyLines,
+    kyLabelViolations,
     ch7HuaViolations,
     ch7HuaViolationDetails: ch7Hua.details,
     ch7TableYears: ch7Hua.tableYears,
+    ch7R04Count,
+    repeatedSentenceViolations,
     ch8R04PassedCount: ch8R04.passedCount,
     ch8R04ExpectedCount: ch8R04.expectedCount,
     ch8R04MissingYears: ch8R04.missingYears,
@@ -508,13 +809,20 @@ export function buildStyleRetryAddendum(
 ): string {
   const issues: string[] = [];
   if (audit.r01Violations > 0) {
+    const previewNote = audit.openingPreview
+      ? ` (đoạn đầu: "${audit.openingPreview}...")`
+      : "";
     issues.push(
-      `- Câu mở đầu chương đang dài ${audit.openingWordCount} từ (> 30 từ): rút ngắn câu mở đầu xuống ≤ 30 từ, đi thẳng kết luận.`,
+      `- Câu mở đầu chương đang dài ${audit.openingWordCount} từ (> 30 từ)${previewNote}: rút ngắn câu mở đầu xuống ≤ 25 từ, mở bằng kết luận.`,
     );
   }
   if (audit.longSentenceCount > 0) {
+    const previews =
+      audit.longSentencePreviews.length > 0
+        ? ` — ví dụ: ${audit.longSentencePreviews.map((p) => `"${p}..."`).join("; ")}`
+        : "";
     issues.push(
-      `- Có ${audit.longSentenceCount} câu vượt 60 từ (dài nhất ${audit.maxSentenceWords} từ): tách các câu dài thành câu ngắn ≤ 60 từ.`,
+      `- Có ${audit.longSentenceCount} câu vượt 60 từ (dài nhất ${audit.maxSentenceWords} từ)${previews}: tách các câu dài thành câu ngắn ≤ 60 từ.`,
     );
   }
   if (audit.longParagraphCount > 0) {
@@ -523,8 +831,21 @@ export function buildStyleRetryAddendum(
     );
   }
   if (audit.r03Violations > 0) {
+    const detailStr =
+      audit.r03ViolationDetails.length > 0
+        ? ` (${audit.r03ViolationDetails.map((d) => `${d.palace}: ${d.reason}`).join("; ")})`
+        : "";
     issues.push(
-      `- Có ${audit.r03Violations} dòng kết luận in đậm ngay dưới tiêu đề cung vượt 40 từ: rút gọn mỗi dòng kết luận cung xuống ≤ 40 từ.`,
+      `- Có ${audit.r03Violations} cung vi phạm R-03${detailStr}: mỗi cung phải có tiêu đề \`### Cung <Tên Cung> (<Can Chi>)\` và đúng 1 dòng kết luận in đậm ≤ 40 từ ngay dưới tiêu đề.`,
+    );
+  }
+  if (audit.r05Violations > 0) {
+    const r05List = audit.r05Matches
+      .slice(0, 4)
+      .map((m) => `${m.term} ("${m.preview}")`)
+      .join("; ");
+    issues.push(
+      `- Còn ${audit.r05Violations} thuật ngữ cấm R-05 (${r05List}): thay "cát tinh/sát tinh" bằng "sao tốt/sao xấu"; bỏ "phi tinh"; "tự hóa" chỉ dùng dạng chuẩn (<Sao> tự hóa <Hóa>) hoặc đổi sang "tự phát động".`,
     );
   }
   if (
@@ -563,6 +884,15 @@ export function buildStyleRetryAddendum(
       `- Chương này có ${audit.kyLinesS3.length} dòng Kỳ đủ 4 Hóa Đại Hạn (vượt mức cho phép ${audit.allowedKyLines}): chỉ giữ dòng Kỳ Đại Hạn hiện tại ở đúng chương cung Đại Hạn hiện tại (${curDesc}) và dòng Kỳ Đại Hạn kế tiếp ở đúng chương cung Đại Hạn kế tiếp (${nextDesc}); KHÔNG viết dòng Kỳ ở ch.1 §3 hay các chương khác (cần bỏ: ${extraPreviews}).`,
     );
   }
+  if (audit.kyLabelViolations.length > 0) {
+    const targets = resolveDaXianKyTargets(options?.chart);
+    const curInfo = `${targets.currentPalaceVi ?? "?"} (${targets.currentAgeRange ?? "?"} tuổi)`;
+    const nextInfo = `${targets.nextPalaceVi ?? "?"} (${targets.nextAgeRange ?? "?"} tuổi)`;
+    const reasons = audit.kyLabelViolations.map((v) => v.reason).join("; ");
+    issues.push(
+      `- Sai nhãn hoặc khoảng tuổi dòng Kỳ Đại Hạn (${reasons}): Đại Hạn hiện tại đúng là ${curInfo}, Đại Hạn kế tiếp đúng là ${nextInfo}.`,
+    );
+  }
   if (audit.ch7TableYears.length > 0) {
     issues.push(
       `- Khối năm ch.7 (${audit.ch7TableYears.join(", ")}) có bảng "| ... |": bỏ hoàn toàn bảng liệt kê trong các khối #### Năm YYYY, viết bằng văn xuôi.`,
@@ -580,13 +910,44 @@ export function buildStyleRetryAddendum(
       `- Vi phạm luật 4 câu Hóa khối năm ch.7 (${descList.join(" | ")}): mỗi khối năm viết đủ 4 câu Hóa thành 2 đoạn (mỗi đoạn 2 câu, cách nhau bằng dòng trống, mỗi đoạn ≤ 120 từ), mỗi câu đúng 1 Hóa và ≤ 40 từ; CẤM nhắc Hóa khác trong mỗi câu Hóa kể cả trong ngoặc "(trùng …)" (trong ngoặc chỉ nêu tên cung); câu lý giải cuối khối viết thành đoạn riêng và KHÔNG nhắc lại tên Hóa nào.`,
     );
   }
+  if (options?.sectionId === "horizon_5y" && audit.ch7R04Count < 2) {
+    issues.push(
+      `- Mục 3 và mục 4 ch.7 mới có ${audit.ch7R04Count} câu nêu đủ tên sao + tên cung (cần tối thiểu 2): mỗi mục §3 và §4 phải có ít nhất 1 câu nêu rõ tên sao + tên cung cụ thể.`,
+    );
+  }
+  if (audit.repeatedSentenceViolations.length > 0) {
+    const repDesc = audit.repeatedSentenceViolations
+      .map((r) => `"${r.sentence}..." (${r.count} lần)`)
+      .join("; ");
+    issues.push(
+      `- Có câu văn xuôi lặp nguyên văn ≥ 3 lần (${repDesc}): diễn đạt đa dạng theo dữ kiện từng năm, cấm lặp boilerplate.`,
+    );
+  }
   if (
     (audit.isTooShort || audit.isTooLong) &&
     typeof options?.expectedMinWords === "number" &&
     typeof options?.expectedMaxWords === "number"
   ) {
+    let guidance = "";
+    if (audit.isTooShort) {
+      const deficit = options.expectedMinWords - audit.wordCount;
+      let sectionHint = "";
+      if (options.sectionId === "horizon_5y") {
+        sectionHint = "Mở rộng mục 3 và mục 4 bằng câu nêu tên sao và cung, CẤM đệm vào khối năm.";
+      } else if (
+        options.chapterMode === "palace_group" ||
+        (options.sectionId && options.sectionId.startsWith("palaces_"))
+      ) {
+        sectionHint = "Thêm câu giải thích vì-sao (sao + cung + tam phương) cho từng cung.";
+      } else if (options.sectionId === "chapter_overview") {
+        sectionHint = "Mở rộng mục 2 và mục 4.";
+      } else if (options.chapterMode === "period") {
+        sectionHint = "Mở rộng phân tích phần Tam Phương Tứ Chính.";
+      }
+      guidance = ` (thiếu ${deficit} từ). ${sectionHint}`;
+    }
     issues.push(
-      `- Độ dài chương hiện tại ${audit.wordCount} từ, cần điều chỉnh về khoảng ${options.expectedMinWords}–${options.expectedMaxWords} từ.`,
+      `- Độ dài chương hiện tại ${audit.wordCount} từ, cần điều chỉnh về khoảng ${options.expectedMinWords}–${options.expectedMaxWords} từ${guidance}`,
     );
   }
   if (issues.length === 0) return "";
