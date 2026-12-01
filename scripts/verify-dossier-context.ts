@@ -186,12 +186,12 @@ async function runTests() {
 
     const corePrompt = buildStrictDossierSectionPrompt(adultChart, 'palaces_core');
     assert.ok(corePrompt.systemInstruction.includes('150–250 từ MỖI cung'));
-    assert.ok(corePrompt.systemInstruction.includes('800–1.100 từ'));
+    assert.ok(corePrompt.systemInstruction.includes('950–1.100 từ'));
     assert.ok(corePrompt.systemInstruction.includes('Mệnh Cung'));
     assert.ok(corePrompt.systemInstruction.includes('Giao Hữu') === false);
 
     const horizonPrompt = buildStrictDossierSectionPrompt(adultChart, 'horizon_10y');
-    assert.ok(horizonPrompt.systemInstruction.includes('1.500–1.700 từ'));
+    assert.ok(horizonPrompt.systemInstruction.includes('1.600–1.700 từ'));
     assert.ok(horizonPrompt.systemInstruction.includes('TUYỆT ĐỐI CẤM tự tính nhẩm'));
 
     const overLongExcerpt = 'A'.repeat(7_500);
@@ -627,7 +627,7 @@ async function runTests() {
 
     // Z2 & Z4: prompt kỳ hạn chứa sàn 900–1.300 từ, tên sao+độ sáng, Không Kiếp, và KHÔNG hardcode 1977
     const periodPrompt = buildStrictPeriodAiPrompt(ctx2026, formatChartSummaryVi(sample1977), sample1977);
-    assert.ok(periodPrompt.systemInstruction.includes('900–1.300 từ'));
+    assert.ok(periodPrompt.systemInstruction.includes('1.000–1.300 từ'));
     assert.ok(periodPrompt.systemInstruction.includes('tên Hóa + tên sao + độ sáng'));
     assert.ok(periodPrompt.systemInstruction.includes('chỉ cặp Địa Không + Địa Kiếp'));
     assert.ok(
@@ -735,7 +735,7 @@ async function runTests() {
     const periodPromptZ4 = buildStrictPeriodAiPrompt(ctx2026Z2, formatChartSummaryVi(sample1977), sample1977);
     assert.ok(
       periodPromptZ4.systemInstruction.includes(
-        'viết 900–1.300 từ cho thân bài (không tính tiêu đề, dòng dữ kiện Tứ Hóa, khối tham chiếu); dừng luận giải khi đủ ý, không kéo dài thêm',
+        'viết 1.000–1.300 từ cho thân bài (không tính tiêu đề, dòng dữ kiện Tứ Hóa, khối tham chiếu); dừng luận giải khi đủ ý, không kéo dài thêm',
       ),
     );
     assert.ok(
@@ -871,22 +871,22 @@ async function runTests() {
       assert.ok(groupBuilt.systemInstruction.includes('kết luận in đậm'));
       assert.ok(groupBuilt.systemInstruction.includes('chỉ giữ nhãn [Đại hạn'));
       assert.ok(groupBuilt.systemInstruction.includes('Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp'));
-      assert.ok(groupBuilt.systemInstruction.includes('mọi đoạn phi tinh 11 cung còn lại BỎ'));
+      assert.ok(groupBuilt.systemInstruction.includes('Mọi đoạn phi tinh của 12 cung BỎ hoàn toàn'));
       assert.ok(groupBuilt.systemInstruction.includes('150–250 từ MỖI cung'));
-      assert.ok(groupBuilt.systemInstruction.includes('800–1.100 từ'));
+      assert.ok(groupBuilt.systemInstruction.includes('950–1.100 từ'));
     }
 
     // Kiểm tra P5/P6/P9 + GAP-3/4/5/7 trên ch.1, ch.7, ch.8, kỳ hạn
     assert.ok(ovBuilt.systemInstruction.includes('900–1.100 từ'));
     assert.equal(ovBuilt.systemInstruction.includes('Ngũ Hành Cục'), false, 'GAP-7: prompt ch.1 không chứa Ngũ Hành Cục');
     assert.ok(ovBuilt.systemInstruction.includes('Không lặp lại Kim Tứ Cục / Mệnh Chủ / Thân Chủ'));
-    assert.ok(h5Built.systemInstruction.includes('1.600–1.900 từ'));
+    assert.ok(h5Built.systemInstruction.includes('1.700–1.900 từ'));
     assert.ok(h5Built.systemInstruction.includes('Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn"'));
     assert.ok(h5Built.systemInstruction.includes('Mỗi khối năm nêu đủ 4 Hóa'));
     assert.ok(h5Built.systemInstruction.includes('mỗi Hóa đúng 1 câu văn xuôi ngắn (≤ 40 từ, không chứa Hóa khác, không bảng liệt kê)'));
-    assert.ok(h10Built.systemInstruction.includes('1.500–1.700 từ'));
+    assert.ok(h10Built.systemInstruction.includes('1.600–1.700 từ'));
     assert.ok(h10Built.systemInstruction.includes('chỉ viết 5 khối năm sau ch.7'));
-    assert.ok(periodBuilt.systemInstruction.includes('900–1.300 từ'));
+    assert.ok(periodBuilt.systemInstruction.includes('1.000–1.300 từ'));
     assert.ok(periodBuilt.systemInstruction.includes('4 gạch đầu dòng'), 'D-1 P5: period có 4 gạch đầu dòng');
 
     // GAP-4: Can năm vs Can Chi cung rõ ràng trên period, ch.7, ch.8
@@ -896,16 +896,16 @@ async function runTests() {
     }
 
     // GAP-6: expectedMinWords / expectedMaxWords khớp mục tiêu prompt
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMinWords, 750);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMinWords, 900);
     assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMaxWords, 1100);
     for (const gSec of ['palaces_core', 'palaces_family', 'palaces_social_health'] as const) {
       const gCtx = buildDossierSectionFactSheetVi(sample1977, gSec);
-      assert.equal(gCtx.expectedMinWords, 800);
+      assert.equal(gCtx.expectedMinWords, 950);
       assert.equal(gCtx.expectedMaxWords, 1100);
     }
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_5y').expectedMinWords, 1600);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_5y').expectedMinWords, 1700);
     assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_5y').expectedMaxWords, 1900);
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_10y').expectedMinWords, 1500);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_10y').expectedMinWords, 1600);
     assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_10y').expectedMaxWords, 1700);
 
     // GAP-2 bổ sung: lá An (16/08/1995) & lá trẻ em (2024 chưa vào Đại Hạn) chỉ nạp Kỳ đúng quy tắc

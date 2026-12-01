@@ -312,7 +312,7 @@ export function buildNatalOverviewFactSheetVi(chart: ZiweiChart): NatalOverviewF
     const luckys = p.stars.filter((s) => s.type === 'lucky').map((s) => translateStarName(s.name));
     const shas = p.stars.filter((s) => s.type === 'sha').map((s) => translateStarName(s.name));
     lines.push(
-      `• **[${item.roleLabel}] ${translatePalaceName(p.name)} (${VI_STEMS[p.stem]} ${VI_BRANCHES[p.branch]})**: Chính tinh ${pm.summaryVi} | Cát tinh: ${luckys.join(', ') || 'Không'} | Sát tinh: ${shas.join(', ') || 'Không'}`,
+      `• **[${item.roleLabel}] ${translatePalaceName(p.name)} (${VI_STEMS[p.stem]} ${VI_BRANCHES[p.branch]})**: Chính tinh ${pm.summaryVi} | sao tốt: ${luckys.join(', ') || 'Không'} | sao xấu: ${shas.join(', ') || 'Không'}`,
     );
   }
 
@@ -565,7 +565,7 @@ export function buildPalaceGroupFactSheetVi(
     lines.push(`• **Chức năng**: ${roleDescVi}`);
     lines.push(`• **Chính tinh**: **${majorsInfo.summaryVi}**${lendingNoteVi}`);
     lines.push(
-      `• **Cát tinh / Trợ tinh**: ${luckyStarsVi.join(', ') || 'Không'} | **Sát tinh**: ${shaStarsVi.join(', ') || 'Không'} | **Tạp diệu**: ${minorStarsVi.join(', ') || 'Không'}`,
+      `• **Sao tốt / Trợ tinh**: ${luckyStarsVi.join(', ') || 'Không'} | **Sao xấu**: ${shaStarsVi.join(', ') || 'Không'} | **Tạp diệu**: ${minorStarsVi.join(', ') || 'Không'}`,
     );
     lines.push(
       `• **Tam Phương Tứ Chính**: Đối cung **${detail.tamPhuongTuChinh.xungChieu}** | Tam hợp **${detail.tamPhuongTuChinh.tamHopA}** & **${detail.tamPhuongTuChinh.tamHopB}**`,
@@ -1062,7 +1062,7 @@ export function buildDossierSectionFactSheetVi(
         sectionId,
         titleVi: overview.titleVi,
         factSheetMarkdown: overview.factSheetMarkdown,
-        expectedMinWords: 750,
+        expectedMinWords: 900,
         expectedMaxWords: 1100,
       };
     }
@@ -1072,7 +1072,7 @@ export function buildDossierSectionFactSheetVi(
         sectionId,
         titleVi: grp.groupTitleVi,
         factSheetMarkdown: grp.factSheetMarkdown,
-        expectedMinWords: 800,
+        expectedMinWords: 950,
         expectedMaxWords: 1100,
         palaceNamesVi: grp.palaces.map((p) => p.natalPalaceNameVi),
       };
@@ -1083,7 +1083,7 @@ export function buildDossierSectionFactSheetVi(
         sectionId,
         titleVi: grp.groupTitleVi,
         factSheetMarkdown: grp.factSheetMarkdown,
-        expectedMinWords: 800,
+        expectedMinWords: 950,
         expectedMaxWords: 1100,
         palaceNamesVi: grp.palaces.map((p) => p.natalPalaceNameVi),
       };
@@ -1094,7 +1094,7 @@ export function buildDossierSectionFactSheetVi(
         sectionId,
         titleVi: grp.groupTitleVi,
         factSheetMarkdown: grp.factSheetMarkdown,
-        expectedMinWords: 800,
+        expectedMinWords: 950,
         expectedMaxWords: 1100,
         palaceNamesVi: grp.palaces.map((p) => p.natalPalaceNameVi),
       };
@@ -1105,7 +1105,7 @@ export function buildDossierSectionFactSheetVi(
         sectionId,
         titleVi: 'Chiến Lược Trung Hạn 5 Năm (2026–2030)',
         factSheetMarkdown: horizon.factSheetMarkdown,
-        expectedMinWords: 1600,
+        expectedMinWords: 1700,
         expectedMaxWords: 1900,
         horizon,
       };
@@ -1116,7 +1116,7 @@ export function buildDossierSectionFactSheetVi(
         sectionId,
         titleVi: 'Đại Cục Tầm Nhìn 10 Năm (2026–2035)',
         factSheetMarkdown: `${horizon.compactMatrixMarkdown}\n\n${horizon.factSheetMarkdown}`,
-        expectedMinWords: 1500,
+        expectedMinWords: 1600,
         expectedMaxWords: 1700,
         horizon,
       };

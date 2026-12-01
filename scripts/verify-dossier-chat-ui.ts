@@ -1985,14 +1985,17 @@ await runAsyncTest('[BRIEF 1.5.7 · ĐK-157-P02/P03] Luồng SSE A2: thắng ở
 
     opts.onMeta?.(fakeMeta);
     let text = '### Cung Mệnh\nNội dung lần 1 không có trích dẫn nguồn.';
+    const pad1000 = Array.from({ length: 20 }, () => Array.from({ length: 50 }, () => 'luận').join(' ') + '.').join('\n\n');
     if (scenario === 'win_dossier' && isPass2) {
-      text = `### Cung Mệnh\nLuận giải có ${dossierEntityHint} kèm trích dẫn chuẩn [Nguồn: ${sampleDossierEntry.id}].`;
+      text = `### Cung Mệnh\nLuận giải có ${dossierEntityHint} kèm trích dẫn chuẩn [Nguồn: ${sampleDossierEntry.id}].\n\n${pad1000}`;
     } else if (scenario === 'win_period') {
       text = isPass2
-        ? `### 1. Chủ Đề Kỳ Hạn\nPhân tích ${periodEntityHint} với mã nguồn hợp lệ [Nguồn: ${samplePeriodEntry.id}].`
+        ? `### 1. Chủ Đề Kỳ Hạn\nPhân tích ${periodEntityHint} với mã nguồn hợp lệ [Nguồn: ${samplePeriodEntry.id}].\n\n${pad1000}`
         : '### 1. Chủ Đề Kỳ Hạn\nLưu Niên lần 1 chưa gắn thẻ nguồn.';
-    } else if (scenario === 'tie_zero' && isPass2) {
-      text = '### Cung Mệnh\nLần 2 vẫn không có thẻ nguồn hợp lệ.';
+    } else if (scenario === 'tie_zero') {
+      text = isPass2
+        ? `### Cung Mệnh\nLần 2 vẫn không có thẻ nguồn hợp lệ.\n\n${pad1000}`
+        : `### Cung Mệnh\nNội dung lần 1 không có trích dẫn nguồn.\n\n${pad1000}`;
     }
     opts.onChunk?.(text);
     return fakeMeta;
@@ -3854,6 +3857,59 @@ runTest('[1.10.0 · TEST-24a] auditChapterStyle & chooseBetterAudit (R-01 lead-i
   });
   assert.equal(dLostCitation.winner, 'first');
   assert.equal(dLostCitation.reason, 'tied');
+
+  // S2: đếm từ ròng (gỡ thẻ [Nguồn: ...]), isTooShort (+3 <=50 / +5 >50), isTooLong không làm fail passed, tiebreaker điểm giữa
+  const tenWordsWithTags = 'Một hai ba bốn năm [Nguồn: CL-1] sáu bảy tám chín mười [Nguồn: NH-2].';
+  const netAuditShort = auditChapterStyle(tenWordsWithTags, {
+    sectionId: 'chapter_overview',
+    expectedMinWords: 70,
+    expectedMaxWords: 100,
+  });
+  assert.equal(netAuditShort.wordCount, 10);
+  assert.equal(netAuditShort.isTooShort, true);
+  assert.equal(netAuditShort.styleScore, 5);
+  assert.equal(netAuditShort.passed, false);
+
+  const netAuditSmallDeficit = auditChapterStyle(tenWordsWithTags, {
+    sectionId: 'chapter_overview',
+    expectedMinWords: 40,
+    expectedMaxWords: 100,
+  });
+  assert.equal(netAuditSmallDeficit.styleScore, 3);
+  const netAuditExact = auditChapterStyle(tenWordsWithTags, {
+    sectionId: 'chapter_overview',
+    expectedMinWords: 10,
+    expectedMaxWords: 12,
+  });
+  assert.equal(netAuditExact.isTooShort, false);
+  assert.equal(netAuditExact.passed, true);
+  const netAuditLong = auditChapterStyle(tenWordsWithTags, {
+    sectionId: 'chapter_overview',
+    expectedMinWords: 5,
+    expectedMaxWords: 8,
+  });
+  assert.equal(netAuditLong.isTooLong, true);
+  assert.equal(netAuditLong.passed, true);
+
+  const dTiebreak = chooseBetterAudit(makeAudit(['NH-1']), makeAudit(['NH-2']), words100, words100, {
+    firstStyleScore: 0,
+    retryStyleScore: 0,
+    firstWordCount: 820,
+    retryWordCount: 990,
+    expectedMinWords: 900,
+    expectedMaxWords: 1100,
+  });
+  assert.equal(dTiebreak.winner, 'retry');
+  assert.equal(dTiebreak.reason, 'closer_to_target_length');
+
+  // S4b: kết luận in đậm + mở cung gộp dòng (không dòng trống) bị tính chung 1 đoạn > 120 từ; tách dòng trống thì đạt
+  const mergedConclusion = `### Cung Mệnh (Kỷ Mão)\n**Kết luận ngắn gọn chỉ có hai mươi nhăm từ để mở đầu cho cung Mệnh của đương số trong giai đoạn này.**\n${Array.from({ length: 105 }, (_, i) => `chữ${i}`).join(' ')}.`;
+  const mergedAudit = auditChapterStyle(mergedConclusion, { sectionId: 'palaces_core' });
+  assert.equal(mergedAudit.longParagraphCount, 1);
+
+  const splitConclusion = `### Cung Mệnh (Kỷ Mão)\n**Kết luận ngắn gọn chỉ có hai mươi nhăm từ để mở đầu cho cung Mệnh của đương số trong giai đoạn này.**\n\n${Array.from({ length: 105 }, (_, i) => `chữ${i}`).join(' ')}.`;
+  const splitAudit = auditChapterStyle(splitConclusion, { sectionId: 'palaces_core' });
+  assert.equal(splitAudit.longParagraphCount, 0);
 });
 
 await runAsyncTest('[1.10.0 · TEST-24b] generateWithRetry trigger style & Ky line S3 retry', async () => {
@@ -3884,8 +3940,8 @@ await runAsyncTest('[1.10.0 · TEST-24b] generateWithRetry trigger style & Ky li
       return {
         rawText:
           attemptIndex === 0
-            ? `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n${longSentence}\n${kyLine}`
-            : `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n${Array.from({ length: 40 }, (_, i) => `từ${i}`).join(' ')}. ${Array.from({ length: 40 }, (_, i) => `ngữ${i}`).join(' ')}.`,
+            ? `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n${longSentence}\n${kyLine}\n${kyLine}`
+            : `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n\n${Array.from({ length: 15 }, (_, i) => `mở${i}`).join(' ')}. ${Array.from({ length: 45 }, (_, i) => `từ${i}`).join(' ')}. ${Array.from({ length: 45 }, (_, i) => `ngữ${i}`).join(' ')}.`,
         wasInterrupted: false,
       };
     },
@@ -3895,6 +3951,37 @@ await runAsyncTest('[1.10.0 · TEST-24b] generateWithRetry trigger style & Ky li
   assert.equal(res.replacedFromInitial, true);
   assert.ok(seenPrompt.includes('YÊU CẦU SỬA VĂN PHONG & CẤU TRÚC'));
   assert.ok(seenPrompt.includes('dòng Kỳ đủ 4 Hóa Đại Hạn'));
+
+  // S4a: cho phép tối đa 2 lượt retry style trong khung maxRetries = 2 (bỏ khóa !usedStyleRetry)
+  const twoStyleRes = await generateWithRetry({
+    basePrompt: 'Prompt ch.2',
+    citationRetryAddendum: '',
+    allowedEntries: [],
+    verifyOptions: { chart: chart1977, sectionId: 'palaces_core', chapterMode: 'palace_group' },
+    chapterMode: 'palace_group',
+    maxRetries: 2,
+    executeAttempt: async ({ attemptIndex }) => {
+      if (attemptIndex === 0) {
+        return {
+          rawText: `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n\n${longSentence}\n${kyLine}\n${kyLine}`,
+          wasInterrupted: false,
+        };
+      }
+      if (attemptIndex === 1) {
+        return {
+          rawText: `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n\n${longSentence}`,
+          wasInterrupted: false,
+        };
+      }
+      return {
+        rawText: `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n\n${Array.from({ length: 15 }, (_, i) => `mở${i}`).join(' ')}. ${Array.from({ length: 45 }, (_, i) => `từ${i}`).join(' ')}. ${Array.from({ length: 45 }, (_, i) => `ngữ${i}`).join(' ')}.`,
+        wasInterrupted: false,
+      };
+    },
+  });
+  assert.equal(twoStyleRes.retryCount, 2);
+  assert.deepEqual(twoStyleRes.retryReasons, ['style', 'style']);
+  assert.equal(twoStyleRes.replacedFromInitial, true);
 });
 
 runTest('[1.10.0 · TEST-24c] B1 cắt can năm tiêu đề ch.8 khi xuất & R-06 khử lặp nhãn độ sáng', () => {
@@ -3907,6 +3994,182 @@ runTest('[1.10.0 · TEST-24c] B1 cắt can năm tiêu đề ch.8 khi xuất & R-
   const deduped = dedupeBrightnessLabelsInChapter(dupBrightness);
   assert.equal((deduped.match(/Thiên Cơ \[Đắc\]/g) ?? []).length, 1);
   assert.equal((deduped.match(/Thái Âm \[Vượng\]/g) ?? []).length, 1);
+});
+
+await runAsyncTest('[1.10.1 · TEST-25a] CH-03 horizon_5y audit, bỏ qua dòng • và **...**, tách 2 đoạn Hóa + lý giải', async () => {
+  const chart1977 = generateChart({
+    name: 'Mẫu 1977',
+    year: 1977,
+    month: 7,
+    day: 26,
+    hour: 5,
+    gender: 'male',
+    longitude: 105.85,
+    city: 'Hà Nội',
+  });
+
+  // Fixture 1: dòng • và **...** chứa Hóa KHÔNG được tính vào CH-03; câu văn xuôi vẫn đạt CH-03 và longParagraphCount === 0
+  const cleanYearBlock = [
+    '### 1. Tổng quan trung hạn',
+    'Đương số bước vào giai đoạn chuyển trục rõ rệt từ năm 2026.',
+    '### 2. Nhịp từng năm',
+    '#### Năm 2026 (50 tuổi âm lịch)',
+    '• Thiên Cơ Hóa Lộc (ghi chú danh mục, không tính văn xuôi).',
+    '**Lưu ý: Hóa Lộc, Hóa Quyền, Hóa Khoa, Hóa Kỵ đều cần theo dõi.**',
+    'Thái Âm Hóa Lộc tại Cung Lưu Tài Bạch (Canh Tuất), trùng bản mệnh Điền Trạch [Nguồn: CL-TEST-1]. Thiên Đồng Hóa Quyền tại Cung Lưu Mệnh (Nhâm Dần), trùng bản mệnh Mệnh.',
+    '',
+    'Thiên Cơ Hóa Khoa tại Cung Lưu Quan Lộc (Bính Ngọ), trùng bản mệnh Quan Lộc. Cự Môn Hóa Kỵ tại Cung Lưu Thiên Di (Mậu Thân), trùng bản mệnh Thiên Di.',
+    '',
+    'Sự dịch chuyển nguồn lực diễn ra từ tốn nhờ thế tam hợp vững vàng và sao tốt nâng đỡ.',
+  ].join('\n');
+
+  const cleanAudit = auditChapterStyle(cleanYearBlock, {
+    sectionId: 'horizon_5y',
+    chart: chart1977,
+  });
+  assert.equal(cleanAudit.ch7HuaViolations, 0);
+  assert.equal(cleanAudit.longParagraphCount, 0);
+  assert.equal(cleanAudit.passed, true);
+
+  // Fixture 2: trượt CH-03 theo cơ chế thật (Lộc xuất hiện 3 câu: câu Lộc + ngoặc lồng ở Quyền + câu lý giải cuối khối)
+  const badAttempt0 = [
+    '### 1. Tổng quan trung hạn',
+    'Đương số bước vào giai đoạn chuyển trục rõ rệt từ năm 2026.',
+    '### 2. Nhịp từng năm',
+    '#### Năm 2026 (50 tuổi âm lịch)',
+    'Thái Âm Hóa Lộc tại Cung Lưu Tài Bạch (Canh Tuất), trùng bản mệnh Điền Trạch. Thiên Đồng Hóa Quyền tại Cung Lưu Mệnh (Nhâm Dần) (trùng Thiên Cơ Hóa Lộc). Thiên Cơ Hóa Khoa tại Cung Lưu Quan Lộc (Bính Ngọ). Cự Môn Hóa Kỵ tại Cung Lưu Thiên Di (Mậu Thân).',
+    '',
+    'Áp lực tài chính mở ra cơ hội mới nhờ Thái Âm Hóa Lộc và Thiên Đồng Hóa Quyền.',
+  ].join('\n');
+
+  let seenPrompt = '';
+  const res = await generateWithRetry({
+    basePrompt: 'Prompt ch.7',
+    citationRetryAddendum: '',
+    allowedEntries: [],
+    verifyOptions: { chart: chart1977, sectionId: 'horizon_5y', chapterMode: 'horizon' },
+    chapterMode: 'horizon',
+    maxRetries: 2,
+    executeAttempt: async ({ attemptIndex, prompt }) => {
+      if (attemptIndex === 1) seenPrompt = prompt;
+      return {
+        rawText: attemptIndex === 0 ? badAttempt0 : cleanYearBlock,
+        wasInterrupted: false,
+      };
+    },
+  });
+
+  assert.equal(res.retryCount, 1);
+  assert.deepEqual(res.retryReasons, ['style']);
+  assert.equal(res.replacedFromInitial, true);
+  assert.ok(seenPrompt.includes('Năm 2026'));
+  assert.ok(seenPrompt.includes('Hóa Lộc'));
+  assert.ok(seenPrompt.includes('số câu chứa Hóa Lộc = 3'));
+  assert.ok(!seenPrompt.includes('câu kết luận in đậm'));
+});
+
+await runAsyncTest('[1.10.1 · TEST-25b] Dòng Kỳ S3 cộng dồn (layout Saint ch.2=1/ch.4=1 & layout An ch.3=2, ch.1=0)', async () => {
+  const baseChart = generateChart({
+    name: 'Mẫu S3',
+    year: 1977,
+    month: 7,
+    day: 26,
+    hour: 5,
+    gender: 'male',
+    longitude: 105.85,
+    city: 'Hà Nội',
+  });
+
+  // Layout Saint: ĐH hiện tại ở Tài Bạch (ch.2), kế tiếp ở Phụ Mẫu (ch.4)
+  const saintChart = {
+    ...baseChart,
+    currentDaXianIndex: 0,
+    daXians: [
+      { ...baseChart.daXians[0], palaceName: 'Tài Bạch' },
+      { ...baseChart.daXians[1], palaceName: 'Phụ Mẫu' },
+    ],
+  };
+
+  // Layout An: ĐH hiện tại ở Phu Thê (ch.3), kế tiếp ở Tử Nữ (ch.3) -> cùng chương ch.3 = 2
+  const anChart = {
+    ...baseChart,
+    currentDaXianIndex: 0,
+    daXians: [
+      { ...baseChart.daXians[0], palaceName: 'Phu Thê' },
+      { ...baseChart.daXians[1], palaceName: 'Tử Nữ' },
+    ],
+  };
+
+  const kyProseTaiBach =
+    'Đương số vận hành dòng tiền thực tế qua trục Tài Bạch với nhiều chuyển biến rõ rệt trong thập kỷ này. Trong giai đoạn Đại Hạn tại Tài Bạch ghi nhận Thiên Cơ Hóa Lộc, Thái Âm Hóa Quyền, Thiên Đồng Hóa Khoa, Cự Môn Hóa Kỵ.';
+  const kyProsePhuMau =
+    'Mối quan hệ với bề trên và nền tảng gia đình mang lại bài học trưởng thành sâu sắc. Ở giai đoạn Đại Hạn tại Phụ Mẫu xuất hiện Thái Dương Hóa Lộc, Vũ Khúc Hóa Quyền, Thiên Phủ Hóa Khoa, Văn Xương Hóa Kỵ.';
+  const kyProsePhuThe =
+    'Đời sống hôn nhân đòi hỏi sự lắng nghe và điều chỉnh nhịp sống chung của hai người. Trong Đại Hạn tại Phu Thê có Tham Lang Hóa Lộc, Cự Môn Hóa Quyền, Hữu Bật Hóa Khoa, Thiên Cơ Hóa Kỵ.';
+  const kyProseTuNu =
+    'Trục con cái và hậu vận phản ánh thành quả tích lũy từ trung niên. Bước sang Đại Hạn tại Tử Nữ có Phá Quân Hóa Lộc, Cự Môn Hóa Quyền, Thái Âm Hóa Khoa, Tham Lang Hóa Kỵ.';
+
+  // Saint: ch.2 = 1, ch.4 = 1, ch.1 = 0
+  const saintCh2 = auditChapterStyle(`### Cung Tài Bạch (Canh Tuất)\n**Tài chính ổn định.**\n\n${kyProseTaiBach}`, {
+    sectionId: 'palaces_core',
+    chart: saintChart,
+  });
+  assert.equal(saintCh2.allowedKyLines, 1);
+  assert.equal(saintCh2.kyLinesS3.length, 1);
+  assert.equal(saintCh2.passed, true);
+
+  const saintCh4 = auditChapterStyle(`### Cung Phụ Mẫu (Giáp Thìn)\n**Gia đạo hài hòa.**\n\n${kyProsePhuMau}`, {
+    sectionId: 'palaces_social_health',
+    chart: saintChart,
+  });
+  assert.equal(saintCh4.allowedKyLines, 1);
+  assert.equal(saintCh4.kyLinesS3.length, 1);
+  assert.equal(saintCh4.passed, true);
+
+  const saintCh1WithKy = auditChapterStyle(`### 3. Dòng Chảy Tứ Hóa\n${kyProseTaiBach}`, {
+    sectionId: 'chapter_overview',
+    chart: saintChart,
+  });
+  assert.equal(saintCh1WithKy.allowedKyLines, 0);
+  assert.equal(saintCh1WithKy.kyLinesS3.length, 1);
+  assert.equal(saintCh1WithKy.passed, false);
+
+  // An: ch.3 = 2 (cả Phu Thê và Tử Nữ cùng ở ch.3) -> không trigger retry
+  const anCh3Text = [
+    '### Cung Phu Thê',
+    '**Hôn nhân cần lắng nghe.**',
+    '',
+    kyProsePhuThe,
+    '',
+    '### Cung Tử Nữ',
+    '**Hậu vận vững vàng.**',
+    '',
+    kyProseTuNu,
+  ].join('\n');
+
+  const anCh3Audit = auditChapterStyle(anCh3Text, {
+    sectionId: 'palaces_family',
+    chart: anChart,
+  });
+  assert.equal(anCh3Audit.allowedKyLines, 2);
+  assert.equal(anCh3Audit.kyLinesS3.length, 2);
+  assert.equal(anCh3Audit.passed, true);
+
+  let attemptCount = 0;
+  const anRes = await generateWithRetry({
+    basePrompt: 'Prompt ch.3',
+    citationRetryAddendum: '',
+    allowedEntries: [],
+    verifyOptions: { chart: anChart, sectionId: 'palaces_family', chapterMode: 'palace_group' },
+    chapterMode: 'palace_group',
+    maxRetries: 2,
+    executeAttempt: async () => {
+      attemptCount += 1;
+      return { rawText: anCh3Text, wasInterrupted: false };
+    },
+  });
+  assert.equal(attemptCount, 1);
+  assert.equal(anRes.retryCount, 0);
 });
 
 console.log(`\nKết quả verify-dossier-chat-ui: ${passed}/${total} bài kiểm chứng ĐẠT.`);

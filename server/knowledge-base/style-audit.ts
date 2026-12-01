@@ -8,6 +8,8 @@ export interface ChapterStyleAuditOptions {
   expectedMinWords?: number;
   expectedMaxWords?: number;
   chart?: ZiweiChart;
+  /** 5 năm kỳ vọng ở §3 ch.8 (mặc định suy từ chart: [2031..2035] tương ứng nửa sau thập kỷ 2026–2035). */
+  expectedHorizon10yYears?: number[];
 }
 
 export interface ChapterStyleAuditResult {
@@ -25,8 +27,22 @@ export interface ChapterStyleAuditResult {
   bracketTagCount: number;
   kyLinesS3: string[];
   allowedKyLines: number;
+  ch7HuaViolations: number;
+  ch7HuaViolationDetails: Ch7HuaViolationDetail[];
+  ch7TableYears: number[];
+  ch8R04PassedCount: number;
+  ch8R04ExpectedCount: number;
+  ch8R04MissingYears: number[];
   styleScore: number;
   passed: boolean;
+}
+
+export interface Ch7HuaViolationDetail {
+  year: number;
+  hua: string;
+  count: number;
+  wordCount: number;
+  otherHuas: string[];
 }
 
 const CH1_TO_6_SECTIONS = new Set([
@@ -64,7 +80,7 @@ export function extractKyLinesS3(text: string): string[] {
   const result: string[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
+    if (!line || line.startsWith("#") || line.startsWith(">")) continue;
     const hasFourSiHua =
       line.includes("Hóa Lộc") &&
       line.includes("Hóa Quyền") &&
@@ -122,7 +138,7 @@ function getAllowedKyLinesForSection(
   chart?: ZiweiChart,
 ): number {
   if (!sectionId || !CH1_TO_6_SECTIONS.has(sectionId)) return 999;
-  if (sectionId === "chapter_overview") return 1;
+  if (sectionId === "chapter_overview") return 0;
   if (sectionId === "year_2026" || sectionId === "year_2027") return 0;
   const sectionToChapter: Record<string, number> = {
     palaces_core: 2,
@@ -131,10 +147,14 @@ function getAllowedKyLinesForSection(
   };
   const ch = sectionToChapter[sectionId];
   const targets = resolveDaXianKyTargets(chart);
-  if (targets.nextChapter !== null && ch === targets.nextChapter) {
-    return 1;
+  let allowed = 0;
+  if (targets.currentChapter !== null && ch === targets.currentChapter) {
+    allowed += 1;
   }
-  return 0;
+  if (targets.nextChapter !== null && ch === targets.nextChapter) {
+    allowed += 1;
+  }
+  return allowed;
 }
 
 function isNonProseLine(trimmed: string): boolean {
@@ -142,6 +162,7 @@ function isNonProseLine(trimmed: string): boolean {
   if (
     trimmed.startsWith("#") ||
     trimmed.startsWith("|") ||
+    trimmed.startsWith(">") ||
     trimmed.startsWith("- ") ||
     trimmed.startsWith("* ") ||
     trimmed === "---" ||
@@ -183,6 +204,143 @@ function measureOpeningSentenceWords(text: string): number {
 
   const firstSent = firstProse.split(/[.!?]+/)[0] ?? "";
   return countAuditWords(firstSent);
+}
+
+const CH7_HUA_TERMS = ["Hóa Lộc", "Hóa Quyền", "Hóa Khoa", "Hóa Kỵ"] as const;
+
+function countNetChapterWords(text: string): number {
+  const lines = text.split(/\r?\n/);
+  const keptLines: string[] = [];
+  let inPinBlock = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^>\s*📌\s*\*\*\[Tổng Hợp Đầy Đủ Tứ Hóa Kỳ Hạn/iu.test(trimmed)) {
+      inPinBlock = true;
+      continue;
+    }
+    if (inPinBlock) {
+      if (trimmed.startsWith(">")) continue;
+      inPinBlock = false;
+    }
+    if (/^\*Lưu ý: Nội dung tham khảo[^\n]*\*$/iu.test(trimmed)) {
+      continue;
+    }
+    keptLines.push(line);
+  }
+  const stripped = keptLines
+    .join("\n")
+    .replace(/`(\[Nguồn:[^\]]*\])`/giu, "$1")
+    .replace(/\[Nguồn:[^\]]*\]/giu, " ")
+    .replace(/\[(?:Tứ Hóa|Tự Hóa|Phi Tinh)[^\]]*\]/giu, " ")
+    .replace(/\s+([.,;:!?])/g, "$1");
+  return countAuditWords(stripped);
+}
+
+function stripSourceTagsForCh7(text: string): string {
+  return text.replace(/\[Nguồn:[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function measureCh7HuaViolations(text: string): {
+  details: Ch7HuaViolationDetail[];
+  tableYears: number[];
+} {
+  const details: Ch7HuaViolationDetail[] = [];
+  const tableYears: number[] = [];
+  const blockRe = /^#### Năm (\d{4})\b[\s\S]*?(?=^#### |^### |(?![\s\S]))/gm;
+  for (const m of text.matchAll(blockRe)) {
+    const year = Number(m[1]);
+    const seg = m[0];
+    const lines = seg.split(/\r?\n/);
+    if (lines.some((ln) => ln.trim().startsWith("|"))) {
+      tableYears.push(year);
+    }
+    const proseLines = lines
+      .map((ln) => ln.trim())
+      .filter(
+        (ln) =>
+          Boolean(ln) &&
+          !ln.startsWith("#") &&
+          !ln.startsWith("-") &&
+          !ln.startsWith("•") &&
+          !ln.startsWith("*") &&
+          !ln.startsWith("|"),
+      );
+    const sents = proseLines
+      .join(" ")
+      .split(/[.!?]+/)
+      .map((st) => st.trim())
+      .filter(Boolean);
+    for (const h of CH7_HUA_TERMS) {
+      const matched = sents.filter((st) => st.includes(h));
+      const firstWords =
+        matched.length > 0 ? countAuditWords(stripSourceTagsForCh7(matched[0])) : 0;
+      const otherHuas =
+        matched.length > 0
+          ? CH7_HUA_TERMS.filter((o) => o !== h && matched[0].includes(o))
+          : [];
+      const ok = matched.length === 1 && firstWords <= 40 && otherHuas.length === 0;
+      if (!ok) {
+        details.push({
+          year,
+          hua: h,
+          count: matched.length,
+          wordCount: firstWords,
+          otherHuas: [...otherHuas],
+        });
+      }
+    }
+  }
+  return { details, tableYears };
+}
+
+// Port danh sách tên sao từ verify_gates_190.py (R-04 ch.8)
+const CH8_STAR_RE = new RegExp(
+  "(Thiên (?:Cơ|Đồng|Lương|Phủ|Tướng|Việt|Khôi|Mã|Hình|Không|Hư|Sứ|Nguyệt|Tài|Thương)|" +
+    "Thái (?:Âm|Dương)|Vũ Khúc|Tử Vi|Tham Lang|Liêm Trinh|Phá Quân|Cự Môn|" +
+    "Văn (?:Xương|Khúc)|Tả Phù|Hữu Bật|Kình Dương|Đà La|Linh Tinh|Hỏa Tinh|" +
+    "Địa (?:Không|Kiếp)|Long Trì|Giải Thần|Thiên (?:Khốc|Phúc)|Đài Phụ|Long Đức|" +
+    "Phó (?:Tuần|Triệt)|Triệt Không|Tuần Không|Hoa Cái|Tam Đài|Bát Tọa|Phong Cáo|" +
+    "Phi Liêm|Phá Toái)",
+);
+
+function resolveExpectedHorizon10yYears(options?: ChapterStyleAuditOptions): number[] {
+  if (Array.isArray(options?.expectedHorizon10yYears)) {
+    return options.expectedHorizon10yYears;
+  }
+  if (!options?.chart) return [];
+  // Công thức: horizon_10y trong dossier-context.ts dùng khung 2026–2035;
+  // nửa sau thập kỷ là 5 năm [startYear + 5 .. startYear + 9] = [2031..2035].
+  return [2031, 2032, 2033, 2034, 2035];
+}
+
+function measureCh8R04(
+  text: string,
+  expectedYears: number[],
+): { passedCount: number; expectedCount: number; missingYears: number[] } {
+  if (expectedYears.length === 0) {
+    return { passedCount: 0, expectedCount: 0, missingYears: [] };
+  }
+  // Phạm vi kiểm tra giới hạn ở §3 ch.8 (hoặc toàn văn bản nếu không tìm thấy tiêu đề §3)
+  const s3Match = text.match(/^###\s*3\.[^\n]*\n([\s\S]*?)(?=^###\s|^##\s|(?![\s\S]))/m);
+  const scopeText = s3Match ? s3Match[1] : text;
+  let passedCount = 0;
+  const missingYears: number[] = [];
+  for (const y of expectedYears) {
+    const yearRe = new RegExp(
+      `^#{3,4}\\s*(?:\\d+\\.\\s*)?Năm ${y}\\b[\\s\\S]*?(?=^#{2,4}\\s|(?![\\s\\S]))`,
+      "m",
+    );
+    const ym = scopeText.match(yearRe);
+    const block = ym ? ym[0] : "";
+    const noteM = block.match(/^[-*]\s*(?:\*\*)?Điểm đáng chú ý[^\n]*/m);
+    const ok = Boolean(noteM && CH8_STAR_RE.test(noteM[0]));
+    if (ok) {
+      passedCount += 1;
+    } else {
+      missingYears.push(y);
+    }
+  }
+  return { passedCount, expectedCount: expectedYears.length, missingYears };
 }
 
 function measureMissingCh8Sections(text: string): number[] {
@@ -265,7 +423,7 @@ export function auditChapterStyle(
   const missingCh8Sections =
     options?.sectionId === "horizon_10y" ? measureMissingCh8Sections(normalized) : [];
 
-  const wordCount = countAuditWords(normalized);
+  const wordCount = countNetChapterWords(normalized);
   const isTooShort =
     typeof options?.expectedMinWords === "number" && wordCount < options.expectedMinWords;
   const isTooLong =
@@ -277,9 +435,34 @@ export function auditChapterStyle(
   const allowedKyLines = getAllowedKyLinesForSection(options?.sectionId, options?.chart);
   const extraKyLines = Math.max(0, kyLinesS3.length - allowedKyLines);
 
+  const ch7Hua =
+    options?.sectionId === "horizon_5y"
+      ? measureCh7HuaViolations(normalized)
+      : { details: [], tableYears: [] };
+  const ch7HuaViolations = ch7Hua.details.length;
+
+  const expectedCh8Years =
+    options?.sectionId === "horizon_10y" ? resolveExpectedHorizon10yYears(options) : [];
+  const ch8R04 = measureCh8R04(normalized, expectedCh8Years);
+  const ch8R04MinRequired =
+    ch8R04.expectedCount > 0 ? Math.ceil(ch8R04.expectedCount * 0.8) : 0;
+  const ch8R04Failed =
+    ch8R04.expectedCount > 0 && ch8R04.passedCount < ch8R04MinRequired;
+  const ch8R04Violations = ch8R04Failed ? ch8R04.missingYears.length : 0;
+
+  const shortDeficit =
+    isTooShort && typeof options?.expectedMinWords === "number"
+      ? options.expectedMinWords - wordCount
+      : 0;
+  const shortPenalty = shortDeficit === 0 ? 0 : shortDeficit <= 50 ? 3 : 5;
+
   const styleScore =
     missingCh8Sections.length * 10 +
     extraKyLines * 5 +
+    shortPenalty +
+    ch7HuaViolations * 3 +
+    ch7Hua.tableYears.length * 3 +
+    ch8R04Violations * 3 +
     (longSentenceCount + longParagraphCount) * 3 +
     (r01Violations + r03Violations) * 2;
 
@@ -287,6 +470,10 @@ export function auditChapterStyle(
     r01Violations === 0 &&
     r03Violations === 0 &&
     extraKyLines === 0 &&
+    !isTooShort &&
+    ch7HuaViolations === 0 &&
+    ch7Hua.tableYears.length === 0 &&
+    !ch8R04Failed &&
     styleScore <= 3;
 
   return {
@@ -304,6 +491,12 @@ export function auditChapterStyle(
     bracketTagCount,
     kyLinesS3,
     allowedKyLines,
+    ch7HuaViolations,
+    ch7HuaViolationDetails: ch7Hua.details,
+    ch7TableYears: ch7Hua.tableYears,
+    ch8R04PassedCount: ch8R04.passedCount,
+    ch8R04ExpectedCount: ch8R04.expectedCount,
+    ch8R04MissingYears: ch8R04.missingYears,
     styleScore,
     passed,
   };
@@ -334,6 +527,14 @@ export function buildStyleRetryAddendum(
       `- Có ${audit.r03Violations} dòng kết luận in đậm ngay dưới tiêu đề cung vượt 40 từ: rút gọn mỗi dòng kết luận cung xuống ≤ 40 từ.`,
     );
   }
+  if (
+    audit.ch8R04ExpectedCount > 0 &&
+    audit.ch8R04PassedCount < Math.ceil(audit.ch8R04ExpectedCount * 0.8)
+  ) {
+    issues.push(
+      `- Chương 8 thiếu gạch "- **Điểm đáng chú ý:** <tên sao> …" ở các năm (${audit.ch8R04MissingYears.join(", ")}): mỗi khối năm §3 phải có tiêu đề \`#### Năm YYYY (X tuổi)\` và đúng 1 gạch \`- **Điểm đáng chú ý:** <tên sao> …\` (đạt tối thiểu ${Math.ceil(audit.ch8R04ExpectedCount * 0.8)}/${audit.ch8R04ExpectedCount} năm).`,
+    );
+  }
   if (audit.missingCh8Sections.length > 0) {
     issues.push(
       `- Chương 8 thiếu đề mục ${audit.missingCh8Sections.map((n) => `### ${n}.`).join(", ")}: viết đủ 5 đề mục từ ### 1. đến ### 5. theo đúng thứ tự.`,
@@ -346,16 +547,37 @@ export function buildStyleRetryAddendum(
   }
   if (audit.kyLinesS3.length > audit.allowedKyLines) {
     const targets = resolveDaXianKyTargets(options?.chart);
+    const curDesc =
+      targets.currentPalaceVi && targets.currentChapter
+        ? `${targets.currentPalaceVi}, ch.${targets.currentChapter}`
+        : "đúng chương cung Đại Hạn hiện tại";
     const nextDesc =
       targets.nextPalaceVi && targets.nextChapter
         ? `${targets.nextPalaceVi}, ch.${targets.nextChapter}`
-        : "đúng cung Đại Hạn kế tiếp";
+        : "đúng chương cung Đại Hạn kế tiếp";
     const extraPreviews = audit.kyLinesS3
       .slice(audit.allowedKyLines)
       .map((ln) => `"${ln.slice(0, 90)}..."`)
       .join("; ");
     issues.push(
-      `- Chương này có ${audit.kyLinesS3.length} dòng Kỳ đủ 4 Hóa Đại Hạn (vượt mức cho phép ${audit.allowedKyLines}): chỉ giữ dòng Kỳ hiện tại ở ch.1 §3, và dòng Kỳ kế tiếp chỉ viết 1 lần ở đúng cung Đại Hạn kế tiếp (${nextDesc}); bỏ mọi lần lặp khác trong ch.1–6 (cần bỏ: ${extraPreviews}).`,
+      `- Chương này có ${audit.kyLinesS3.length} dòng Kỳ đủ 4 Hóa Đại Hạn (vượt mức cho phép ${audit.allowedKyLines}): chỉ giữ dòng Kỳ Đại Hạn hiện tại ở đúng chương cung Đại Hạn hiện tại (${curDesc}) và dòng Kỳ Đại Hạn kế tiếp ở đúng chương cung Đại Hạn kế tiếp (${nextDesc}); KHÔNG viết dòng Kỳ ở ch.1 §3 hay các chương khác (cần bỏ: ${extraPreviews}).`,
+    );
+  }
+  if (audit.ch7TableYears.length > 0) {
+    issues.push(
+      `- Khối năm ch.7 (${audit.ch7TableYears.join(", ")}) có bảng "| ... |": bỏ hoàn toàn bảng liệt kê trong các khối #### Năm YYYY, viết bằng văn xuôi.`,
+    );
+  }
+  if (audit.ch7HuaViolationDetails.length > 0) {
+    const descList = audit.ch7HuaViolationDetails.map((d) => {
+      const reasons: string[] = [];
+      if (d.count !== 1) reasons.push(`số câu chứa ${d.hua} = ${d.count} (cần đúng 1 câu)`);
+      if (d.wordCount > 40) reasons.push(`độ dài ${d.wordCount} từ (> 40 từ)`);
+      if (d.otherHuas.length > 0) reasons.push(`chứa Hóa khác (${d.otherHuas.join(", ")})`);
+      return `Năm ${d.year} · ${d.hua}: ${reasons.join("; ")}`;
+    });
+    issues.push(
+      `- Vi phạm luật 4 câu Hóa khối năm ch.7 (${descList.join(" | ")}): mỗi khối năm viết đủ 4 câu Hóa thành 2 đoạn (mỗi đoạn 2 câu, cách nhau bằng dòng trống, mỗi đoạn ≤ 120 từ), mỗi câu đúng 1 Hóa và ≤ 40 từ; CẤM nhắc Hóa khác trong mỗi câu Hóa kể cả trong ngoặc "(trùng …)" (trong ngoặc chỉ nêu tên cung); câu lý giải cuối khối viết thành đoạn riêng và KHÔNG nhắc lại tên Hóa nào.`,
     );
   }
   if (

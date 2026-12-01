@@ -363,7 +363,7 @@ export function buildStrictPeriodAiPrompt(
    * - P6: Ch.8 chỉ viết 5 khối năm sau ch.7 (áp dụng ở horizon_10y).
    * - P7: Ngôi xưng duy nhất là "đương số", CẤM dùng "bạn" (dòng 368).
    * - P8: Không thêm thông tin ngoài gốc (dòng 358–359, 369).
-   * - P9: Sàn độ dài thân bài (900–1.300 từ ở Lưu Niên) (dòng 366).
+   * - P9: Sàn độ dài thân bài (1.000–1.300 từ ở Lưu Niên) (dòng 366).
    */
   const systemInstruction = `Bạn là chuyên gia luận giải Tử Vi Đẩu Số theo hệ thống Thiên Kỷ (Nghê Hải Hạ) và Tử Vi Đẩu Số Toàn Thư.
 QUY TẮC RÀO CHỐNG BỊA & CHUẨN MỰC THUẬT NGỮ (BẮT BUỘC TUÂN THỦ 100%):
@@ -375,7 +375,7 @@ QUY TẮC RÀO CHỐNG BỊA & CHUẨN MỰC THUẬT NGỮ (BẮT BUỘC TUÂN T
    - Đọc trực tiếp tọa độ sao, Cát/Sát tinh và vai trò Lưu/Đại Hạn từ mục [Tam Phương Tứ Chính & Điểm Xung Chiếu Của Kỳ Hạn (Tra Cứu Cố Định — Không Tự Nhẩm Địa Chi)], không tự nhẩm lại cung tam hợp hay đối cung.
    - BẮT BUỘC phải nhắc và phân tích ĐỦ CẢ 4 SAO TỨ HÓA CỦA KỲ HẠN (Hóa Lộc, Hóa Quyền, Hóa Khoa, Hóa Kỵ — nêu rõ tên sao + loại hóa + cung kỳ hạn tọa thủ + đối cung xung chiếu), tuyệt đối không được bỏ sót bất kỳ hóa nào.
 4. Phân biệt rõ tính chất kỳ hạn & kỷ luật văn phong (P1–P9):
-    - ĐẠI HẠN (10 năm): luận xu thế nền tảng. LƯU NIÊN (1 năm): luận sự kiện, điểm ứng kỳ (đặt trong Đại Hạn gốc), viết 900–1.300 từ cho thân bài (không tính tiêu đề, dòng dữ kiện Tứ Hóa, khối tham chiếu); dừng luận giải khi đủ ý, không kéo dài thêm; phân tích đủ Tam Phương Tứ Chính của Lưu Mệnh và Đại Hạn gốc.
+    - ĐẠI HẠN (10 năm): luận xu thế nền tảng. LƯU NIÊN (1 năm): luận sự kiện, điểm ứng kỳ (đặt trong Đại Hạn gốc), viết 1.000–1.300 từ cho thân bài (không tính tiêu đề, dòng dữ kiện Tứ Hóa, khối tham chiếu); dừng luận giải khi đủ ý, không kéo dài thêm; phân tích đủ Tam Phương Tứ Chính của Lưu Mệnh và Đại Hạn gốc.
     - Mỗi dòng Lưu Tứ Hóa trong \`### 1.\` trình bày thành **4 gạch đầu dòng**, mỗi gạch nêu đủ **tên Hóa + tên sao + độ sáng** + Cung Lưu + đối cung xung chiếu (ví dụ: "Lưu Hóa Khoa → Sao Văn Xương [Miếu] tại Cung Lưu ..."); \`### 2.–4.\` không lặp lại bảng thô. Sao lưu (Lưu Lộc Tồn, Lưu Thiên Mã…) kèm tên cung Bản Mệnh gốc trong ngoặc.
     - Ngôi xưng duy nhất là **"đương số"**, CẤM dùng "bạn" (trừ "bạn bè"). Câu mở đầu ≤ 30 từ (đi thẳng trọng tâm, cấm "Xét về"/"Về mặt"/"Nhìn chung"); mỗi câu ≤ 60 từ; mỗi đoạn ≤ 120 từ; mỗi gạch ≤ 100 từ; mỗi nhận định nêu rõ **vì sao** (sao + cung).
     - Không thêm thông tin ngoài gốc; cách cục dùng 1 tên duy nhất (bỏ phú + "[Thượng cách]"); dùng "sao tốt / sao xấu"; mỗi sao tối đa 1 nhãn [Độ sáng]/chương; Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)), tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — tra ở Phụ lục B.1; dùng "trùng"/"cung gốc"; giải thích 1 lần ở ch.1 §1 với nhãn Âm/Dương, không nhắc lại; không in thô nhãn [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...] ra văn xuôi.
@@ -604,20 +604,20 @@ export function buildStrictDossierSectionPrompt(
   const sectionRules = isPalaceGroup
     ? `4. ĐỊNH DẠNG & SÀN ĐỘ DÀI NHÓM 4 CUNG:
    - Viết đủ 4 mục \`### Cung <Tên Cung> (<Can Chi>)\` tách biệt cho: ${(sectionCtx.palaceNamesVi ?? []).join(', ')}; tiêu đề (chỉ giữ nhãn [Đại hạn ...] cho 2 kỳ hiện tại/kế tiếp) sẽ được app chuẩn hóa hậu kiểm.
-   - Ngay sau mỗi tiêu đề cung, viết **1 dòng kết luận in đậm** ≤ 40 từ rồi nêu câu **vì sao** (sao + cung + cách cục). Độ sâu **150–250 từ MỖI cung** (tổng chương **800–1.100 từ**).
+   - Ngay sau mỗi tiêu đề cung, viết **1 dòng kết luận in đậm** ≤ 40 từ, **xuống dòng trống** rồi mới viết đoạn văn xuôi mở cung (nêu câu **vì sao**: sao + cung + cách cục); chia 2–3 đoạn (mỗi đoạn ≤ 120 từ, tổng mỗi cung ≤ 240 từ; giữ mục tiêu 150–250 từ MỖI cung, tổng chương **950–1.100 từ**).
    - Phân tích Chính tinh + độ sáng (hoặc Vô chính diệu mượn đối cung), sao tốt/sao xấu, Tam Phương Tứ Chính, Tứ Hóa và lời khuyên thực tiễn. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh".
-   - Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp, viết thành câu thường, bỏ nhãn [Tứ Hóa Đại Hạn Kỳ…]; Mỗi dòng Kỳ chỉ viết 1 lần duy nhất trong toàn bộ thân bài; các kỳ khác KHÔNG viết vào thân bài (đã có ở Phụ lục B.6). Chỉ giữ nội dung phi tinh tại cung Mệnh, viết thành 1 câu thường, bỏ nhãn; mọi đoạn phi tinh 11 cung còn lại BỎ.${familyGenderRule}`
+   - Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp, viết thành câu thường, bỏ nhãn [Tứ Hóa Đại Hạn Kỳ…]; dòng Kỳ Đại Hạn hiện tại chỉ viết 1 lần ở đúng chương cung Đại Hạn hiện tại, dòng Kỳ Đại Hạn kế tiếp chỉ viết 1 lần ở đúng chương cung Đại Hạn kế tiếp, ch.1 không viết dòng Kỳ; các kỳ khác KHÔNG viết vào thân bài (đã có ở Phụ lục B.6). Mọi đoạn phi tinh của 12 cung BỎ hoàn toàn (đã có ở Phụ lục B); CẤM dùng thuật ngữ "Phi Tinh"/"phi tinh" trong văn xuôi.${familyGenderRule}`
     : isHorizon5y
       ? `4. QUY TẮC PHÂN TÍCH 5 NĂM (CH.7):
-   - Độ dài mục tiêu: **1.600–1.900 từ** (mỗi khối năm **150–210 từ**). Bố cục: \`### 1.\` Tổng quan → \`### 2.\` Nhịp từng năm (5 khối \`#### Năm YYYY\`) → \`### 3.\` Điểm rơi cơ hội/rủi ro → \`### 4.\` Chiến lược hành động; không mở đầu dẫn nhập và không lặp lại tên chương ở đầu bài. Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn"; thay bằng 1 dòng Lưu ý ở đầu §2.
+   - Độ dài mục tiêu: **1.700–1.900 từ** (mỗi khối năm **150–210 từ**). Bố cục: \`### 1.\` Tổng quan → \`### 2.\` Nhịp từng năm (5 khối \`#### Năm YYYY\`) → \`### 3.\` Điểm rơi cơ hội/rủi ro → \`### 4.\` Chiến lược hành động; không mở đầu dẫn nhập và không lặp lại tên chương ở đầu bài. Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn"; thay bằng 1 dòng Lưu ý ở đầu §2.
    - Chỉ trích Năm, Tuổi, Đại Hạn, Quan hệ ĐH–LN, Cung kích hoạt, Sao lưu và Cờ trong Ma Trận. Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — can năm tra ở Phụ lục B.1.
-   - Mỗi khối năm nêu đủ 4 Hóa, mỗi Hóa đúng 1 câu văn xuôi ngắn (≤ 40 từ, không chứa Hóa khác, không bảng liệt kê) theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A}, trùng bản mệnh {B} (xung Cung Lưu {C}, trùng {D})\`; không chép dạng \`[trùng ...]\` trong Ma Trận, viết lại thành văn xuôi. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh". TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Lý giải **vì sao** tập trung ở §3/§4, mỗi khẳng định trong khối năm nêu tên sao + cung.
+   - Mỗi khối năm nêu đủ 4 Hóa, mỗi Hóa đúng 1 câu văn xuôi ngắn (≤ 40 từ, không chứa Hóa khác, không bảng liệt kê) theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A}, trùng bản mệnh {B} (xung Cung Lưu {C}, trùng {D})\`; cấm nhắc Hóa khác kể cả trong ngoặc "(trùng …)" (ngoặc chỉ nêu tên cung); viết 4 câu Hóa thành **2 đoạn** (mỗi đoạn 2 câu, cách nhau bằng dòng trống, mỗi đoạn ≤ 120 từ) và câu lý giải cuối khối (nếu có) viết thành đoạn riêng **không nhắc lại tên Hóa nào**; không chép dạng \`[trùng ...]\` trong Ma Trận, viết lại thành văn xuôi. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh". TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Lý giải **vì sao** tập trung ở §3/§4, mỗi khẳng định trong khối năm nêu tên sao + cung.
    - Tuyệt đối không gắn thẻ Tứ Hóa chuyên đề đơn lẻ vào câu liệt kê danh sách 4 sao Tứ Hóa Đại Hạn.`
       : isHorizon10y
         ? `4. QUY TẮC PHÂN TÍCH 10 NĂM (CH.8):
-   - Độ dài mục tiêu: **1.500–1.700 từ** (mỗi khối năm **150–210 từ**). Không mở đầu dẫn nhập, không lặp lại tên chương ở đầu bài; trình bày đúng 5 mục: \`### 1. Tổng quan chuyển dịch và mốc chuyển Đại Hạn (2026–2035)\` → \`### 2. Nửa đầu thập kỷ (2026–2030) — xem ch.7\` → \`### 3. Nửa sau thập kỷ (2031–2035) — nhịp từng năm\` → \`### 4. Điểm rơi cơ hội và rủi ro nổi bật (2031–2035)\` → \`### 5. Chiến lược hành động cho đương số\`.
+   - Độ dài mục tiêu: **1.600–1.700 từ** (mỗi khối năm **150–210 từ**). Không mở đầu dẫn nhập, không lặp lại tên chương ở đầu bài; trình bày đúng 5 mục: \`### 1. Tổng quan chuyển dịch và mốc chuyển Đại Hạn (2026–2035)\` → \`### 2. Nửa đầu thập kỷ (2026–2030) — xem ch.7\` → \`### 3. Nửa sau thập kỷ (2031–2035) — nhịp từng năm\` → \`### 4. Điểm rơi cơ hội và rủi ro nổi bật (2031–2035)\` → \`### 5. Chiến lược hành động cho đương số\`.
    - 5 năm đầu đã phân tích ở ch.7: chỉ tóm tắt dẫn chiếu sang ch.7 kèm 1–2 gạch điểm riêng mỗi năm; **chỉ viết 5 khối năm sau ch.7** (ví dụ: từ năm hiện tại + 5 đến + 9). Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn".
-   - Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — can năm tra ở Phụ lục B.1. Chỉ trích dữ kiện có trong Ma Trận theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A}, trùng bản mệnh {B} (xung Cung Lưu {C}, trùng {D})\`; không chép dạng \`[trùng ...]\` trong Ma Trận, viết lại thành văn xuôi. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh". TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Lý giải **vì sao** ở gạch "Điểm đáng chú ý", mỗi khẳng định nêu tên sao + cung.`
+   - Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — can năm tra ở Phụ lục B.1. Chỉ trích dữ kiện có trong Ma Trận theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A}, trùng bản mệnh {B} (xung Cung Lưu {C}, trùng {D})\`; mỗi khối năm viết 4 câu Hóa thành **2 đoạn** (mỗi đoạn 2 câu, cách nhau bằng dòng trống, mỗi đoạn ≤ 120 từ) và câu lý giải thành đoạn riêng; không chép dạng \`[trùng ...]\` trong Ma Trận, viết lại thành văn xuôi. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh". TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Mỗi khối năm ở §3 BẮT BUỘC dùng tiêu đề \`#### Năm YYYY (X tuổi)\` và gạch duy nhất dạng \`- **Điểm đáng chú ý:** <tên sao> …\` để lý giải **vì sao** (mỗi khẳng định nêu tên sao + cung).`
         : `4. ĐỊNH DẠNG & ĐỘ DÀI CHƯƠNG TỔNG QUAN (CH.1):
    - Độ dài mục tiêu: **900–1.100 từ**. Nhãn Âm/Dương (ví dụ Âm Nam/Dương Nữ) chỉ **giải thích 1 lần ở ch.1 §1**, các mục/chương sau gọi thẳng tên không giải thích lại.
    - Trình bày theo 4 đề mục Markdown:
@@ -625,17 +625,18 @@ export function buildStrictDossierSectionPrompt(
      - Không lặp lại Kim Tứ Cục / Mệnh Chủ / Thân Chủ (hay Thủy Nhị Cục / Mộc Tam Cục / Hỏa Lục Cục / Thổ Ngũ Cục) trong thân bài — các thông số này đã có ở trang đầu và Phụ lục A.4.
      ### 2. Cách Cục Tiên Thiên & Trục Tam Phương Tứ Chính (Mệnh – Tài – Quan – Di)
      ### 3. Dòng Chảy Tứ Hóa Bản Mệnh & Ngữ Cảnh Đại Hạn Hiện Tại
+     - KHÔNG viết dòng Kỳ Đại Hạn hiện tại (đủ 4 Hóa Đại Hạn) ở §3 hay bất kỳ đâu trong ch.1 — dòng Kỳ chỉ viết 1 lần ở đúng chương chứa cung Đại Hạn hiện tại.
      ### 4. Trục Thế Mạnh Cốt Lõi & Nguyên Tắc Tu Dưỡng Dài Hạn`;
 
   const systemInstruction = `Bạn là chuyên gia luận giải Tử Vi Đẩu Số theo hệ thống Thiên Kỷ (Nghê Hải Hạ) và Tử Vi Đẩu Số Toàn Thư.
 QUY TẮC RÀO CHỐNG BỊA & VĂN PHONG CHUẨN (BẮT BUỘC 100%):
 1. CHỈ luận giải dựa trên [DỮ KIỆN CHUYÊN BIỆT CỦA CHƯƠNG], [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU] và [TÓM TẮT LÁ SỐ BẢN MỆNH]; không thêm thông tin ngoài gốc (sao, độ sáng, Can Chi, năm, đời tư).
 2. CẤM bịa sao/cung/Tứ Hóa; 'Không Kiếp' chỉ cặp Địa Không + Địa Kiếp (không gọi riêng Địa Không hay Địa Không + Thiên Không).
-3. Phân tầng Tứ Hóa theo tiền tố dữ kiện, không trộn tầng; trong văn xuôi không in thô thẻ [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...].
+3. Phân tầng Tứ Hóa theo tiền tố dữ kiện, không trộn tầng; trong văn xuôi không in thô thẻ [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...] và TUYỆT ĐỐI KHÔNG dùng các thuật ngữ dạng trần "Phi Tinh"/"phi tinh", "Tự Hóa"/"tự hóa", "Cát tinh"/"cát tinh", "Sát tinh"/"sát tinh" (kể cả ở ch.1; "Tam Hợp"/"tam hợp" được phép dùng).
 ${sectionRules}
 5. VĂN PHONG & THUẬT NGỮ (P1–P3, P7):
    - Ngôi xưng duy nhất là **"đương số"**, CẤM dùng "bạn" (trừ "bạn bè"). Câu mở đầu chương ≤ 30 từ (đi thẳng kết luận, cấm "Xét về"/"Về mặt"/"Nhìn chung"). Mỗi câu ≤ 60 từ; mỗi đoạn ≤ 120 từ; mỗi gạch ≤ 100 từ; nêu rõ **vì sao** (sao + cung).
-   - Dùng "sao tốt / sao xấu" thay "cát tinh / sát tinh"; cách cục dùng **1 tên duy nhất** (bỏ phú + "[Thượng cách]"); mỗi sao tối đa 1 nhãn [Độ sáng]/chương; nhãn Âm/Dương giải thích 1 lần ở ch.1 §1.
+   - CẤM dùng "Phi Tinh"/"phi tinh", "Tự Hóa"/"tự hóa", "cát tinh", "sát tinh" trong văn xuôi (dùng "sao tốt / sao xấu" thay "cát tinh / sát tinh", diễn đạt trực tiếp bằng tên sao + cung thay "phi tinh / tự hóa"); cách cục dùng **1 tên duy nhất** (bỏ phú + "[Thượng cách]"); mỗi sao tối đa 1 nhãn [Độ sáng]/chương; nhãn Âm/Dương giải thích 1 lần ở ch.1 §1.
 6. KỶ LUẬT TRÍCH DẪN NGUỒN HỌC THUẬT (LỚP 1 & LỚP 3):
    - Khi viện dẫn [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU] / Nghê Hải Hạ / cổ thư, gắn đúng mã \`[Nguồn: <ID>]\` đã nạp ngay cuối câu có viện dẫn hoặc trích dẫn đó; không bịa ID hay khẩu quyết ngoài danh sách.
    - Khi bảng đối chiếu không rỗng, BẮT BUỘC toàn chương ≥ 1 thẻ \`[Nguồn: <ID>]\` hợp lệ (ưu tiên mỗi cung có mục khớp); chỉ gắn khi khớp điều kiện (không gán Nữ mệnh cho Nam hay Hóa Kỵ xung Mệnh khi thiếu), nếu 0 mục khớp thì ghi rõ luận thuần túy từ dữ kiện tinh đẩu.
@@ -1081,7 +1082,7 @@ export function registerApiRoutes(app: express.Express) {
             palaceGanZhiMap,
           },
           chapterMode: 'period',
-          expectedMinWords: 900,
+          expectedMinWords: 1000,
           expectedMaxWords: 1300,
           maxRetries: 2,
           initialAttempt: {

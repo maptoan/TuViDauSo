@@ -1494,6 +1494,10 @@ export interface AuditStyleComparisonInput {
   firstStyleScore: number;
   retryStyleScore: number;
   isHorizon10y?: boolean;
+  firstWordCount?: number;
+  retryWordCount?: number;
+  expectedMinWords?: number;
+  expectedMaxWords?: number;
 }
 
 export interface AuditComparisonDecision {
@@ -1505,6 +1509,7 @@ export interface AuditComparisonDecision {
     | 'retry_too_short'
     | 'more_valid_citations'
     | 'better_style_score'
+    | 'closer_to_target_length'
     | 'tied';
   firstCriticalCount: number;
   retryCriticalCount: number;
@@ -1639,6 +1644,32 @@ export function chooseBetterAudit(
       retryWordCount,
       newCriticalCodes,
     };
+  }
+
+  if (
+    styleComparison &&
+    typeof styleComparison.expectedMinWords === 'number' &&
+    typeof styleComparison.expectedMaxWords === 'number'
+  ) {
+    const midpoint =
+      (styleComparison.expectedMinWords + styleComparison.expectedMaxWords) / 2;
+    const fWords = styleComparison.firstWordCount ?? firstWordCount;
+    const rWords = styleComparison.retryWordCount ?? retryWordCount;
+    if (fWords > 0 && rWords > 0) {
+      const fDist = Math.abs(fWords - midpoint);
+      const rDist = Math.abs(rWords - midpoint);
+      if (rDist < fDist) {
+        return {
+          winner: 'retry',
+          reason: 'closer_to_target_length',
+          firstCriticalCount: firstCriticalFlags.length,
+          retryCriticalCount: retryCriticalFlags.length,
+          firstWordCount,
+          retryWordCount,
+          newCriticalCodes,
+        };
+      }
+    }
   }
 
   return {

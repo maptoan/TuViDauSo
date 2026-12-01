@@ -209,7 +209,7 @@ export async function generateWithRetry<TMeta = unknown>(
   const retryReasons: ChapterRetryReason[] = [];
   let usedCitationRetry = false;
   let usedCriticalFlagRetry = false;
-  let usedStyleRetry = false;
+  let styleRetryCount = 0;
 
   while (retryCount < maxRetries && !(params.isAborted?.() ?? false)) {
     const needCitationRetry = shouldRetryForZeroCitations({
@@ -227,7 +227,7 @@ export async function generateWithRetry<TMeta = unknown>(
     });
     const needStyleRetry = Boolean(
       styleEnabled &&
-        !usedStyleRetry &&
+        styleRetryCount < maxRetries &&
         chosenStyleAudit &&
         !chosenStyleAudit.passed,
     );
@@ -256,7 +256,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
     if (needCitationRetry) usedCitationRetry = true;
     if (needFlagRetry) usedCriticalFlagRetry = true;
-    if (needStyleRetry) usedStyleRetry = true;
+    if (needStyleRetry) styleRetryCount += 1;
 
     retryCount += 1;
     retryReasons.push(reason);
@@ -335,6 +335,10 @@ export async function generateWithRetry<TMeta = unknown>(
             firstStyleScore: chosenStyleAudit.styleScore,
             retryStyleScore: retryStyleAudit.styleScore,
             isHorizon10y: params.verifyOptions.sectionId === 'horizon_10y',
+            firstWordCount: chosenStyleAudit.wordCount,
+            retryWordCount: retryStyleAudit.wordCount,
+            expectedMinWords: params.expectedMinWords,
+            expectedMaxWords: params.expectedMaxWords,
           }
         : undefined,
     );
