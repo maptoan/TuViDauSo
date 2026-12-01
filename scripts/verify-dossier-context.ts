@@ -577,7 +577,7 @@ async function runTests() {
 
     // Y6a: prompt horizon chứa quy tắc bắt buộc mẫu đối cung xung chiếu cho 4 Lưu Tứ Hóa
     const horizonPrompt = buildStrictDossierSectionPrompt(sample1977, 'horizon_5y');
-    assert.ok(horizonPrompt.systemInstruction.includes('(xung Cung Lưu {C} [trùng {D}])'));
+    assert.ok(horizonPrompt.systemInstruction.includes('(xung Cung Lưu {C}, trùng {D})'));
 
     // Y6b: periodCtxLabelDynStars xuất đầy đủ Can Chi trong detailLines, còn dynamicStarsSummaryVi giữ chi-only
     const row2026 = h5.horizon!.rows[0];
@@ -882,8 +882,8 @@ async function runTests() {
     assert.ok(ovBuilt.systemInstruction.includes('Không lặp lại Kim Tứ Cục / Mệnh Chủ / Thân Chủ'));
     assert.ok(h5Built.systemInstruction.includes('1.600–1.900 từ'));
     assert.ok(h5Built.systemInstruction.includes('Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn"'));
-    assert.ok(h5Built.systemInstruction.includes('Hóa NỔI BẬT nhất của năm'));
-    assert.ok(h5Built.systemInstruction.includes('KHÔNG liệt kê đủ 4 Hóa trong khối năm'));
+    assert.ok(h5Built.systemInstruction.includes('Mỗi khối năm nêu đủ 4 Hóa'));
+    assert.ok(h5Built.systemInstruction.includes('mỗi Hóa đúng 1 câu văn xuôi ngắn (≤ 40 từ, không chứa Hóa khác, không bảng liệt kê)'));
     assert.ok(h10Built.systemInstruction.includes('1.500–1.700 từ'));
     assert.ok(h10Built.systemInstruction.includes('chỉ viết 5 khối năm sau ch.7'));
     assert.ok(periodBuilt.systemInstruction.includes('900–1.300 từ'));

@@ -1490,6 +1490,12 @@ export function countAuditWords(text: string): number {
   return trimmed.split(/\s+/u).length;
 }
 
+export interface AuditStyleComparisonInput {
+  firstStyleScore: number;
+  retryStyleScore: number;
+  isHorizon10y?: boolean;
+}
+
 export interface AuditComparisonDecision {
   winner: 'first' | 'retry';
   reason:
@@ -1498,6 +1504,7 @@ export interface AuditComparisonDecision {
     | 'more_critical_flags'
     | 'retry_too_short'
     | 'more_valid_citations'
+    | 'better_style_score'
     | 'tied';
   firstCriticalCount: number;
   retryCriticalCount: number;
@@ -1507,11 +1514,12 @@ export interface AuditComparisonDecision {
 }
 
 /**
- * 1.5.9 (§3.3): Hàm thuần túy chọn bản tốt hơn giữa lần 1 và lần sinh lại theo thứ tự ưu tiên tuyệt đối:
+ * 1.5.9 (§3.3) + 1.10.0 (Gói 1): Hàm thuần túy chọn bản tốt hơn giữa lần 1 và lần sinh lại theo thứ tự ưu tiên tuyệt đối:
  * (0) Cấm sinh thêm mã cờ critical mới chưa có ở lần 1
  * (1) Giảm số lượng cờ critical
  * (1b) Nếu số cờ critical hòa và bản retry hụt > 20% số từ (tỷ lệ < RETRY_MIN_LENGTH_RATIO) -> giữ bản 1
- * (2) Tăng số thẻ [Nguồn: ...] hợp lệ
+ * (2) Nhiều thẻ [Nguồn: ...] hợp lệ hơn (giảm trích dẫn -> giữ bản đầu)
+ * (2b) Điểm style có trọng số thấp hơn (càng ít vi phạm càng tốt) -> chọn bản retry
  * (3) Hòa toàn bộ -> giữ bản 1
  */
 export function chooseBetterAudit(
@@ -1519,6 +1527,7 @@ export function chooseBetterAudit(
   retryAudit: Pick<CitationAuditResult, 'auditFlags' | 'validCitationIds'>,
   firstText?: string,
   retryText?: string,
+  styleComparison?: AuditStyleComparisonInput,
 ): AuditComparisonDecision {
   const firstCriticalFlags = firstAudit.auditFlags.filter(
     (f) => f.severity === 'critical',
@@ -1597,6 +1606,33 @@ export function chooseBetterAudit(
     return {
       winner: 'retry',
       reason: 'more_valid_citations',
+      firstCriticalCount: firstCriticalFlags.length,
+      retryCriticalCount: retryCriticalFlags.length,
+      firstWordCount,
+      retryWordCount,
+      newCriticalCodes,
+    };
+  }
+
+  if (retryAudit.validCitationIds.length < firstAudit.validCitationIds.length) {
+    return {
+      winner: 'first',
+      reason: 'tied',
+      firstCriticalCount: firstCriticalFlags.length,
+      retryCriticalCount: retryCriticalFlags.length,
+      firstWordCount,
+      retryWordCount,
+      newCriticalCodes,
+    };
+  }
+
+  if (
+    styleComparison &&
+    styleComparison.retryStyleScore < styleComparison.firstStyleScore
+  ) {
+    return {
+      winner: 'retry',
+      reason: 'better_style_score',
       firstCriticalCount: firstCriticalFlags.length,
       retryCriticalCount: retryCriticalFlags.length,
       firstWordCount,

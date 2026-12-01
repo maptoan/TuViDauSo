@@ -277,7 +277,27 @@ export function sanitizeDossierChapterText(
   if (chart && PALACE_GROUP_CHAPTER_IDS.has(chapterId)) {
     cleaned = enforceCanonicalPalaceGroupHeadings(cleaned, chart);
   }
+  cleaned = dedupeBrightnessLabelsInChapter(cleaned);
   return cleaned;
+}
+
+const STAR_BRIGHTNESS_LABEL_RE =
+  /([\p{Lu}][\p{L}]+(?:\s+[\p{Lu}][\p{L}]+){0,2})\s*\[(Miếu|Vượng|Đắc|Bình|Hãm|Lợi)\]/gu;
+
+/**
+ * R-06 (1.10.0): Khử lặp nhãn độ sáng xác định theo từng chương — giữ nhãn độ sáng đầu tiên của mỗi sao,
+ * bỏ các nhãn lặp lại về sau.
+ */
+export function dedupeBrightnessLabelsInChapter(text: string): string {
+  const seenStars = new Set<string>();
+  return text.replace(STAR_BRIGHTNESS_LABEL_RE, (full, star: string) => {
+    const key = star.trim().toLowerCase();
+    if (seenStars.has(key)) {
+      return star;
+    }
+    seenStars.add(key);
+    return full;
+  });
 }
 
 /**
@@ -509,6 +529,17 @@ export function computeReadingMinutes(wordCount: number): number {
   return Math.max(1, Math.round(wordCount / 220));
 }
 
+const HORIZON_10Y_YEAR_GANZHI_HEADING_RE =
+  /^(#{2,4}\s*(?:\d+\.\s*)?Năm\s+\d{4})\s*[—–-]\s*(?:Giáp|Ất|Bính|Đinh|Mậu|Kỷ|Canh|Tân|Nhâm|Quý)\s+(?:Tý|Sửu|Dần|Mão|Thìn|Tỵ|Ngọ|Mùi|Thân|Dậu|Tuất|Hợi)(?=\s|$|\()/gmu;
+
+/**
+ * B1 (1.10.0): Cắt phần " — <CanChi>" khỏi tiêu đề năm trong chương horizon_10y ở tầng xuất,
+ * giữ nguyên phần "(NN tuổi âm lịch)" phía sau (can năm đã có ở Phụ lục B.1).
+ */
+export function stripHorizon10yYearGanZhiForExport(text: string): string {
+  return text.replace(HORIZON_10Y_YEAR_GANZHI_HEADING_RE, "$1");
+}
+
 export function cleanChapterTextForExport(
   rawText: string | undefined,
   chapterId: DossierChapterId,
@@ -523,13 +554,17 @@ export function cleanChapterTextForExport(
   );
   // X3 (trích tham chiếu TRƯỚC khi gỡ thẻ nguồn)
   const afterX3 = extractReferenceBlocksFromChapter(sanitized, chapterOrder);
-  // X2 -> X1b -> X1 -> X4
+  // X2 -> X1b -> X1 -> X4 -> B1
   const afterX2 = stripWarningBlockForExport(afterX3.cleanedText);
   const afterX1b = stripSiHuaAddendumAndTagsForExport(afterX2);
   const afterX1 = stripCitationTagsForExport(afterX1b);
   const afterX4 = stripChapterDisclaimersForExport(afterX1);
+  const afterB1 =
+    chapterId === "horizon_10y" ? stripHorizon10yYearGanZhiForExport(afterX4) : afterX4;
+  // R-06 dự phòng: khử xác định nhãn [trùng ...] ở tầng xuất nếu model chép thô từ Ma Trận
+  const afterR06 = afterB1.replace(/\[trùng\s+([^\]]+)\]/giu, "(trùng $1)");
   return {
-    cleanedText: afterX4,
+    cleanedText: afterR06,
     refs: afterX3.refs,
   };
 }

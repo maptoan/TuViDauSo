@@ -16,11 +16,20 @@ import {
   type VerifyCitationAuditOptions,
   verifyAcademicCitationsAndClaims,
 } from './knowledge-base/verifier.ts';
+import {
+  auditChapterStyle,
+  buildStyleRetryAddendum,
+  type ChapterStyleAuditResult,
+} from './knowledge-base/style-audit.ts';
 
 export type ChapterRetryReason =
   | 'citations'
   | 'critical_flags'
-  | 'citations+critical_flags';
+  | 'citations+critical_flags'
+  | 'style'
+  | 'citations+style'
+  | 'critical_flags+style'
+  | 'citations+critical_flags+style';
 
 export interface ChapterAttemptResult<TMeta = unknown> {
   rawText: string;
@@ -40,6 +49,8 @@ export interface GenerateWithRetryParams<TMeta = unknown> {
   allowedEntries: readonly DistilledKnowledgeEntry[];
   verifyOptions: VerifyCitationAuditOptions;
   chapterMode: 'overview' | 'palace_group' | 'period' | 'horizon' | 'chat';
+  expectedMinWords?: number;
+  expectedMaxWords?: number;
   maxRetries?: number;
   initialAttempt?: ChapterAttemptResult<TMeta>;
   executeAttempt: (args: {
@@ -53,6 +64,7 @@ export interface GenerateWithRetryParams<TMeta = unknown> {
     reason: ChapterRetryReason;
     retryingForCitations: boolean;
     retryingForFlags: boolean;
+    retryingForStyle?: boolean;
     message: string;
   }) => void;
   isAborted?: () => boolean;
@@ -62,6 +74,7 @@ export interface GenerateWithRetryResult<TMeta = unknown> {
   chosenBodyText: string;
   chosenMeta?: TMeta;
   chosenAudit: CitationAuditResult | null;
+  chosenStyleAudit?: ChapterStyleAuditResult | null;
   initialAuditFlags: Kp3AuditFlag[];
   pendingAddendumToStream: string;
   replacedFromInitial: boolean;
@@ -81,17 +94,42 @@ function defaultTransform(rawText: string): TransformedChapterAttempt {
   return { bodyText: rawText, pendingAddendumToStream: '' };
 }
 
+function buildRetryReason(
+  retryingForCitations: boolean,
+  retryingForFlags: boolean,
+  retryingForStyle: boolean,
+): ChapterRetryReason {
+  const parts: string[] = [];
+  if (retryingForCitations) parts.push('citations');
+  if (retryingForFlags) parts.push('critical_flags');
+  if (retryingForStyle) parts.push('style');
+  return (parts.join('+') || 'style') as ChapterRetryReason;
+}
+
 function buildRetryNoticeMessage(
   retryingForCitations: boolean,
   retryingForFlags: boolean,
+  retryingForStyle = false,
 ): string {
+  if (retryingForCitations && retryingForFlags && retryingForStyle) {
+    return 'Đang sinh lại để sửa lỗi nghiêm trọng, bổ sung trích dẫn và chuẩn hóa văn phong...';
+  }
+  if (retryingForFlags && retryingForStyle) {
+    return 'Đang sinh lại để sửa lỗi nghiêm trọng và chuẩn hóa văn phong...';
+  }
+  if (retryingForCitations && retryingForStyle) {
+    return 'Đang sinh lại để bổ sung trích dẫn học thuật và chuẩn hóa văn phong...';
+  }
   if (retryingForCitations && retryingForFlags) {
     return 'Đang sinh lại để sửa lỗi nghiêm trọng và bổ sung trích dẫn học thuật hợp lệ...';
   }
   if (retryingForFlags) {
     return 'Đang sinh lại để sửa lỗi nghiêm trọng theo dữ kiện lá số...';
   }
-  return 'Đang sinh lại để bổ sung trích dẫn học thuật hợp lệ...';
+  if (retryingForCitations) {
+    return 'Đang sinh lại để bổ sung trích dẫn học thuật hợp lệ...';
+  }
+  return 'Đang sinh lại để chuẩn hóa văn phong và cấu trúc chương...';
 }
 
 /**
@@ -155,10 +193,23 @@ export async function generateWithRetry<TMeta = unknown>(
   let chosenWordCount = initialWordCount;
   const attemptWordCounts = [initialWordCount];
 
+  const styleAuditOptions = {
+    sectionId: params.verifyOptions.sectionId,
+    chapterMode: params.chapterMode,
+    expectedMinWords: params.expectedMinWords,
+    expectedMaxWords: params.expectedMaxWords,
+    chart: params.verifyOptions.chart,
+  };
+  const styleEnabled = params.chapterMode !== 'chat';
+  let chosenStyleAudit: ChapterStyleAuditResult | null = styleEnabled
+    ? auditChapterStyle(chosenBodyText, styleAuditOptions)
+    : null;
+
   let retryCount = 0;
   const retryReasons: ChapterRetryReason[] = [];
   let usedCitationRetry = false;
   let usedCriticalFlagRetry = false;
+  let usedStyleRetry = false;
 
   while (retryCount < maxRetries && !(params.isAborted?.() ?? false)) {
     const needCitationRetry = shouldRetryForZeroCitations({
@@ -174,8 +225,14 @@ export async function generateWithRetry<TMeta = unknown>(
       wasInterrupted: false,
       alreadyRetried: usedCriticalFlagRetry,
     });
+    const needStyleRetry = Boolean(
+      styleEnabled &&
+        !usedStyleRetry &&
+        chosenStyleAudit &&
+        !chosenStyleAudit.passed,
+    );
 
-    if (!needCitationRetry && !needFlagRetry) {
+    if (!needCitationRetry && !needFlagRetry && !needStyleRetry) {
       break;
     }
 
@@ -186,27 +243,34 @@ export async function generateWithRetry<TMeta = unknown>(
             params.verifyOptions.chart,
           )
         : '';
+    const styleAddendum =
+      needStyleRetry && chosenStyleAudit
+        ? buildStyleRetryAddendum(chosenStyleAudit, styleAuditOptions)
+        : '';
 
-    // Nếu cần retry cờ critical nhưng không có chỉ thị đặc hiệu (cờ chưa có handler) vẫn giữ nguyên trigger generic
-    const reason: ChapterRetryReason =
-      needCitationRetry && needFlagRetry
-        ? 'citations+critical_flags'
-        : needFlagRetry
-          ? 'critical_flags'
-          : 'citations';
+    const reason = buildRetryReason(
+      needCitationRetry,
+      needFlagRetry,
+      needStyleRetry,
+    );
 
     if (needCitationRetry) usedCitationRetry = true;
     if (needFlagRetry) usedCriticalFlagRetry = true;
+    if (needStyleRetry) usedStyleRetry = true;
 
     retryCount += 1;
     retryReasons.push(reason);
 
+    // Thứ tự ưu tiên: critical > trích dẫn > style
     const retryPromptParts = [params.basePrompt];
     if (criticalAddendum) {
       retryPromptParts.push(criticalAddendum);
     }
     if (needCitationRetry) {
       retryPromptParts.push(params.citationRetryAddendum);
+    }
+    if (styleAddendum) {
+      retryPromptParts.push(styleAddendum);
     }
     const retryPrompt = retryPromptParts.join('');
 
@@ -215,7 +279,12 @@ export async function generateWithRetry<TMeta = unknown>(
       reason,
       retryingForCitations: needCitationRetry,
       retryingForFlags: needFlagRetry,
-      message: buildRetryNoticeMessage(needCitationRetry, needFlagRetry),
+      retryingForStyle: needStyleRetry,
+      message: buildRetryNoticeMessage(
+        needCitationRetry,
+        needFlagRetry,
+        needStyleRetry,
+      ),
     });
 
     let retryAttempt: ChapterAttemptResult<TMeta>;
@@ -252,17 +321,29 @@ export async function generateWithRetry<TMeta = unknown>(
     const retryWordCount = countAuditWords(retryTransformed.bodyText);
     attemptWordCounts.push(retryWordCount);
 
+    const retryStyleAudit = styleEnabled
+      ? auditChapterStyle(retryTransformed.bodyText, styleAuditOptions)
+      : null;
+
     const decision = chooseBetterAudit(
       chosenAudit,
       retryAudit,
       chosenBodyText,
       retryTransformed.bodyText,
+      chosenStyleAudit && retryStyleAudit
+        ? {
+            firstStyleScore: chosenStyleAudit.styleScore,
+            retryStyleScore: retryStyleAudit.styleScore,
+            isHorizon10y: params.verifyOptions.sectionId === 'horizon_10y',
+          }
+        : undefined,
     );
 
     if (decision.winner === 'retry') {
       chosenBodyText = retryTransformed.bodyText;
       chosenMeta = retryAttempt.meta ?? chosenMeta;
       chosenAudit = retryAudit;
+      chosenStyleAudit = retryStyleAudit;
       pendingAddendumToStream = '';
       replacedFromInitial = true;
       chosenWordCount = retryWordCount;
@@ -313,6 +394,7 @@ export async function generateWithRetry<TMeta = unknown>(
     chosenBodyText,
     chosenMeta,
     chosenAudit,
+    chosenStyleAudit,
     initialAuditFlags,
     pendingAddendumToStream,
     replacedFromInitial,

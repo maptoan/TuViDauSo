@@ -563,9 +563,18 @@ export function buildStrictDossierSectionPrompt(
   prompt: string;
   titleVi: string;
   knowledgeResult: KnowledgeRetrievalResult;
+  expectedMinWords: number;
+  expectedMaxWords: number;
 } {
   const sectionCtx = buildDossierSectionFactSheetVi(chart, sectionId);
-  const chartSummary = formatChartSummaryVi(chart);
+  const rawChartSummary = formatChartSummaryVi(chart);
+  const chartSummary =
+    sectionId === "chapter_overview"
+      ? rawChartSummary
+          .split("\n")
+          .filter((ln) => !ln.startsWith("- Ngũ Hành Cục:"))
+          .join("\n")
+      : rawChartSummary;
   const knowledgeResult = retrieveKnowledgeForDossierSection(chart, sectionId);
 
   const isPalaceGroup =
@@ -596,23 +605,24 @@ export function buildStrictDossierSectionPrompt(
     ? `4. ĐỊNH DẠNG & SÀN ĐỘ DÀI NHÓM 4 CUNG:
    - Viết đủ 4 mục \`### Cung <Tên Cung> (<Can Chi>)\` tách biệt cho: ${(sectionCtx.palaceNamesVi ?? []).join(', ')}; tiêu đề (chỉ giữ nhãn [Đại hạn ...] cho 2 kỳ hiện tại/kế tiếp) sẽ được app chuẩn hóa hậu kiểm.
    - Ngay sau mỗi tiêu đề cung, viết **1 dòng kết luận in đậm** ≤ 40 từ rồi nêu câu **vì sao** (sao + cung + cách cục). Độ sâu **150–250 từ MỖI cung** (tổng chương **800–1.100 từ**).
-   - Phân tích Chính tinh + độ sáng (hoặc Vô chính diệu mượn đối cung), sao tốt/sao xấu, Tam Phương Tứ Chính, Tứ Hóa và lời khuyên thực tiễn.
-   - Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp, viết thành câu thường, bỏ nhãn [Tứ Hóa Đại Hạn Kỳ…]; các kỳ khác KHÔNG viết vào thân bài (đã có ở Phụ lục B.6). Chỉ giữ nội dung phi tinh tại cung Mệnh, viết thành 1 câu thường, bỏ nhãn; mọi đoạn phi tinh 11 cung còn lại BỎ.${familyGenderRule}`
+   - Phân tích Chính tinh + độ sáng (hoặc Vô chính diệu mượn đối cung), sao tốt/sao xấu, Tam Phương Tứ Chính, Tứ Hóa và lời khuyên thực tiễn. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh".
+   - Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp, viết thành câu thường, bỏ nhãn [Tứ Hóa Đại Hạn Kỳ…]; Mỗi dòng Kỳ chỉ viết 1 lần duy nhất trong toàn bộ thân bài; các kỳ khác KHÔNG viết vào thân bài (đã có ở Phụ lục B.6). Chỉ giữ nội dung phi tinh tại cung Mệnh, viết thành 1 câu thường, bỏ nhãn; mọi đoạn phi tinh 11 cung còn lại BỎ.${familyGenderRule}`
     : isHorizon5y
       ? `4. QUY TẮC PHÂN TÍCH 5 NĂM (CH.7):
-   - Độ dài mục tiêu: **1.600–1.900 từ**. Bố cục: \`### 1.\` Tổng quan → \`### 2.\` Nhịp từng năm (5 khối \`#### Năm YYYY\`) → \`### 3.\` Điểm rơi cơ hội/rủi ro → \`### 4.\` Chiến lược hành động; không mở đầu dẫn nhập và không lặp lại tên chương ở đầu bài. Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn"; thay bằng 1 dòng Lưu ý ở đầu §2.
+   - Độ dài mục tiêu: **1.600–1.900 từ** (mỗi khối năm **150–210 từ**). Bố cục: \`### 1.\` Tổng quan → \`### 2.\` Nhịp từng năm (5 khối \`#### Năm YYYY\`) → \`### 3.\` Điểm rơi cơ hội/rủi ro → \`### 4.\` Chiến lược hành động; không mở đầu dẫn nhập và không lặp lại tên chương ở đầu bài. Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn"; thay bằng 1 dòng Lưu ý ở đầu §2.
    - Chỉ trích Năm, Tuổi, Đại Hạn, Quan hệ ĐH–LN, Cung kích hoạt, Sao lưu và Cờ trong Ma Trận. Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — can năm tra ở Phụ lục B.1.
-   - Mỗi khối năm chỉ nêu Hóa NỔI BẬT nhất của năm (1–2 Hóa quyết định điểm rơi) + cung kích hoạt theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A} [trùng {B}] (xung Cung Lưu {C} [trùng {D}])\`; KHÔNG liệt kê đủ 4 Hóa trong khối năm — bảng đầy đủ 4 Hóa theo năm đã có ở Phụ lục B.2, không lặp lại. TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Lý giải **vì sao** tập trung ở §3/§4, mỗi khẳng định trong khối năm nêu tên sao + cung.
+   - Mỗi khối năm nêu đủ 4 Hóa, mỗi Hóa đúng 1 câu văn xuôi ngắn (≤ 40 từ, không chứa Hóa khác, không bảng liệt kê) theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A}, trùng bản mệnh {B} (xung Cung Lưu {C}, trùng {D})\`; không chép dạng \`[trùng ...]\` trong Ma Trận, viết lại thành văn xuôi. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh". TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Lý giải **vì sao** tập trung ở §3/§4, mỗi khẳng định trong khối năm nêu tên sao + cung.
    - Tuyệt đối không gắn thẻ Tứ Hóa chuyên đề đơn lẻ vào câu liệt kê danh sách 4 sao Tứ Hóa Đại Hạn.`
       : isHorizon10y
         ? `4. QUY TẮC PHÂN TÍCH 10 NĂM (CH.8):
-   - Độ dài mục tiêu: **1.500–1.700 từ**. Không mở đầu dẫn nhập, không lặp lại tên chương ở đầu bài; trình bày \`### 1.\`.. \`### 4.\`/\`### 5.\`.
+   - Độ dài mục tiêu: **1.500–1.700 từ** (mỗi khối năm **150–210 từ**). Không mở đầu dẫn nhập, không lặp lại tên chương ở đầu bài; trình bày đúng 5 mục: \`### 1. Tổng quan chuyển dịch và mốc chuyển Đại Hạn (2026–2035)\` → \`### 2. Nửa đầu thập kỷ (2026–2030) — xem ch.7\` → \`### 3. Nửa sau thập kỷ (2031–2035) — nhịp từng năm\` → \`### 4. Điểm rơi cơ hội và rủi ro nổi bật (2031–2035)\` → \`### 5. Chiến lược hành động cho đương số\`.
    - 5 năm đầu đã phân tích ở ch.7: chỉ tóm tắt dẫn chiếu sang ch.7 kèm 1–2 gạch điểm riêng mỗi năm; **chỉ viết 5 khối năm sau ch.7** (ví dụ: từ năm hiện tại + 5 đến + 9). Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn".
-   - Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — can năm tra ở Phụ lục B.1. Chỉ trích dữ kiện có trong Ma Trận theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A} [trùng {B}] (xung Cung Lưu {C} [trùng {D}])\`. TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Lý giải **vì sao** ở gạch "Điểm đáng chú ý", mỗi khẳng định nêu tên sao + cung.`
+   - Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — can năm tra ở Phụ lục B.1. Chỉ trích dữ kiện có trong Ma Trận theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A}, trùng bản mệnh {B} (xung Cung Lưu {C}, trùng {D})\`; không chép dạng \`[trùng ...]\` trong Ma Trận, viết lại thành văn xuôi. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh". TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Lý giải **vì sao** ở gạch "Điểm đáng chú ý", mỗi khẳng định nêu tên sao + cung.`
         : `4. ĐỊNH DẠNG & ĐỘ DÀI CHƯƠNG TỔNG QUAN (CH.1):
-   - Độ dài mục tiêu: **900–1.100 từ**. Nhãn Âm/Dương (ví dụ Âm Nam/Dương Nữ) chỉ **giải thích 1 lần ở ch.1 §1**, các mục/chương sau gọi thẳng tên không giải thích lại. Không lặp lại Kim Tứ Cục / Mệnh Chủ / Thân Chủ trong thân bài — các thông số này đã có ở trang đầu và Phụ lục A.4.
+   - Độ dài mục tiêu: **900–1.100 từ**. Nhãn Âm/Dương (ví dụ Âm Nam/Dương Nữ) chỉ **giải thích 1 lần ở ch.1 §1**, các mục/chương sau gọi thẳng tên không giải thích lại.
    - Trình bày theo 4 đề mục Markdown:
      ### 1. Bức Tranh Bản Mệnh & Thân Cư (Âm Dương · Chính Tinh)
+     - Không lặp lại Kim Tứ Cục / Mệnh Chủ / Thân Chủ (hay Thủy Nhị Cục / Mộc Tam Cục / Hỏa Lục Cục / Thổ Ngũ Cục) trong thân bài — các thông số này đã có ở trang đầu và Phụ lục A.4.
      ### 2. Cách Cục Tiên Thiên & Trục Tam Phương Tứ Chính (Mệnh – Tài – Quan – Di)
      ### 3. Dòng Chảy Tứ Hóa Bản Mệnh & Ngữ Cảnh Đại Hạn Hiện Tại
      ### 4. Trục Thế Mạnh Cốt Lõi & Nguyên Tắc Tu Dưỡng Dài Hạn`;
@@ -646,7 +656,14 @@ ${chartSummary}
 
 Hãy triển khai bài luận giải đầy đủ, đúng đề mục, chuẩn xác tinh đẩu và kết thúc bằng dòng lưu ý tham khảo.`;
 
-  return { systemInstruction, prompt, titleVi: sectionCtx.titleVi, knowledgeResult };
+  return {
+    systemInstruction,
+    prompt,
+    titleVi: sectionCtx.titleVi,
+    knowledgeResult,
+    expectedMinWords: sectionCtx.expectedMinWords,
+    expectedMaxWords: sectionCtx.expectedMaxWords,
+  };
 }
 
 export function buildStrictExplanationChatPrompt(params: {
@@ -1064,6 +1081,8 @@ export function registerApiRoutes(app: express.Express) {
             palaceGanZhiMap,
           },
           chapterMode: 'period',
+          expectedMinWords: 900,
+          expectedMaxWords: 1300,
           maxRetries: 2,
           initialAttempt: {
             rawText: accumulatedText,
@@ -1272,7 +1291,7 @@ export function registerApiRoutes(app: express.Express) {
       return;
     }
 
-    const { systemInstruction, prompt, knowledgeResult } = buildStrictDossierSectionPrompt(
+    const { systemInstruction, prompt, knowledgeResult, expectedMinWords, expectedMaxWords } = buildStrictDossierSectionPrompt(
       validated.chart,
       validated.sectionId,
     );
@@ -1353,6 +1372,8 @@ export function registerApiRoutes(app: express.Express) {
             palaceGanZhiMap,
           },
           chapterMode,
+          expectedMinWords,
+          expectedMaxWords,
           maxRetries: 2,
           initialAttempt: {
             rawText: accumulatedText,

@@ -33,6 +33,7 @@ import {
   shouldRetryForZeroCitations,
 } from '../server/knowledge-base/verifier';
 import { generateWithRetry } from '../server/chapter-retry';
+import { auditChapterStyle, extractKyLinesS3 } from '../server/knowledge-base/style-audit';
 import {
   buildPeriodCachePatchesFromLibrary,
   configureChartLibraryRuntimeForTest,
@@ -100,6 +101,8 @@ import {
   classifyDossierFailure,
   collectCriticalChaptersForExport,
   computeReadingMinutes,
+  dedupeBrightnessLabelsInChapter,
+  stripHorizon10yYearGanZhiForExport,
   countWordsUtf8,
   createBestPartialSnapshot,
   createInitialChatQuotaState,
@@ -139,7 +142,7 @@ import {
   upsertLruSessionEntry,
 } from '../src/lib/dossier-chat-ui';
 
-const EXPECTED_VERSION = '1.9.0';
+const EXPECTED_VERSION = '1.10.0';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
@@ -1085,8 +1088,8 @@ runTest('[PHA 3 · TEST-8] Server Prompt Builders chứa luật Cung Lưu, đủ
 
   const horizonBuilt = buildStrictDossierSectionPrompt(anChart, 'horizon_5y');
   assert.ok(horizonBuilt.systemInstruction.includes('Cung Lưu {A}'));
-  assert.ok(horizonBuilt.systemInstruction.includes('Hóa NỔI BẬT nhất của năm'));
-  assert.ok(horizonBuilt.systemInstruction.includes('KHÔNG liệt kê đủ 4 Hóa trong khối năm'));
+  assert.ok(horizonBuilt.systemInstruction.includes('Mỗi khối năm nêu đủ 4 Hóa'));
+  assert.ok(horizonBuilt.systemInstruction.includes('mỗi Hóa đúng 1 câu văn xuôi ngắn (≤ 40 từ, không chứa Hóa khác, không bảng liệt kê)'));
 });
 
 runTest('[BỔ SUNG QĐ-G5 · TEST-9] Nối dây origInput trong formToBirthInfo (10:30, unknownTime, Tý muộn 23:30)', () => {
@@ -3816,6 +3819,94 @@ runTest('[BRIEF 1.8.1 · TEST-23c] Kiểm tra UI nhãn "0 cờ kiểm chứng" &
     const nextBranchIdx = repairBlockSnippet.indexOf("code === 'PALACE_GANZHI_MISMATCH'");
     assert.ok(khongKiepIdx > branchStartIdx && khongKiepIdx < nextBranchIdx);
   }
+});
+
+runTest('[1.10.0 · TEST-24a] auditChapterStyle & chooseBetterAudit (R-01 lead-in, R-02/03, ch.8 structure, better_style_score)', () => {
+  // R-01: bỏ qua mảnh dẫn 1-2 từ + ? ("Vì sao? ...")
+  const leadInText = "### Cung Mệnh (Kỷ Mão)\n**Kết luận ngắn gọn hợp lệ.**\nVì sao? Câu mở thực sự chỉ có mười từ ngắn gọn ở đây.";
+  const leadAudit = auditChapterStyle(leadInText, { sectionId: 'palaces_core' });
+  assert.equal(leadAudit.r01Violations, 0);
+  assert.equal(leadAudit.r03Violations, 0);
+  assert.equal(leadAudit.styleScore, 0);
+  assert.equal(leadAudit.passed, true);
+
+  // Ch.8 thiếu mục 4 và 5 -> missingCh8Sections = [4, 5], styleScore = 20
+  const ch8Missing = "### 1. Tổng quan\nĐoạn ngắn.\n### 2. Nửa đầu\nĐoạn ngắn.\n### 3. Nửa sau\nĐoạn ngắn.";
+  const ch8Audit = auditChapterStyle(ch8Missing, { sectionId: 'horizon_10y' });
+  assert.deepEqual(ch8Audit.missingCh8Sections, [4, 5]);
+  assert.equal(ch8Audit.styleScore, 20);
+  assert.equal(ch8Audit.passed, false);
+
+  // chooseBetterAudit: better_style_score khi trích dẫn bằng nhau, và giữ trích dẫn khi retry mất trích dẫn
+  const makeAudit = (ids: string[]) => ({ validCitationIds: ids, auditFlags: [] });
+  const words100 = Array.from({ length: 100 }, (_, i) => `từ${i}`).join(' ');
+  const dBetterStyle = chooseBetterAudit(makeAudit(['NH-1']), makeAudit(['NH-2']), words100, words100, {
+    firstStyleScore: 10,
+    retryStyleScore: 0,
+    isHorizon10y: true,
+  });
+  assert.equal(dBetterStyle.winner, 'retry');
+  assert.equal(dBetterStyle.reason, 'better_style_score');
+
+  const dLostCitation = chooseBetterAudit(makeAudit(['NH-1', 'NH-2']), makeAudit(['NH-1']), words100, words100, {
+    firstStyleScore: 10,
+    retryStyleScore: 0,
+  });
+  assert.equal(dLostCitation.winner, 'first');
+  assert.equal(dLostCitation.reason, 'tied');
+});
+
+await runAsyncTest('[1.10.0 · TEST-24b] generateWithRetry trigger style & Ky line S3 retry', async () => {
+  const chart1977 = generateChart({
+    name: 'Mẫu 1977',
+    year: 1977,
+    month: 7,
+    day: 26,
+    hour: 5,
+    gender: 'male',
+    longitude: 105.85,
+    city: 'Hà Nội',
+  });
+  const longSentence = Array.from({ length: 65 }, (_, i) => `chữ${i}`).join(' ') + '.';
+  const kyLine = 'Đại Hạn tại Tật Ách có Vũ Khúc Hóa Lộc, Tham Lang Hóa Quyền, Thiên Lương Hóa Khoa, Văn Khúc Hóa Kỵ.';
+  assert.equal(extractKyLinesS3(kyLine).length, 1);
+
+  let seenPrompt = '';
+  const res = await generateWithRetry({
+    basePrompt: 'Prompt ch.2',
+    citationRetryAddendum: '',
+    allowedEntries: [],
+    verifyOptions: { chart: chart1977, sectionId: 'palaces_core', chapterMode: 'palace_group' },
+    chapterMode: 'palace_group',
+    maxRetries: 2,
+    executeAttempt: async ({ attemptIndex, prompt }) => {
+      if (attemptIndex === 1) seenPrompt = prompt;
+      return {
+        rawText:
+          attemptIndex === 0
+            ? `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n${longSentence}\n${kyLine}`
+            : `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n${Array.from({ length: 40 }, (_, i) => `từ${i}`).join(' ')}. ${Array.from({ length: 40 }, (_, i) => `ngữ${i}`).join(' ')}.`,
+        wasInterrupted: false,
+      };
+    },
+  });
+  assert.equal(res.retryCount, 1);
+  assert.deepEqual(res.retryReasons, ['style']);
+  assert.equal(res.replacedFromInitial, true);
+  assert.ok(seenPrompt.includes('YÊU CẦU SỬA VĂN PHONG & CẤU TRÚC'));
+  assert.ok(seenPrompt.includes('dòng Kỳ đủ 4 Hóa Đại Hạn'));
+});
+
+runTest('[1.10.0 · TEST-24c] B1 cắt can năm tiêu đề ch.8 khi xuất & R-06 khử lặp nhãn độ sáng', () => {
+  const ch8Heading = '### 2. Năm 2031 — Tân Hợi (55 tuổi âm lịch)\nNội dung năm 2031 — Tân Hợi.';
+  const stripped = stripHorizon10yYearGanZhiForExport(ch8Heading);
+  assert.ok(stripped.startsWith('### 2. Năm 2031 (55 tuổi âm lịch)'));
+  assert.ok(stripped.includes('Nội dung năm 2031 — Tân Hợi.'));
+
+  const dupBrightness = 'Thiên Cơ [Đắc] ở Mệnh, sau lại thấy Thiên Cơ [Đắc] chiếu và Thái Âm [Vượng] cùng Thái Âm [Vượng].';
+  const deduped = dedupeBrightnessLabelsInChapter(dupBrightness);
+  assert.equal((deduped.match(/Thiên Cơ \[Đắc\]/g) ?? []).length, 1);
+  assert.equal((deduped.match(/Thái Âm \[Vượng\]/g) ?? []).length, 1);
 });
 
 console.log(`\nKết quả verify-dossier-chat-ui: ${passed}/${total} bài kiểm chứng ĐẠT.`);

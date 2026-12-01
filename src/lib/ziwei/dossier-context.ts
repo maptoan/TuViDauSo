@@ -297,9 +297,6 @@ export function buildNatalOverviewFactSheetVi(chart: ZiweiChart): NatalOverviewF
   );
   lines.push(`• **Tứ Trụ Bát Tự**: ${fourPillarsVi}`);
   lines.push(
-    `• **Ngũ Hành Cục**: ${translateWuxingJu(chart.wuxingJuName)} | **Mệnh Chủ**: ${translateStarName(chart.mingZhu)} | **Thân Chủ**: ${translateStarName(chart.shenZhu)}`,
-  );
-  lines.push(
     `• **Cung An Mệnh**: ${translatePalaceName(ming.name)} (${VI_STEMS[ming.stem]} ${VI_BRANCHES[ming.branch]}) — Chính tinh: **${mingMajors.summaryVi}**`,
   );
   lines.push(

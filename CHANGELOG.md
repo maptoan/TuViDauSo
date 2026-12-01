@@ -2,12 +2,26 @@
 
 - **Loại tài liệu**: `[Tài liệu Sống — Nhật ký Phát hành Theo Chuẩn Semantic Versioning]`
 - **Trạng thái hiệu lực**: `ĐANG HIỆU LỰC (ACTIVE)`
-- **Áp dụng cho phiên bản ứng dụng**: `1.9.0` *(đồng bộ với `/VERSION` và `package.json`)*
-- **Cập nhật lần cuối**: `28/11/2026`
+- **Áp dụng cho phiên bản ứng dụng**: `1.10.0` *(đồng bộ với `/VERSION` và `package.json`)*
+- **Cập nhật lần cuối**: `01/12/2026`
 - **Mã nguồn đối chiếu (Code SSOT)**: `VERSION`, `package.json`, `src/lib/app-version.ts`, `server.ts`, `server/chat-suggestions.ts`, `server/chapter-retry.ts`, `server/key-pool/*`, `server/knowledge-base/*`, `src/lib/ziwei/dossier-context.ts`, `src/lib/ziwei/yunxian-context.ts`, `scripts/kb-*.ts`, `scripts/verify-key-pool.ts`, `scripts/verify-knowledge-base.ts`, `scripts/verify-dossier-context.ts`, `scripts/verify-dossier-chat-ui.ts`, `scripts/verify-dossier-readability.ts`, `scripts/verify-yunxian.ts`, `src/lib/ziwei/text-sanitizer.ts`, `src/lib/dossier-chat-ui.ts`, `src/lib/key-pool-ui.ts`, `src/lib/chart-library.ts`, `src/components/KeyPoolModal.tsx`, `src/components/DetailedDossierModal.tsx`, `src/components/ContextualChatDrawer.tsx`, `src/components/HemingView.tsx`, `src/components/InsightPanel.tsx`
 - **Quyết định liên quan**: `QĐ-1..QĐ-6`, `F1–F7`, `QĐ-G1..QĐ-G6`, `QĐ-H1..QĐ-H7`, `QĐ-D1..QĐ-D6`, `QĐ-L1..QĐ-L9`, `ĐC-1..ĐC-6`, `LK-01..LK-10`, `QĐ-M1..QĐ-M6`, `DM-01..DM-13`, `QĐ-N1..QĐ-N8`, `NK-01..NK-12`, `ĐN-1..ĐN-10`, `QĐ-F1..QĐ-F4`, `FS2-01..FS2-07`, `ĐK-151-01..ĐK-151-18`, `ĐK-152-01..ĐK-152-12`, `BRIEF-1.5.3`, `BRIEF-1.5.4` (`ĐK-154-01..06`), `BRIEF-1.5.5-v2` (`ĐK-155-01..06`, `ĐK-155-P1..P10`), `BRIEF-1.5.6-v2` (`P01–P18`, `ĐK-V2-1`, `ĐK-NT-7`), `BRIEF-1.5.7-v2` (`ĐK-157-P01..P08`, `ĐK-157-01..07`), `BRIEF-1.5.8-v2` (`Q1–Q8`, `P1–P12`, `X1–X9`, `T1–T4`, `E-01..E-03`), `BRIEF-1.5.9` (`L1`, `A+B+C+E`, `§3.1–§3.6`, `TEST-18..TEST-20`), `BRIEF-1.6.0-v2` (`ĐK-160-A..H`, `ĐK-160-2-01..06`, `ĐK-160-01..06`, `TEST-21`), `BRIEF-1.7.0-v2` (`ĐK-HD1-01..06`, `ĐK-HD2-01..03`, `ĐK-HD-01..07`, `TEST-22`), `BRIEF-1.8.0` (`A1`, `P-C`, `ĐK-B5-07`), `BRIEF-1.8.1` (`QĐ-KP3-01..03`, `TEST-23a..c`, `Test 10`), `BRIEF-1.9.0` (`GAP-1..GAP-7`, `D-1`, `D-2`, `Q-NB-01..03`)
 
 > Ghi chú định dạng theo chuẩn **Keep a Changelog** và **Semantic Versioning** (`QĐ-D5-A`). Các tài liệu thiết kế, phản biện và chẩn đoán chi tiết của từng đợt trước đây đã được lưu trữ bất biến trong `docs/archive/`.
+
+---
+
+## [1.10.0] — 01/12/2026
+
+### Chuẩn Hóa Nhánh A Áp Dụng Chung (`Gói 1..6`, `B1`, `B2`, `C4`, `Q-1..Q-5`)
+- **Gói 1 (`server/knowledge-base/style-audit.ts`, `server/knowledge-base/verifier.ts`, `server/chapter-retry.ts`, `server.ts`, `src/lib/dossier-chat-ui.ts`)**:
+  - Port bộ đo R-01 (bỏ qua mảnh dẫn 1–2 từ kết thúc bằng `?`), R-02 (câu ≤ 60, đoạn ≤ 120), R-03 (kết luận cung ≤ 40), độ dài chương và cấu trúc ch.8 (`### 1.`..`### 5.` theo `sectionId === 'horizon_10y'`) sang TypeScript.
+  - Mở rộng `generateWithRetry` thêm trigger `needStyleRetry` (tối đa 1 lượt/chương, gộp chung trong `maxRetries = 2`, ưu tiên critical > trích dẫn > style) và mở rộng `chooseBetterAudit` thêm nhánh `better_style_score` làm tiebreaker sau số trích dẫn hợp lệ.
+  - Khử lặp nhãn độ sáng xác định theo từng chương (`dedupeBrightnessLabelsInChapter`) và dự phòng khử `[trùng ...]` ở tầng xuất (`cleanChapterTextForExport`).
+- **Gói 2 (`server.ts`)**: Cập nhật prompt A1 (đủ 5 mục ch.8 đúng tên nhánh A), A2 (mỗi dòng Kỳ chỉ viết 1 lần trong thân bài), A3 (văn xuôi bỏ dạng kép, giữ mệnh đề xung, sàn 150–210 từ/khối năm, không chép `[trùng ...]`), A4 (dời lệnh cấm 5 tên Cục xuống dưới `### 1.`), A5 (chốt Q-3(a): đủ 4 Hóa, mỗi Hóa 1 câu ≤ 40 từ), và quy tắc ghi đủ `"Lưu … (trùng …)"`.
+- **Gói 3 (`src/lib/dossier-chat-ui.ts`)**: Cắt phần ` — <CanChi>` khỏi tiêu đề năm `horizon_10y` ở tầng xuất (`stripHorizon10yYearGanZhiForExport`), giữ nguyên `(NN tuổi âm lịch)`.
+- **Gói 4 (`server/knowledge-base/style-audit.ts`)**: Đếm dòng Kỳ chuẩn duy nhất theo luật S3 trong ch.1–6 và sinh addendum retry động theo từng lá (tên cung Đại Hạn + số chương).
+- **Gói 5 (`src/lib/ziwei/dossier-context.ts`, `server.ts`)**: Dời `Ngũ Hành Cục / Mệnh Chủ / Thân Chủ` khỏi fact-sheet ch.1 và ẩn dòng này khỏi `chartSummary` truyền riêng cho `chapter_overview`.
 
 ---
 
