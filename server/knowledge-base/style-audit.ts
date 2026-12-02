@@ -8,7 +8,9 @@ import {
   CH8_STAR_SOURCE,
   PALACE_TO_CHAPTER,
   SECTION_EXPECTED_PALACES,
+  resolveDaXianKyTargets,
 } from "../../src/lib/ziwei/chapter-normalize.ts";
+export { resolveDaXianKyTargets };
 import { countAuditWords } from "./verifier.ts";
 
 export interface ChapterStyleAuditOptions {
@@ -134,52 +136,6 @@ export function extractKyLinesS3(text: string): string[] {
     }
   }
   return result;
-}
-
-export function resolveDaXianKyTargets(chart?: ZiweiChart): {
-  currentPalaceVi: string | null;
-  currentChapter: number | null;
-  currentAgeRange: string | null;
-  nextPalaceVi: string | null;
-  nextChapter: number | null;
-  nextAgeRange: string | null;
-} {
-  if (!chart || !Array.isArray(chart.daXians) || chart.daXians.length === 0) {
-    return {
-      currentPalaceVi: null,
-      currentChapter: null,
-      currentAgeRange: null,
-      nextPalaceVi: null,
-      nextChapter: null,
-      nextAgeRange: null,
-    };
-  }
-  const idx =
-    typeof chart.currentDaXianIndex === "number" &&
-    chart.currentDaXianIndex >= 0 &&
-    chart.currentDaXianIndex < chart.daXians.length
-      ? chart.currentDaXianIndex
-      : -1;
-  const cur = idx >= 0 ? chart.daXians[idx] : null;
-  const nxt = idx >= 0 && idx + 1 < chart.daXians.length ? chart.daXians[idx + 1] : null;
-  const currentPalaceVi = cur ? translatePalaceName(cur.palaceName) : null;
-  const nextPalaceVi = nxt ? translatePalaceName(nxt.palaceName) : null;
-  const currentAgeRange =
-    cur && typeof cur.startAge === "number" && typeof cur.endAge === "number"
-      ? `${cur.startAge}–${cur.endAge}`
-      : null;
-  const nextAgeRange =
-    nxt && typeof nxt.startAge === "number" && typeof nxt.endAge === "number"
-      ? `${nxt.startAge}–${nxt.endAge}`
-      : null;
-  return {
-    currentPalaceVi,
-    currentChapter: currentPalaceVi ? (PALACE_TO_CHAPTER[currentPalaceVi] ?? null) : null,
-    currentAgeRange,
-    nextPalaceVi,
-    nextChapter: nextPalaceVi ? (PALACE_TO_CHAPTER[nextPalaceVi] ?? null) : null,
-    nextAgeRange,
-  };
 }
 
 function getAllowedKyLinesForSection(
@@ -495,10 +451,23 @@ const X1_TIER_B_VERB_RE =
 
 const X1_TIER_B_PREP_RE = /^(?:tại|ở)(?!\p{L})/iu;
 
+const X1_LEFT_PALACE_SUBJECT_RE = new RegExp(
+  `(?:^|[,\\s])cung\\s+(?:${PALACE_NAME_ALT}|lưu\\s+[\\p{L}\\s]{1,20})(?!\\p{L})`,
+  "iu",
+);
+
+const X1_CUNG_NAY_VERB_RE = new RegExp(
+  `^(?:thủ\\s+(?:chính\\s+tinh|phụ\\s+tinh|sao\\b|${CH8_STAR_SOURCE})|đóng\\s+vai\\s+trò|chịu|báo\\s+hiệu|thể\\s+hiện|phản\\s+ánh|cho\\s+thấy|gợi\\s+mở|tạo\\s+nên|mang\\s+lại)(?!\\p{L})`,
+  "iu",
+);
+
+const X1_KHI_FORBIDDEN_PREV_RE = /^(?:sau|trong|trước|đến|từ|mỗi|ngay)$/iu;
+
 export interface DeterministicOpeningSplitResult {
   text: string;
   changed: boolean;
   insertedDieuNay: boolean;
+  insertedCungNay: boolean;
   droppedConjunctionWords: number;
   leftWords: number;
   rightWords: number;
@@ -509,7 +478,7 @@ export function trySplitOpeningSentenceDeterministic(
 ): DeterministicOpeningSplitResult {
   const span = locateOpeningSentenceSpan(text);
   if (!span || span.words <= 30) {
-    return { text, changed: false, insertedDieuNay: false, droppedConjunctionWords: 0, leftWords: span?.words ?? 0, rightWords: 0 };
+    return { text, changed: false, insertedDieuNay: false, insertedCungNay: false, droppedConjunctionWords: 0, leftWords: span?.words ?? 0, rightWords: 0 };
   }
 
   const rawSent = span.sentence.trim();
@@ -526,6 +495,7 @@ export function trySplitOpeningSentenceDeterministic(
     newLeft: string;
     newRight: string;
     insertedDieuNay: boolean;
+    insertedCungNay: boolean;
     droppedConjunctionWords: number;
     leftWords: number;
     rightWords: number;
@@ -551,15 +521,28 @@ export function trySplitOpeningSentenceDeterministic(
       if (bracketDepth > 0) bracketDepth -= 1;
       continue;
     }
-    if (ch !== "," || parenDepth > 0 || bracketDepth > 0) {
+    if (parenDepth > 0 || bracketDepth > 0) {
       continue;
     }
-    if (i + 1 >= sentNoPunct.length || !/\s/.test(sentNoPunct[i + 1])) {
+    const isComma = ch === "," && i + 1 < sentNoPunct.length && /\s/.test(sentNoPunct[i + 1]);
+    const isKhi =
+      !isComma &&
+      /\s/.test(ch) &&
+      /^khi\s+/iu.test(sentNoPunct.slice(i + 1));
+    if (!isComma && !isKhi) {
       continue;
+    }
+    if (isKhi) {
+      const prevW = sentNoPunct.slice(0, i).trimEnd().match(/([\p{L}\d]+)$/u);
+      if (prevW && X1_KHI_FORBIDDEN_PREV_RE.test(prevW[1])) {
+        continue;
+      }
     }
 
     const rawLeft = sentNoPunct.slice(0, i).trim();
-    const rawRight = sentNoPunct.slice(i + 1).trim();
+    const rawRight = isComma
+      ? sentNoPunct.slice(i + 1).trim()
+      : sentNoPunct.slice(i + 1).replace(/^khi\s+/iu, "").trim();
     if (!rawLeft || !rawRight) continue;
 
     if (/^(?:Tuy nhiên,\s*)?(?:nếu|dù|mặc dù|tuy(?!\s+nhiên))(?!\p{L})/iu.test(rawLeft)) {
@@ -567,7 +550,7 @@ export function trySplitOpeningSentenceDeterministic(
     }
     let effectiveLeft = rawLeft;
     let droppedConjunctionWords = 0;
-    const causalMatch = effectiveLeft.match(/^(?:Vì|Do|Bởi vì)\s+/iu);
+    const causalMatch = effectiveLeft.match(/^(?:Xét\s+vì|Vì|Do|Bởi\s+vì)\s+/iu);
     if (causalMatch) {
       const stripped = effectiveLeft.slice(causalMatch[0].length).trimStart();
       if (stripped) {
@@ -584,21 +567,36 @@ export function trySplitOpeningSentenceDeterministic(
 
     if (X1_TIER_C_EXCLUDE_RE.test(rawRight)) continue;
 
+    if (isKhi) {
+      droppedConjunctionWords += 1;
+    }
     let score = 0;
     let insertedDieuNay = false;
+    let insertedCungNay = false;
     let formattedRight = "";
 
     const isTierA =
-      (X1_TIER_A_STAR_RE.test(rawRight) || X1_TIER_A_SUBJECT_RE.test(rawRight)) &&
+      (X1_TIER_A_STAR_RE.test(rawRight) ||
+        X1_TIER_A_SUBJECT_RE.test(rawRight) ||
+        (isKhi && /^năm(?!\p{L})/iu.test(rawRight))) &&
       X1_PREDICATE_RE.test(rawRight);
 
     if (isTierA) {
       score = 3;
       formattedRight = rawRight.charAt(0).toUpperCase() + rawRight.slice(1);
+    } else if (isKhi) {
+      continue;
     } else if (X1_TIER_B_PREP_RE.test(rawRight) && !X1_PREDICATE_RE.test(rawRight)) {
       score = 2;
       insertedDieuNay = true;
       formattedRight = `Điều này ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+    } else if (
+      X1_CUNG_NAY_VERB_RE.test(rawRight) &&
+      X1_LEFT_PALACE_SUBJECT_RE.test(effectiveLeft)
+    ) {
+      score = 2;
+      insertedCungNay = true;
+      formattedRight = `Cung này ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
     } else if (X1_TIER_B_VERB_RE.test(rawRight)) {
       score = 2;
       formattedRight = rawRight.charAt(0).toUpperCase() + rawRight.slice(1);
@@ -623,6 +621,7 @@ export function trySplitOpeningSentenceDeterministic(
       newLeft,
       newRight,
       insertedDieuNay,
+      insertedCungNay,
       droppedConjunctionWords,
       leftWords,
       rightWords,
@@ -630,7 +629,7 @@ export function trySplitOpeningSentenceDeterministic(
   }
 
   if (candidates.length === 0) {
-    return { text, changed: false, insertedDieuNay: false, droppedConjunctionWords: 0, leftWords: span.words, rightWords: 0 };
+    return { text, changed: false, insertedDieuNay: false, insertedCungNay: false, droppedConjunctionWords: 0, leftWords: span.words, rightWords: 0 };
   }
 
   candidates.sort((a, b) => b.score - a.score || a.leftDist - b.leftDist);
@@ -640,6 +639,7 @@ export function trySplitOpeningSentenceDeterministic(
     text: nextText,
     changed: nextText !== text,
     insertedDieuNay: best.insertedDieuNay,
+    insertedCungNay: best.insertedCungNay,
     droppedConjunctionWords: best.droppedConjunctionWords,
     leftWords: best.leftWords,
     rightWords: best.rightWords,
@@ -861,6 +861,86 @@ function measureR03Violations(
   }
 
   return { count: details.length, details };
+}
+
+const R03_DANGLING_TAIL_RE =
+  /(?:^|\s)(?:và|cùng|từ|với|trong|để|nhằm|hoặc|hay|nhưng|mà|nên|tại|ở|về|cho|của)$/iu;
+
+function hasBalancedDelimiters(text: string): boolean {
+  let pd = 0;
+  let bd = 0;
+  for (const ch of text) {
+    if (ch === "(") pd += 1;
+    else if (ch === ")") {
+      pd -= 1;
+      if (pd < 0) return false;
+    } else if (ch === "[") bd += 1;
+    else if (ch === "]") {
+      bd -= 1;
+      if (bd < 0) return false;
+    }
+  }
+  return pd === 0 && bd === 0;
+}
+
+export function trimR03ConclusionsDeterministic(text: string): {
+  text: string;
+  trimmedCount: number;
+} {
+  if (!text) return { text, trimmedCount: 0 };
+  const lines = text.split("\n");
+  let trimmedCount = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!/^###\s+Cung\s+/u.test(lines[i].trim())) continue;
+    let j = i + 1;
+    if (j < lines.length && lines[j].trim() === "") j += 1;
+    if (j >= lines.length) continue;
+    const rawLine = lines[j];
+    const trimmed = rawLine.trim();
+    const boldMatch = trimmed.match(/^\*\*(.+?)\*\*$/u);
+    if (!boldMatch) continue;
+    const innerOrig = boldMatch[1].trim();
+    if (countAuditWords(innerOrig) <= 40) continue;
+
+    let cur = innerOrig.replace(/[.!?…]+$/u, "").trim();
+    let ok = false;
+    while (countAuditWords(cur) > 40) {
+      let pd = 0;
+      let bd = 0;
+      let lastSplit = -1;
+      for (let k = 0; k < cur.length; k += 1) {
+        const ch = cur[k];
+        if (ch === "(") pd += 1;
+        else if (ch === ")" && pd > 0) pd -= 1;
+        else if (ch === "[") bd += 1;
+        else if (ch === "]" && bd > 0) bd -= 1;
+        else if ((ch === "," || ch === ";") && pd === 0 && bd === 0) {
+          lastSplit = k;
+        }
+      }
+      if (lastSplit <= 0) break;
+      const candidate = cur.slice(0, lastSplit).trim();
+      if (!candidate || !hasBalancedDelimiters(candidate)) break;
+      if (countAuditWords(candidate) < 12) break;
+      if (!X1_PREDICATE_RE.test(candidate)) break;
+      const cleanTail = candidate.replace(/[,;:\s.!?…]+$/u, "");
+      if (R03_DANGLING_TAIL_RE.test(cleanTail)) break;
+      cur = cleanTail;
+      if (countAuditWords(cur) <= 40) {
+        ok = true;
+        break;
+      }
+    }
+    if (ok) {
+      const indent = rawLine.slice(0, rawLine.length - rawLine.trimStart().length);
+      lines[j] = `${indent}**${cur}.**`;
+      trimmedCount += 1;
+    }
+  }
+  return {
+    text: trimmedCount > 0 ? lines.join("\n") : text,
+    trimmedCount,
+  };
 }
 
 function measureRepeatedSentences(proseSentences: string[]): RepeatedSentenceDetail[] {

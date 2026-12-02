@@ -33,6 +33,7 @@ import {
   isGateBadOpeningPrefix,
   locateOpeningSentenceSpan,
   repairTuHoaWrongClaims,
+  trimR03ConclusionsDeterministic,
   replaceOpeningSentenceSpan,
   trySplitOpeningSentenceDeterministic,
   type ChapterStyleAuditResult,
@@ -1559,7 +1560,7 @@ export async function generateWithRetry<TMeta = unknown>(
       const dropped = x1Res.droppedConjunctionWords ?? 0;
       const x1WordDeltaOk =
         x1WordDelta >= -dropped &&
-        x1WordDelta <= -dropped + (x1Res.insertedDieuNay ? 2 : 0);
+        x1WordDelta <= -dropped + (x1Res.insertedDieuNay || x1Res.insertedCungNay ? 2 : 0);
       if (x1TokensOk && x1WordDeltaOk) {
         const x1StyleAudit = auditChapterStyle(x1Transformed.bodyText, styleAuditOptions);
         const x1Audit = verifyAcademicCitationsAndClaims(
@@ -1936,6 +1937,7 @@ export async function generateWithRetry<TMeta = unknown>(
         `[TÁCH CÂU DÀI & GẠCH DÀI — ${params.verifyOptions.sectionId ?? params.chapterMode}]:`,
         "Các mục sau đang vượt ngưỡng (câu văn xuôi > 60 từ, gạch đầu dòng > 100 từ, hoặc câu trong gạch > 60 từ):",
         "- Với câu văn xuôi: tách thành 2–3 câu rõ ràng, mỗi câu <= 60 từ.",
+        "- Với câu dài có chủ ngữ là cụm danh từ nối bằng \"cùng\" / \"cùng với\" / \"kết hợp cùng\" (ví dụ: \"... Lưu Hóa Quyền kết hợp cùng sao Thiên Cơ [Vượng] và Lưu Thiên Việt, Lưu Hồng Loan tạo nên...\"): viết lại thành 2 câu, câu đầu giữ cụm danh từ đầu + động từ kết lấy từ động từ chính câu gốc, câu hai bắt đầu bằng cụm danh từ/sao thứ hai làm chủ ngữ (ví dụ câu 2: \"Lưu Thiên Việt và Lưu Hồng Loan cùng góp phần tạo nên...\").",
         "- Với gạch đầu dòng (- ...): tách thành 1–2 dòng `- ...`, mỗi gạch <= 100 từ và mỗi câu <= 60 từ. Nếu gạch có nhãn `**<nhãn>:**`, BẮT BUỘC giữ nguyên nhãn và ít nhất 1 tên sao ở gạch đầu tiên.",
         "- Giữ nguyên 100% dữ kiện cứng: [Nguồn: ...], can-chi, can đơn, năm/tuổi/số, tên sao, tên cung, độ sáng [Miếu/Vượng/Đắc/Bình/Hãm/Lợi], Hóa, Cục, Âm/Dương Nam/Nữ.",
         "- Trả về đúng thứ tự theo định dạng [1] ..., [2] ...:",
@@ -2102,6 +2104,41 @@ export async function generateWithRetry<TMeta = unknown>(
         chosenAudit = y2Audit;
         chosenStyleAudit = y2StyleAudit;
         chosenWordCount = countAuditWords(y2Res.text);
+        replacedFromInitial = true;
+        pendingAddendumToStream = "";
+      }
+    }
+  }
+
+  // Z2: Cắt kết luận cung R-03 > 40 từ về <= 40 từ (sau Y2, trước Y5)
+  if (styleEnabled && chosenStyleAudit && chosenStyleAudit.r03Violations > 0) {
+    const z2Res = trimR03ConclusionsDeterministic(chosenBodyText);
+    if (z2Res.trimmedCount > 0 && z2Res.text !== chosenBodyText) {
+      const z2Audit = verifyAcademicCitationsAndClaims(
+        z2Res.text,
+        params.allowedEntries,
+        params.verifyOptions,
+      );
+      const z2StyleAudit = auditChapterStyle(z2Res.text, styleAuditOptions);
+      const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
+      const prevCritCodes = new Set(prevCrit.map((f) => f.code));
+      const newCrit = z2Audit.auditFlags.filter((f) => f.severity === "critical");
+      const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
+      const nextValidCiteSet = new Set(z2Audit.validCitationIds);
+      const citationsPreserved =
+        z2Audit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+        chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
+      const z2Accepted =
+        z2StyleAudit.r03Violations === 0 &&
+        !hasNewCritCode &&
+        newCrit.length <= prevCrit.length &&
+        z2StyleAudit.tuHoaViolations <= chosenStyleAudit.tuHoaViolations &&
+        citationsPreserved;
+      if (z2Accepted) {
+        chosenBodyText = z2Res.text;
+        chosenAudit = z2Audit;
+        chosenStyleAudit = z2StyleAudit;
+        chosenWordCount = countAuditWords(z2Res.text);
         replacedFromInitial = true;
         pendingAddendumToStream = "";
       }

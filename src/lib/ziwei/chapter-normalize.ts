@@ -1,8 +1,8 @@
-import type { SiHua, ZiweiChart } from "./types.ts";
+import type { DaXian, SiHua, ZiweiChart } from "./types.ts";
 import { formatCanonicalPalaceHeading } from "./dossier-context.ts";
 import { getLiuNianSiHua } from "./sihua.ts";
 import { enforceCanonicalPalaceGroupHeadings } from "./text-sanitizer.ts";
-import { translatePalaceName, translateStarName } from "./vi-i18n.ts";
+import { CN_TO_VI_STEM, VI_STEMS, translatePalaceName, translateStarName } from "./vi-i18n.ts";
 
 
 const U4A_PREDICATE_VERBS =
@@ -621,6 +621,13 @@ export function normalizeTerminologyR05(text: string): string {
     "tự phát động",
     "Tự phát động",
   );
+  const beforeTuPhatDongDup = out;
+  const tuPhatDongDupRe = new RegExp(`(?<!\\p{L})tự\\s+phát\\s+động\\s+(?:sao\\s+)?(${CH8_STAR_SOURCE})\\s+tự\\s+hóa\\s+(Lộc|Quyền|Khoa|Kỵ)(?!\\p{L})`, "giu");
+  out = beforeTuPhatDongDup.replace(tuPhatDongDupRe, (match, star: string, hua: string, offset: number) => {
+    if (isOffsetInsideBrackets(beforeTuPhatDongDup, offset)) return match;
+    const nh = hua.toLowerCase() === "kỵ" ? "Kỵ" : hua.charAt(0).toUpperCase() + hua.slice(1).toLowerCase();
+    return `${star} tự hóa ${nh}`;
+  });
   const beforePhiTinh = out;
   out = beforePhiTinh.replace(PHI_TINH_CAN_RE, (match, target: string, offset: number) => {
     if (isOffsetInsideBrackets(beforePhiTinh, offset)) {
@@ -1172,6 +1179,157 @@ function splitLongParagraphsR02(text: string): string {
  * 5. T1 khối năm (horizon_5y)
  * 6. T3 tách đoạn R-02
  */
+function resolveDaXianStemVi(dx: DaXian | null, chart: ZiweiChart): string | null {
+  if (!dx) return null;
+  const mapStem = (raw?: string): string | null => {
+    if (!raw) return null;
+    const t = raw.trim();
+    if (CN_TO_VI_STEM[t]) return CN_TO_VI_STEM[t];
+    const found = VI_STEMS.find((v) => v.toLowerCase() === t.toLowerCase());
+    return found ?? null;
+  };
+  const fromSiHua = mapStem(dx.siHua?.stemName);
+  if (fromSiHua) return fromSiHua;
+  const fromName = mapStem(dx.stemName);
+  if (fromName) return fromName;
+  if (typeof dx.stemIndex === "number" && dx.stemIndex >= 0 && dx.stemIndex < 10) {
+    return VI_STEMS[dx.stemIndex] ?? null;
+  }
+  if (Array.isArray(chart.palaces) && typeof dx.palaceBranch === "number") {
+    const pal = chart.palaces.find((pl) => pl.branch === dx.palaceBranch) ?? chart.palaces[dx.palaceBranch];
+    if (pal && typeof pal.stem === "number" && pal.stem >= 0 && pal.stem < 10) {
+      return VI_STEMS[pal.stem] ?? null;
+    }
+  }
+  return null;
+}
+
+export function resolveDaXianKyTargets(chart?: ZiweiChart): {
+  currentPalaceVi: string | null;
+  currentChapter: number | null;
+  currentAgeRange: string | null;
+  currentStem: string | null;
+  nextPalaceVi: string | null;
+  nextChapter: number | null;
+  nextAgeRange: string | null;
+  nextStem: string | null;
+} {
+  if (!chart || !Array.isArray(chart.daXians) || chart.daXians.length === 0) {
+    return {
+      currentPalaceVi: null,
+      currentChapter: null,
+      currentAgeRange: null,
+      currentStem: null,
+      nextPalaceVi: null,
+      nextChapter: null,
+      nextAgeRange: null,
+      nextStem: null,
+    };
+  }
+  const idx =
+    typeof chart.currentDaXianIndex === "number" &&
+    chart.currentDaXianIndex >= 0 &&
+    chart.currentDaXianIndex < chart.daXians.length
+      ? chart.currentDaXianIndex
+      : -1;
+  const cur = idx >= 0 ? chart.daXians[idx] : null;
+  const nxt = idx >= 0 && idx + 1 < chart.daXians.length ? chart.daXians[idx + 1] : null;
+  const currentPalaceVi = cur ? translatePalaceName(cur.palaceName) : null;
+  const nextPalaceVi = nxt ? translatePalaceName(nxt.palaceName) : null;
+  const currentAgeRange =
+    cur && typeof cur.startAge === "number" && typeof cur.endAge === "number"
+      ? `${cur.startAge}–${cur.endAge}`
+      : null;
+  const nextAgeRange =
+    nxt && typeof nxt.startAge === "number" && typeof nxt.endAge === "number"
+      ? `${nxt.startAge}–${nxt.endAge}`
+      : null;
+  return {
+    currentPalaceVi,
+    currentChapter: currentPalaceVi ? (PALACE_TO_CHAPTER[currentPalaceVi] ?? null) : null,
+    currentAgeRange,
+    currentStem: resolveDaXianStemVi(cur, chart),
+    nextPalaceVi,
+    nextChapter: nextPalaceVi ? (PALACE_TO_CHAPTER[nextPalaceVi] ?? null) : null,
+    nextAgeRange,
+    nextStem: resolveDaXianStemVi(nxt, chart),
+  };
+}
+
+const KY_PALACE_ALT_NORM = [...ALL_PALACE_NAMES]
+  .sort((a, b) => b.length - a.length)
+  .map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .join("|");
+
+const KY_GOVERNING_PALACE_NORM_RE = new RegExp(
+  `(?:đóng[^\\n,;]*?tại\\s+(?:cung\\s+)?|chuyển\\s+dịch\\s+vào\\s+cung\\s+|(?:đóng|tọa|ở|tại)\\s+(?:tại\\s+)?(?:cung\\s+)?)(${KY_PALACE_ALT_NORM})(?!\\p{L})`,
+  "iu",
+);
+
+function normPalaceAliasKy(name: string): string {
+  const n = name.trim();
+  if (n === "Mệnh") return "Mệnh Cung";
+  if (n === "Nô Bộc") return "Giao Hữu";
+  return n;
+}
+
+export function repairDaXianKyLabels(text: string, chart?: ZiweiChart): string {
+  if (!text || !chart) return text;
+  const targets = resolveDaXianKyTargets(chart);
+  if (!targets.currentAgeRange && !targets.nextAgeRange) return text;
+  const lines = text.split("\n");
+  let changed = false;
+  const out = lines.map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(">") || trimmed.startsWith("|")) {
+      return line;
+    }
+    if (/^-\s*\*\*Đại\s+hạn/iu.test(trimmed)) return line;
+    if (!/Kỳ\s+Đại\s+Hạn/iu.test(line) && !/Đại\s+Hạn\s+(?:hiện\s+tại|kế\s+tiếp)/iu.test(line)) {
+      return line;
+    }
+    const ages = Array.from(line.matchAll(/(\d{1,3})\s*[–-]\s*(\d{1,3})\s*tuổi/gu)).map(
+      (m) => `${m[1]}–${m[2]}`,
+    );
+    const distinctAges = Array.from(new Set(ages));
+    if (distinctAges.length !== 1) return line;
+    const ageRange = distinctAges[0];
+    const hasCur = /hiện\s+tại/iu.test(line);
+    const hasNxt = /kế\s+tiếp/iu.test(line);
+    if (hasCur === hasNxt) return line;
+    let period: "current" | "next" | null = null;
+    if (targets.currentAgeRange && ageRange === targets.currentAgeRange && targets.currentAgeRange !== targets.nextAgeRange) {
+      period = "current";
+    } else if (targets.nextAgeRange && ageRange === targets.nextAgeRange && targets.nextAgeRange !== targets.currentAgeRange) {
+      period = "next";
+    }
+    if (!period) return line;
+    const expectedPalace = period === "current" ? targets.currentPalaceVi : targets.nextPalaceVi;
+    const expectedStem = period === "current" ? targets.currentStem : targets.nextStem;
+    if (!expectedPalace || !expectedStem) return line;
+    const palMatch = line.match(KY_GOVERNING_PALACE_NORM_RE);
+    if (!palMatch || normPalaceAliasKy(palMatch[1]).toLowerCase() !== normPalaceAliasKy(expectedPalace).toLowerCase()) {
+      return line;
+    }
+    const stemMatch = line.match(/(?:với\s+)?can\s+(Giáp|Ất|Bính|Đinh|Mậu|Kỷ|Canh|Tân|Nhâm|Quý)(?!\p{L})/iu);
+    if (!stemMatch || stemMatch[1].toLowerCase() !== expectedStem.toLowerCase()) {
+      return line;
+    }
+    if (period === "next" && hasCur) {
+      const nextLine = line.replace(/(Kỳ\s+Đại\s+Hạn\s+|Đại\s+Hạn\s+)hiện\s+tại/iu, "$1kế tiếp");
+      if (nextLine !== line) changed = true;
+      return nextLine;
+    }
+    if (period === "current" && hasNxt) {
+      const nextLine = line.replace(/(Kỳ\s+Đại\s+Hạn\s+|Đại\s+Hạn\s+)kế\s+tiếp/iu, "$1hiện tại");
+      if (nextLine !== line) changed = true;
+      return nextLine;
+    }
+    return line;
+  });
+  return changed ? out.join("\n") : text;
+}
+
 export function normalizeChapterBody(
   text: string,
   options?: NormalizeChapterBodyOptions,
@@ -1190,6 +1348,9 @@ export function normalizeChapterBody(
 
   result = normalizeTerminologyR05(result);
   result = stripSelfHuaGlossOutsideBrackets(result);
+  if (options?.chart) {
+    result = repairDaXianKyLabels(result, options.chart);
+  }
 
   if (options?.sectionId === "horizon_5y") {
     result = normalizeHorizon5yYearBlocks(result);
