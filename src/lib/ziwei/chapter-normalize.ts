@@ -6,7 +6,7 @@ import { CN_TO_VI_STEM, VI_STEMS, translatePalaceName, translateStarName } from 
 
 
 const U4A_PREDICATE_VERBS =
-  "(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa thủ|tọa|đóng tại|đóng|hội tụ|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|kết hợp|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra|vô chính diệu|an tại|mượn|cảnh báo|quy tụ|cho thấy|cư|quyết định|ưu tiên|hướng tới|đặt|giúp ích|hạn chế|tránh)";
+  "(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa thủ|tọa|trùng|đóng tại|đóng|hội tụ|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|kết hợp|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra|vô chính diệu|an tại|mượn|cảnh báo|quy tụ|cho thấy|cư|quyết định|ưu tiên|hướng tới|đặt|giúp ích|hạn chế|tránh)";
 const U4A_PREDICATE_VERB_RE = new RegExp(`(?<!\\p{L})${U4A_PREDICATE_VERBS}(?!\\p{L})`, "iu");
 const U4A_SUBORD_START_RE = /^(?:Tuy nhiên,\s*)?(?:do|vì|bởi vì|nếu|dù|mặc dù)(?!\p{L})/iu;
 const U4A_RIGHT_SUBORD_START_RE = /^(?:dù|mặc dù|vì|do|bởi vì|nếu)(?!\p{L})/iu;
@@ -149,6 +149,19 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
     }
   }
 
+  // Tầng B mở rộng (X2 ch.8): tách sau dấu phẩy ngoài ngoặc trước <Sao> Hóa <X> tại
+  const ch8HuaCommaRe = new RegExp(
+    `,\\s+(?=(?:${CH8_STAR_SOURCE})\\s+Hóa\\s+(?:Lộc|Quyền|Khoa|Kỵ)\\s+tại(?!\\p{L}))`,
+    "giu",
+  );
+  let mHua: RegExpExecArray | null;
+  while ((mHua = ch8HuaCommaRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mHua.index);
+    const rawRight = sent.slice(mHua.index + mHua[0].length);
+    if (!rawRight) continue;
+    pushIfValid(2, mHua.index, rawLeft, capitalizeFirstVi(rawRight), false);
+  }
+
   // Tầng B mở rộng: tách tại " cho thấy " (không cần dấu phẩy) khi vế trái đã có vị ngữ
   const noCommaChoThayRe = /\s+cho\s+thấy\s+/giu;
   let mct: RegExpExecArray | null;
@@ -171,7 +184,7 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
   }
 
   const carriedTriggerRe =
-    /,\s+(?=(?:kết hợp|lắng nghe|phòng ngừa|lại thêm|lại gặp|thể hiện|báo hiệu|chịu|đóng vai trò|định hình|hội tụ|phản ánh|hạn chế|tránh|ưu tiên|hướng tới|giúp ích|để\s+\p{L}+)(?!\p{L}))/giu;
+    /,\s+(?=(?:kết hợp|lắng nghe|phòng ngừa|lại thêm|lại gặp|thể hiện|báo hiệu|chịu|đóng vai trò|định hình|hội tụ|phản ánh|hạn chế|tránh|ưu tiên|hướng tới|giúp ích|kích thích|chú trọng|để\s+\p{L}+)(?!\p{L}))/giu;
   let mCarry: RegExpExecArray | null;
   while ((mCarry = carriedTriggerRe.exec(sent)) !== null) {
     const rawLeft = sent.slice(0, mCarry.index);
@@ -250,13 +263,13 @@ function resolveU4aCarriedSubject(
 ): { subject: string; stripSubord: boolean } | null {
   const trimmedLeft = rawLeft.trim();
   const isLaiNhom = /^(?:lại\s+thêm|lại\s+gặp)(?!\p{L})/iu.test(rawRight);
-  const isHumanActionVerb = /^(?:hạn\s+chế|tránh|ưu\s+tiên|hướng\s+tới|giúp\s+ích)(?!\p{L})/iu.test(rawRight);
+  const isHumanActionVerb = /^(?:hạn\s+chế|tránh|ưu\s+tiên|hướng\s+tới|giúp\s+ích|chú\s+trọng)(?!\p{L})/iu.test(rawRight);
   const hasDuongSo = /(?<!\p{L})đương số(?!\p{L})/iu.test(trimmedLeft);
   if (isHumanActionVerb) {
     return hasDuongSo ? { subject: "Đương số", stripSubord: true } : null;
   }
   const palaceSubjectRe = new RegExp(
-    `(?:^|[,\\s])cung\\s+(?:${ALL_PALACE_NAMES.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|lưu\\s+[\\p{L}\\s]{1,20})(?!\\p{L})`,
+    `(?:^|,\\s*)cung\\s+(?:${ALL_PALACE_NAMES.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|lưu\\s+[\\p{L}\\s]{1,20})(?!\\p{L})`,
     "iu",
   );
   const starOrPalaceCauseRe = new RegExp(
@@ -303,13 +316,13 @@ export function canTransformNoiClause(rawLeft: string, afterNoi: string): boolea
 }
 
 function splitSingleLongSentenceU4a(sent: string, depth = 0): string[] {
-  if (depth >= 2 || countVisibleWordsWithoutTags(sent) <= 60) return [sent];
+  if (depth >= 3 || countVisibleWordsWithoutTags(sent) <= 60) return [sent];
   const best = findBestU4aSplit(sent);
   if (!best) return [sent];
   const leftParts = splitSingleLongSentenceU4a(best.leftText, depth + 1);
   const rightParts = splitSingleLongSentenceU4a(best.rightText, depth + 1);
   const combined = [...leftParts, ...rightParts];
-  if (combined.some((part) => countVisibleWordsWithoutTags(part) > 60) && depth === 1) {
+  if (combined.some((part) => countVisibleWordsWithoutTags(part) > 60) && depth === 2) {
     return [sent];
   }
   return combined;
@@ -1031,6 +1044,20 @@ function processSingleYearBlock(block: string): string {
         "gu",
       );
       updated = updated.replace(neutralizeRe, "$1$2");
+      const biXungRe = new RegExp(
+        `(?<!\\p{L})(bị)\\s+Hóa\\s+${x}\\s+(xung\\s+chiếu)(?!\\p{L})`,
+        "giu",
+      );
+      updated = updated.replace(biXungRe, "$1 $2");
+      if (globalIdx === tmplIdx + 1) {
+        const huaChieuRe = new RegExp(
+          `(?<!\\p{L})Hóa\\s+${x}\\s+chiếu(?!\\p{L})`,
+          "giu",
+        );
+        updated = updated.replace(huaChieuRe, (_m, offset: number) =>
+          offset === 0 ? "Sao này chiếu" : "sao này chiếu",
+        );
+      }
     }
     lineSentences[ref.lineIdx][ref.sentIdx] = cleanProseSpacing(updated);
   }
@@ -1398,6 +1425,50 @@ function repairSingleKyClause(
   const distinctPalaces = Array.from(
     new Set(palMatches.map((m) => normPalaceAliasKy(m[1]).toLowerCase())),
   );
+  if (distinctPalaces.length === 0) {
+    const hasCurrentLabel = /hiện\s+tại/iu.test(clause);
+    const hasNextLabel = /kế\s+tiếp/iu.test(clause);
+    if (hasCurrentLabel === hasNextLabel) {
+      return { text: clause, changed: false, indeterminate: true };
+    }
+    if (/(?<!\p{L})(?:so\s+với|khác\s+với|tiếp\s+nối)(?!\p{L})/iu.test(clause)) {
+      return { text: clause, changed: false, indeterminate: true };
+    }
+    const ages = Array.from(clause.matchAll(/(\d{1,3})\s*[–-]\s*(\d{1,3})\s*tuổi/gu)).map(
+      (m) => `${m[1]}–${m[2]}`,
+    );
+    const distinctAges = Array.from(new Set(ages));
+    if (distinctAges.length !== 1) {
+      return { text: clause, changed: false, indeterminate: true };
+    }
+    const clauseAge = distinctAges[0];
+    if (targets.currentAgeRange && targets.nextAgeRange && targets.currentAgeRange === targets.nextAgeRange) {
+      return { text: clause, changed: false, indeterminate: true };
+    }
+    let agePeriod: "current" | "next" | null = null;
+    if (targets.currentAgeRange && clauseAge === targets.currentAgeRange && clauseAge !== targets.nextAgeRange) {
+      agePeriod = "current";
+    } else if (targets.nextAgeRange && clauseAge === targets.nextAgeRange && clauseAge !== targets.currentAgeRange) {
+      agePeriod = "next";
+    }
+    if (!agePeriod) {
+      return { text: clause, changed: false, indeterminate: true };
+    }
+    const expectedStem = agePeriod === "current" ? targets.currentStem : targets.nextStem;
+    const stemMatch = clause.match(/(?:với\s+)?can\s+(Giáp|Ất|Bính|Đinh|Mậu|Kỷ|Canh|Tân|Nhâm|Quý)(?!\p{L})/iu);
+    if (stemMatch && expectedStem && stemMatch[1].toLowerCase() !== expectedStem.toLowerCase()) {
+      return { text: clause, changed: false, indeterminate: false };
+    }
+    const targetLabel = agePeriod === "current" ? "hiện tại" : "kế tiếp";
+    let nextClause = clause;
+    if (headMatch[2].toLowerCase() !== targetLabel) {
+      nextClause = nextClause.replace(
+        /((?:Kỳ\s+)?Đại\s+Hạn\s+)(?:hiện\s+tại|kế\s+tiếp)/iu,
+        `$1${targetLabel}`,
+      );
+    }
+    return { text: nextClause, changed: nextClause !== clause, indeterminate: false };
+  }
   if (distinctPalaces.length !== 1) {
     return { text: clause, changed: false, indeterminate: true };
   }
@@ -1584,14 +1655,25 @@ export function splitLongBulletsR02(text: string): string {
     const contMarker = markerMatch[1] === "*" ? "* " : "- ";
     const body = markerMatch[2];
     const rawSents = splitProseIntoSentencesR02(body);
-    const hasLongBulletSent = rawSents.some((sent) => countVisibleWordsWithoutTags(sent) > 60);
+    let effectiveRawSents = rawSents;
+    let hasLongBulletSent = effectiveRawSents.some((sent) => countVisibleWordsWithoutTags(sent) > 60);
+    if (!hasLongBulletSent && countVisibleWordsWithoutTags(trimmed) <= 100) {
+      const dotSents = body
+        .split(/(?<=[.!?…])\s+/u)
+        .map((seg) => seg.trim())
+        .filter(Boolean);
+      if (dotSents.some((sent) => countVisibleWordsWithoutTags(sent) > 60)) {
+        effectiveRawSents = dotSents;
+        hasLongBulletSent = true;
+      }
+    }
     if (countVisibleWordsWithoutTags(trimmed) <= 100 && !hasLongBulletSent) {
       out.push(rawLine);
       continue;
     }
     const splitOriginFlags: boolean[] = [];
     const sents: string[] = [];
-    for (const rawSent of rawSents) {
+    for (const rawSent of effectiveRawSents) {
       if (countVisibleWordsWithoutTags(rawSent) > 60) {
         const parts = splitSingleLongSentenceU4a(rawSent, 0);
         for (let pi = 0; pi < parts.length; pi += 1) {

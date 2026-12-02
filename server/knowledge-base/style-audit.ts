@@ -353,6 +353,16 @@ export interface OpeningSentenceSpan {
   preview: string;
 }
 
+function isBoldSubheadingOnly(s: string): boolean {
+  if (!(s.startsWith("**") && s.endsWith("**"))) return false;
+  const inner = s.slice(2, -2).trim();
+  if (!inner) return true;
+  if (/^(?:\d+|[IVXLCDM]+|[A-Z])\.\s+/u.test(inner)) return true;
+  const hasEndPunct = /[.!?…]$/.test(inner);
+  const wc = countAuditWords(inner.replace(/[.!?…]+$/, "").trim());
+  return !(hasEndPunct && wc > 5);
+}
+
 export function locateOpeningSentenceSpan(text: string): OpeningSentenceSpan | null {
   const lines = text.split(/\r?\n/);
   let lineIndex = -1;
@@ -363,7 +373,7 @@ export function locateOpeningSentenceSpan(text: string): OpeningSentenceSpan | n
       !s ||
       s.startsWith("#") ||
       s.startsWith("Đọc trong") ||
-      (s.startsWith("**") && s.endsWith("**")) ||
+      isBoldSubheadingOnly(s) ||
       s.startsWith("|") ||
       s.startsWith("- ") ||
       s.startsWith("* ") ||
@@ -425,7 +435,7 @@ export function replaceOpeningSentenceSpan(text: string, replacement: string): s
   if (!span) return text;
   const lines = text.split(/\r?\n/);
   const cleanRep = replacement.trim();
-  const sep = span.restOfLine && !/^\s/.test(span.restOfLine) ? " " : "";
+  const sep = span.restOfLine && span.restOfLine.trim() !== "**" && !/^\s/.test(span.restOfLine) ? " " : "";
   lines[span.lineIndex] = `${span.leadQuestionPrefix}${cleanRep}${sep}${span.restOfLine}`.trimEnd();
   return lines.join("\n");
 }
@@ -469,7 +479,7 @@ const X1_LEFT_PALACE_SUBJECT_RE = new RegExp(
 );
 
 const X1_CUNG_NAY_VERB_RE = new RegExp(
-  `^(?:thủ\\s+(?:chính\\s+tinh|phụ\\s+tinh|sao\\b|${CH8_STAR_SOURCE})|lại\\s+(?:gặp|thêm|có|mang|chịu|đóng|hóa)|gặp\\s+(?:sao\\b|phụ\\s+tinh|chính\\s+tinh|${CH8_STAR_SOURCE})|đóng\\s+vai\\s+trò|chịu|báo\\s+hiệu|thể\\s+hiện|phản\\s+ánh|cho\\s+thấy|gợi\\s+mở|tạo\\s+nên|mang\\s+lại)(?!\\p{L})`,
+  `^(?:thủ\\s+(?:chính\\s+tinh|phụ\\s+tinh|sao\\b|${CH8_STAR_SOURCE})|lại\\s+(?:gặp|thêm|có|mang|chịu|đóng|hóa)|hội|gặp\\s+(?:sao\\b|phụ\\s+tinh|chính\\s+tinh|${CH8_STAR_SOURCE})|đóng\\s+vai\\s+trò|chịu|báo\\s+hiệu|thể\\s+hiện|phản\\s+ánh|cho\\s+thấy|gợi\\s+mở|tạo\\s+nên|mang\\s+lại)(?!\\p{L})`,
   "iu",
 );
 
@@ -496,11 +506,13 @@ export function trySplitOpeningSentenceDeterministic(
   }
 
   const rawSent = span.sentence.trim();
-  const endPunctMatch = rawSent.match(/([.!?…]+)$/u);
+  const isBoldWrapped = rawSent.startsWith("**") && span.restOfLine.trim() === "**";
+  const unwrappedSent = isBoldWrapped ? rawSent.slice(2).trimStart() : rawSent;
+  const endPunctMatch = unwrappedSent.match(/([.!?…]+)$/u);
   const endPunct = endPunctMatch ? endPunctMatch[1] : ".";
   const sentNoPunct = endPunctMatch
-    ? rawSent.slice(0, rawSent.length - endPunct.length).trim()
-    : rawSent;
+    ? unwrappedSent.slice(0, unwrappedSent.length - endPunct.length).trim()
+    : unwrappedSent;
 
   const origBad = isBadOpeningSentenceText(rawSent);
   const candidates: Array<{
@@ -710,7 +722,37 @@ export function trySplitOpeningSentenceDeterministic(
         continue;
       }
       if (pDepth > 0 || bDepth > 0 || !/\s/.test(ch)) continue;
-      if (!/^vào\s+năm\s+\d{4}(?!\d)/iu.test(sentNoPunct.slice(i + 1))) continue;
+      const tail = sentNoPunct.slice(i + 1);
+      const isVaoNam = /^vào\s+năm\s+\d{4}(?!\d)/iu.test(tail);
+      const isResultVerb = isBoldWrapped && /^(?:cho\s+thấy|tạo\s+nên|tạo\s+thành|tạo\s+ra|đòi\s+hỏi|dẫn\s+đến|mang\s+lại|gây\s+ra)(?!\p{L})/iu.test(tail);
+      if (!isVaoNam && !isResultVerb) continue;
+      if (isResultVerb) {
+        const rawLeft = sentNoPunct.slice(0, i).trim();
+        const rawRight = tail.trim();
+        const leftWords = countAuditWords(rawLeft);
+        if (leftWords < 12 || leftWords > 30) continue;
+        if (!X1_PREDICATE_RE.test(rawLeft)) continue;
+        const formattedRight = `Điều này ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+        const rightWords = countAuditWords(formattedRight);
+        if (rightWords < 6 || rightWords > 60) continue;
+        const newLeft = `${rawLeft.replace(/[,;:\s]+$/u, "")}.`;
+        if (!origBad && isBadOpeningSentenceText(newLeft)) continue;
+        const newRight = `${formattedRight.replace(/[.!?…]+$/u, "")}${endPunct}`;
+        candidates.push({
+          score: 1,
+          leftDist: Math.abs(leftWords - 20),
+          newLeft,
+          newRight,
+          insertedDieuNay: true,
+          insertedCungNay: false,
+          insertedDuongSo: false,
+          insertedTimePrefixWords: 0,
+          droppedConjunctionWords: 0,
+          leftWords,
+          rightWords,
+        });
+        continue;
+      }
       const rawLeft = sentNoPunct.slice(0, i).trim();
       const rawRight = sentNoPunct.slice(i + 1).trim();
       const leftWords = countAuditWords(rawLeft);
@@ -749,7 +791,8 @@ export function trySplitOpeningSentenceDeterministic(
       a.leftDist - b.leftDist,
   );
   const best = candidates[0];
-  const nextText = replaceOpeningSentenceSpan(text, `${best.newLeft} ${best.newRight}`);
+  const combined = `${best.newLeft} ${best.newRight}`;
+  const nextText = replaceOpeningSentenceSpan(text, isBoldWrapped ? `**${combined}` : combined);
   return {
     text: nextText,
     changed: nextText !== text,
@@ -1033,6 +1076,22 @@ export function trimR03ConclusionsDeterministic(text: string): {
         else if (ch === "]" && bd > 0) bd -= 1;
         else if ((ch === "," || ch === ";") && pd === 0 && bd === 0) {
           lastSplit = k;
+        }
+      }
+      if (lastSplit <= 0) {
+        let pd2 = 0;
+        let bd2 = 0;
+        for (let k = 0; k < cur.length; k += 1) {
+          const ch = cur[k];
+          if (ch === "(") pd2 += 1;
+          else if (ch === ")" && pd2 > 0) pd2 -= 1;
+          else if (ch === "[") bd2 += 1;
+          else if (ch === "]" && bd2 > 0) bd2 -= 1;
+          else if (pd2 === 0 && bd2 === 0 && /\s/.test(ch)) {
+            if (/^(?:nhưng|mà|song)\s+/iu.test(cur.slice(k + 1))) {
+              lastSplit = k;
+            }
+          }
         }
       }
       if (lastSplit <= 0) break;

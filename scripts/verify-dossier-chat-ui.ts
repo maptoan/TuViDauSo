@@ -33,7 +33,7 @@ import {
   shouldRetryForZeroCitations,
 } from '../server/knowledge-base/verifier';
 import { MAX_CHAPTER_LLM_CALLS, compareFactTokenMultisets, generateWithRetry } from '../server/chapter-retry';
-import { auditChapterStyle, buildStyleRetryAddendum, extractKyLinesS3, extractLongSentencesOver60, findTuHoaClaims, insertDeterministicR03MissingConclusions, insertDeterministicR04Reason, isGateBadOpeningPrefix, measureCh7R04, measurePalaceR04Missing, measureTuHoaViolations, repairTuHoaWrongClaims, resolveDaXianKyTargets, trimR03ConclusionsDeterministic, trySplitOpeningSentenceDeterministic } from '../server/knowledge-base/style-audit';
+import { auditChapterStyle, buildStyleRetryAddendum, extractKyLinesS3, extractLongSentencesOver60, findTuHoaClaims, insertDeterministicR03MissingConclusions, insertDeterministicR04Reason, isGateBadOpeningPrefix, locateOpeningSentenceSpan, measureCh7R04, measurePalaceR04Missing, measureTuHoaViolations, repairTuHoaWrongClaims, resolveDaXianKyTargets, trimR03ConclusionsDeterministic, trySplitOpeningSentenceDeterministic } from '../server/knowledge-base/style-audit';
 import { normalizeChapterBody, normalizeTerminologyR05, splitLongBulletsR02, splitLongSentencesR02, repairDaXianKyLabels, stripSelfHuaGlossOutsideBrackets } from '../src/lib/ziwei/chapter-normalize';
 import { countAuditWords } from '../server/knowledge-base/verifier';
 import {
@@ -147,7 +147,7 @@ import {
   upsertLruSessionEntry,
 } from '../src/lib/dossier-chat-ui';
 
-const EXPECTED_VERSION = '1.10.9';
+const EXPECTED_VERSION = '1.10.10';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
@@ -5003,6 +5003,60 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
     }
   }
   assert.equal(totalLongSents1109, 0, `Expected 0 remaining long sentences on 1.10.8 live, got ${totalLongSents1109}`);
+
+  // Bổ sung 1.10.10 (X7): toàn chuỗi trên 16 chương live 1.10.9 (R01=0, LONG=0, R03=0, Kỳ=0, HUA=0)
+  const saintLive1109 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.10.9-live-20261202.md"), "utf8");
+  const anLive1109 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.10.9-live-20261202.md"), "utf8");
+  let totalLongSents1110 = 0;
+  let totalLongBullets1110 = 0;
+  for (const [label, md, chart] of [
+    ["Saint-1109", saintLive1109, saintReal] as const,
+    ["An-1109", anLive1109, anReal] as const,
+  ]) {
+    const pCtx2026 = buildYunxianPeriodContext(chart, { mode: "liunian", year: 2026 });
+    const pCtx2027 = buildYunxianPeriodContext(chart, { mode: "liunian", year: 2027 });
+    for (const sp of specs) {
+      const raw = extractChapterFromLiveMd(md, sp.ch);
+      assert.ok(raw.length > 0, `${label} ch.${sp.ch} missing`);
+      const periodSiHua =
+        sp.sectionId === "year_2026"
+          ? pCtx2026?.periodSiHua
+          : sp.sectionId === "year_2027"
+            ? pCtx2027?.periodSiHua
+            : undefined;
+      const runChain1110 = (txt: string) => {
+        const x1 = trySplitOpeningSentenceDeterministic(txt).text;
+        const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+        const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
+        const gloss = stripSelfHuaGlossOutsideBrackets(rep);
+        const y2 = insertDeterministicR04Reason(gloss, {
+          sectionId: sp.sectionId,
+          chapterMode: sp.mode,
+          chart,
+          periodSiHua,
+        }).text;
+        const w4 = insertDeterministicR03MissingConclusions(y2, {
+          sectionId: sp.sectionId,
+          chapterMode: sp.mode,
+          chart,
+        }).text;
+        return trimR03ConclusionsDeterministic(w4).text;
+      };
+      const once = runChain1110(raw);
+      const normOnce = normalizeChapterBody(once, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+      assert.equal(normOnce, once, `${label} ch.${sp.ch} 1.10.10 normalize not idempotent`);
+      const stAudit = auditChapterStyle(once, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+      assert.equal(stAudit.r01Violations, 0, `${label} ch.${sp.ch} R-01 must be 0, got ${stAudit.r01Violations}`);
+      assert.equal(stAudit.r03Violations, 0, `${label} ch.${sp.ch} R-03 must be 0, got ${stAudit.r03Violations}`);
+      assert.equal(stAudit.kyLabelViolations.length, 0, `${label} ch.${sp.ch} kyLabelViolations must be 0`);
+      assert.equal(stAudit.ch7HuaViolations, 0, `${label} ch.${sp.ch} ch7HuaViolations must be 0`);
+      assert.equal(stAudit.r05Violations, 0, `${label} ch.${sp.ch} R-05 must be 0`);
+      totalLongSents1110 += stAudit.longSentenceCount;
+      totalLongBullets1110 += stAudit.longBulletSentenceCount;
+    }
+  }
+  assert.equal(totalLongSents1110, 0, `Expected 0 remaining long sentences on 1.10.9 live, got ${totalLongSents1110}`);
+  assert.equal(totalLongBullets1110, 0, `Expected 0 remaining long bullet sentences on 1.10.9 live, got ${totalLongBullets1110}`);
 });
 
 // 1.10.3: TEST-36..TEST-40
@@ -6713,6 +6767,155 @@ runTest("[1.10.9 · TEST-67] V2 tách vào năm giữ 100% fact tokens & word de
   assert.equal(compareFactTokenMultisets(anCh8, splitRes.text).ok, true, "Fact tokens must be 100% preserved");
   const delta = countAuditWords(splitRes.text) - countAuditWords(anCh8);
   assert.ok(delta >= 0 && delta <= 5, `Word delta must be within [0, 5], got ${delta}`);
+});
+
+// 1.10.10: TEST-68..TEST-72
+runTest("[1.10.10 · TEST-68] X1 neo Kỳ theo khoảng tuổi khi neo đại từ đây & khóa audit đường retry", () => {
+  const saintChart = buildSaintReal1977ChartForTest();
+  const targets = resolveDaXianKyTargets(saintChart);
+  assert.ok(targets.currentAgeRange && targets.nextAgeRange && targets.currentAgeRange !== targets.nextAgeRange);
+
+  // Ca live Saint ch.4 1.10.9: neo đại từ "đây", nhãn "hiện tại", khoảng tuổi kế tiếp (54-63)
+  const pronounKyText = [
+    "### Cung Tật Ách (Kỷ Dậu)",
+    "**Cung Tật Ách vô chính diệu mượn sao từ Phụ Mẫu đòi hỏi giữ gìn sức khỏe.**",
+    `Cung Tật Ách ở trạng thái vô chính diệu. Kỳ Đại Hạn hiện tại ${targets.nextAgeRange} tuổi đóng tại đây với Vũ Khúc Hóa Lộc, Tham Lang Hóa Quyền, Thiên Lương Hóa Khoa và Văn Khúc Hóa Kỵ xung chiếu, phản ánh tiềm ẩn các vấn đề về hệ tiêu hóa.`,
+  ].join("\n");
+
+  const retryStyleOpts = {
+    sectionId: "palaces_social_health",
+    chapterMode: "palace_group",
+    expectedMinWords: 1300,
+    expectedMaxWords: 1600,
+    chart: saintChart,
+  };
+  const beforeAudit = auditChapterStyle(pronounKyText, retryStyleOpts);
+  assert.ok(beforeAudit.kyLabelViolations.length > 0, "Retry-path audit must flag pronoun-anchored Ky violation before repair");
+
+  const repaired = repairDaXianKyLabels(pronounKyText, saintChart);
+  assert.ok(repaired.includes(`Kỳ Đại Hạn kế tiếp ${targets.nextAgeRange} tuổi đóng tại đây`), "Must rewrite label to kế tiếp by age anchor: " + repaired);
+  assert.equal(repairDaXianKyLabels(repaired, saintChart), repaired, "Pronoun Ky repair must be idempotent");
+
+  const afterAudit = auditChapterStyle(repaired, retryStyleOpts);
+  assert.equal(afterAudit.kyLabelViolations.length, 0, "Retry-path audit must report 0 Ky violations after repair");
+
+  // Guard: cụm so sánh / 2 nhãn / 2 khoảng tuổi -> giữ nguyên
+  const cmpLine = `Kỳ Đại Hạn hiện tại mạnh hơn so với ${targets.nextAgeRange} tuổi đóng tại đây.`;
+  assert.equal(repairDaXianKyLabels(cmpLine, saintChart), cmpLine, "Comparison phrase must not be rewritten");
+  const bothLabels = `Kỳ Đại Hạn hiện tại và kế tiếp ${targets.nextAgeRange} tuổi đóng tại đây.`;
+  assert.equal(repairDaXianKyLabels(bothLabels, saintChart), bothLabels, "Both labels in one clause must not be rewritten");
+  const bothAges = `Kỳ Đại Hạn hiện tại ${targets.currentAgeRange} tuổi và ${targets.nextAgeRange} tuổi đóng tại đây.`;
+  assert.equal(repairDaXianKyLabels(bothAges, saintChart), bothAges, "Two age ranges in one clause must not be rewritten");
+});
+
+runTest("[1.10.10 · TEST-69] X2 tách toàn bộ gạch dài ch.8 Saint 1.10.9 về <= 60 từ, giữ 100% fact tokens & lũy đẳng", () => {
+  const saintLive1109 = fs.readFileSync(
+    path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.10.9-live-20261202.md"),
+    "utf8",
+  );
+  const saintCh8 = extractChapterFromLiveMd(saintLive1109, 8);
+  assert.ok(saintCh8.length > 0, "Saint ch.8 1.10.9 must exist");
+  const longBulletsBefore = saintCh8
+    .split("\n")
+    .filter((ln) => ln.trim().startsWith("- ") && countAuditWords(ln) > 60);
+  assert.ok(longBulletsBefore.length >= 5, `Expected >= 5 long bullets in Saint ch.8, got ${longBulletsBefore.length}`);
+
+  const once = splitLongBulletsR02(saintCh8);
+  const twice = splitLongBulletsR02(once);
+  assert.equal(twice, once, "splitLongBulletsR02 on Saint ch.8 must be idempotent");
+  const stAudit = auditChapterStyle(once, { sectionId: "horizon_10y", chapterMode: "horizon" });
+  assert.equal(stAudit.longBulletSentenceCount, 0, "All ch.8 bullet sentences must be <= 60 words after X2");
+  assert.equal(stAudit.longSentenceCount, 0, "All ch.8 sentences must be <= 60 words after X2");
+  assert.equal(compareFactTokenMultisets(saintCh8, once).ok, true, "X2 must preserve 100% fact tokens");
+});
+
+runTest("[1.10.10 · TEST-70] X3 kích hoạt kích thích/chú trọng & chặn Cung này nhầm sau giới từ tại", () => {
+  const anCh6 =
+    "Bộ sao cát lợi hỗ trợ thêm qua sự xuất hiện của Lưu Lộc Tồn tại Cung Lưu Huynh Đệ (trùng cung Bản Mệnh gốc Điền Trạch - Nhâm Ngọ) cùng Lưu Thiên Mã tại Cung Lưu Phu Thê (trùng cung Bản Mệnh gốc Phúc Đức - Tân Tỵ), kích thích sự dịch chuyển, mở rộng không gian làm việc hoặc tạo ra các nguồn thu nhập phụ rất đáng kể.";
+  const outAn6 = splitLongSentencesR02(anCh6);
+  assert.ok(outAn6.includes("Điều này kích thích sự dịch chuyển"), "An ch.6 must insert Điều này (not Cung này): " + outAn6);
+  assert.ok(!outAn6.includes("Cung này kích thích"), "Must not insert Cung này when palace follows preposition tại");
+  assert.equal(auditChapterStyle(outAn6).longSentenceCount, 0, "An ch.6 must have 0 long sentences");
+
+  const anCh7Bullet =
+    "- **Chiến lược quản trị tài chính và gia đạo**: Tại các năm có dấu hiệu Hóa Kỵ chiếu mệnh như năm 2026 (Bính Ngọ) và năm 2027 (Đinh Mùi), đương số cần duy trì lối sống ôn hòa, chú trọng chăm sóc sức khỏe bản thân tại cung Tật Ách (Bính Tuất) và quản lý chặt chẽ dòng tiền tại cung Tài Bạch (Đinh Hợi).";
+  const outAn7 = splitLongBulletsR02(anCh7Bullet);
+  assert.ok(outAn7.includes("Đương số chú trọng chăm sóc"), "An ch.7 bullet must split with Đương số chú trọng: " + outAn7);
+  assert.equal(auditChapterStyle(outAn7).longBulletSentenceCount, 0, "An ch.7 bullet must have 0 long sentences");
+
+  const noDuongSoChuTrong =
+    "Cung Tật Ách (Bính Tuất) có nhiều cát tinh hội tụ cùng các sao phụ trợ đắc lực trong giai đoạn chuyển giao, chú trọng giữ gìn nhịp sinh hoạt điều độ và phòng ngừa các áp lực kéo dài trong công việc hằng ngày.";
+  const outNoDs = splitLongSentencesR02(noDuongSoChuTrong);
+  assert.ok(!outNoDs.includes("Cung này chú trọng") && !outNoDs.includes("Điều này chú trọng"), "chú trọng without đương số must not fallback");
+});
+
+runTest("[1.10.10 · TEST-71] X4 đo đúng câu mở **...** An ch.2/ch.4, không bắt nhầm tiêu đề & bổ sung hội", () => {
+  const anLive1109 = fs.readFileSync(
+    path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.10.9-live-20261202.md"),
+    "utf8",
+  );
+  const anCh2 = extractChapterFromLiveMd(anLive1109, 2);
+  const anCh4 = extractChapterFromLiveMd(anLive1109, 4);
+  const span2 = locateOpeningSentenceSpan(anCh2);
+  const span4 = locateOpeningSentenceSpan(anCh4);
+  assert.ok(span2 && span2.words === 30, `An ch.2 opening span must be 30 words, got ${span2?.words}`);
+  assert.ok(span4 && span4.words === 24, `An ch.4 opening span must be 24 words, got ${span4?.words}`);
+  assert.equal(auditChapterStyle(anCh2, { sectionId: "palaces_core", chapterMode: "palace_group" }).r01Violations, 0);
+  assert.equal(auditChapterStyle(anCh4, { sectionId: "palaces_social_health", chapterMode: "palace_group" }).r01Violations, 0);
+
+  // Không bắt nhầm tiêu đề phụ in đậm ngắn hoặc đánh số
+  const subheadSample = [
+    "### Cung Mệnh (Kỷ Mão)",
+    "**1. Tổng quan lá số.**",
+    "**Lưu ý:**",
+    "**Tóm tắt nhanh**",
+    "Cung Mệnh tọa thủ Thiên Cơ đắc địa giúp đương số giữ được tư duy mạch lạc.",
+  ].join("\n");
+  const subSpan = locateOpeningSentenceSpan(subheadSample);
+  assert.ok(subSpan && subSpan.sentence.startsWith("Cung Mệnh tọa thủ"), "Must skip bold subheadings: " + subSpan?.sentence);
+
+  // Bổ sung "hội" vào X1_CUNG_NAY_VERB_RE cho ca > 30 từ
+  const hoiSample =
+    "Cung Mệnh (Kỷ Mão) có Thiên Cơ đắc địa tọa thủ cùng Thái Âm, hội Lộc Tồn cùng Linh Tinh Thiên Hình tạo nên thế chí tuệ sắc bén và kiên cường.";
+  const hoiSplit = trySplitOpeningSentenceDeterministic(hoiSample);
+  assert.equal(hoiSplit.changed, true, "Must split with Cung này hội");
+  assert.ok(hoiSplit.text.includes("Cung này hội Lộc Tồn"), "Split text: " + hoiSplit.text);
+});
+
+runTest("[1.10.10 · TEST-72] X5 khử nhắc trùng Hóa trong khối năm 2028 ch.7 Saint 1.10.9, giữ luận giải & Thân/Cơ Âm", () => {
+  const saintBlock2028 = [
+    "#### Năm 2028 (52 tuổi âm lịch)",
+    "Tham Lang Hóa Lộc tại Cung Lưu Tật Ách, trùng bản mệnh Phụ Mẫu (Quý Mão) (xung Cung Lưu Phụ Mẫu, trùng Tật Ách (Kỷ Dậu)).",
+    "Thái Âm Hóa Quyền tại Cung Lưu Thiên Di, trùng bản mệnh Mệnh Cung (Nhâm Dần) (xung Cung Lưu Mệnh Cung, trùng Thiên Di (Mậu Thân)).",
+    "Hữu Bật Hóa Khoa tại Cung Lưu Tử Nữ, trùng bản mệnh Điền Trạch (Ất Tỵ) (xung Cung Lưu Điền Trạch, trùng Tử Nữ (Tân Hợi)).",
+    "Thiên Cơ Hóa Kỵ tại Cung Lưu Thiên Di, trùng bản mệnh Mệnh Cung (Nhâm Dần) (xung Cung Lưu Mệnh Cung, trùng Thiên Di (Mậu Thân)).",
+    "Cung Lưu Mệnh Cung tại Thân vô chính diệu, mượn bộ Cơ Âm từ Mệnh Cung nhưng bị Hóa Kỵ xung chiếu, báo hiệu sự dao động trong tư tưởng và định hướng.",
+    "### 3. Điểm rơi",
+    "Tham Lang tại Tật Ách.",
+    "### 4. Chiến lược",
+    "Thiên Cơ tại Thiên Di.",
+  ].join("\n");
+
+  const normOnce = normalizeChapterBody(saintBlock2028, { sectionId: "horizon_5y", chapterMode: "horizon" });
+  const normTwice = normalizeChapterBody(normOnce, { sectionId: "horizon_5y", chapterMode: "horizon" });
+  assert.equal(normTwice, normOnce, "X5 normalization must be idempotent");
+  assert.ok(normOnce.includes("nhưng bị xung chiếu, báo hiệu sự dao động trong tư tưởng và định hướng."), "Must rewrite bị Hóa Kỵ xung chiếu -> bị xung chiếu");
+  assert.ok(normOnce.includes("Thân") && normOnce.includes("Cơ Âm"), "Must preserve Thân and Cơ Âm fact tokens");
+  const stAudit = auditChapterStyle(normOnce, { sectionId: "horizon_5y", chapterMode: "horizon" });
+  assert.equal(stAudit.ch7HuaViolations, 0, "ch7HuaViolations must be 0 after X5");
+
+  // Mẫu "Hóa <X> chiếu" khi câu chuẩn đứng ngay trước -> "sao này chiếu"
+  const chieuBlock = [
+    "#### Năm 2028 (52 tuổi âm lịch)",
+    "Tham Lang Hóa Lộc tại Cung Lưu Tật Ách, trùng bản mệnh Phụ Mẫu (Quý Mão).",
+    "Thái Âm Hóa Quyền tại Cung Lưu Thiên Di, trùng bản mệnh Mệnh Cung (Nhâm Dần).",
+    "Hữu Bật Hóa Khoa tại Cung Lưu Tử Nữ, trùng bản mệnh Điền Trạch (Ất Tỵ).",
+    "Thiên Cơ Hóa Kỵ tại Cung Lưu Thiên Di, trùng bản mệnh Mệnh Cung (Nhâm Dần).",
+    "Hóa Kỵ chiếu thẳng vào bản cung khiến tâm lý dễ dao động.",
+  ].join("\n");
+  const normChieu = normalizeChapterBody(chieuBlock, { sectionId: "horizon_5y", chapterMode: "horizon" });
+  assert.ok(normChieu.includes("Sao này chiếu thẳng vào bản cung"), "Must rewrite Hóa Kỵ chiếu -> Sao này chiếu");
+  assert.equal(auditChapterStyle(normChieu, { sectionId: "horizon_5y", chapterMode: "horizon" }).ch7HuaViolations, 0);
 });
 
 console.log(`\nKết quả verify-dossier-chat-ui: ${passed}/${total} bài kiểm chứng ĐẠT.`);
