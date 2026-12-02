@@ -429,7 +429,7 @@ export function replaceOpeningSentenceSpan(text: string, replacement: string): s
 }
 
 const X1_PREDICATE_RE =
-  /(?<!\p{L})(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa thủ|tọa|đóng tại|đóng|hội tụ|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra|mở|khởi|định hình|quyết định|chi phối|tăng|giảm|đẩy|kích hoạt|phát huy|bộc lộ|nhấn mạnh|vô chính diệu|an tại|mượn sao|mượn)(?!\p{L})/iu;
+  /(?<!\p{L})(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa thủ|tọa|đóng tại|đóng|đặt|hội tụ|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra|mở|khởi|định hình|quyết định|chi phối|tăng|giảm|đẩy|kích hoạt|phát huy|bộc lộ|nhấn mạnh|vô chính diệu|an tại|mượn sao|mượn)(?!\p{L})/iu;
 
 const X1_TIER_C_RESCUE_RE =
   /^(?:kết hợp(?:\s+(?:cùng|với))?|cùng với|bao gồm)(?!\p{L})/iu;
@@ -448,7 +448,13 @@ const X1_LEFT_END_STAR_RE = new RegExp(
 );
 
 const X1_TIER_A_SUBJECT_RE =
-  /^(?:cung\s+[\p{L}\s]{1,20}|bản cung|đương số|bản mệnh|mệnh chủ|vận hạn|đại hạn|lưu niên|giai đoạn|năm\s+\d{4}|chương này|tình hình|sự kết hợp|cấu trúc|bố cục|trọng tâm|xu hướng|nền tảng|trục)(?!\p{L})/iu;
+  /^(?:cung\s+[\p{L}\s]{1,20}|bản cung|bản chất|đương số|bản mệnh|mệnh chủ|chính tinh|phụ tinh|vận hạn|đại hạn|lưu niên|giai đoạn|năm\s+\d{4}|chương này|tình hình|sự kết hợp|cấu trúc|bố cục|trọng tâm|xu hướng|nền tảng|trục)(?!\p{L})/iu;
+
+const X1_DUONG_SO_VERB_RE =
+  /^(?:lại\s+(?:thêm|gặp)|chịu|hạn\s+chế|tránh|ưu\s+tiên|hướng\s+tới|giúp\s+ích)(?!\p{L})/iu;
+
+const X1_DUONG_SO_HUMAN_VERB_RE =
+  /^(?:chịu|hạn\s+chế|tránh|ưu\s+tiên|hướng\s+tới|giúp\s+ích)(?!\p{L})/iu;
 
 const X1_TIER_B_VERB_RE =
   /^(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa|đóng|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|tác động|ảnh hưởng|hỗ trợ|yêu cầu|tập trung|gây ra|mở|khởi|định hình|quyết định|chi phối|tăng|giảm|đẩy|kích hoạt|phát huy|bộc lộ|nhấn mạnh|mượn)(?!\p{L})/iu;
@@ -472,6 +478,8 @@ export interface DeterministicOpeningSplitResult {
   changed: boolean;
   insertedDieuNay: boolean;
   insertedCungNay: boolean;
+  insertedDuongSo: boolean;
+  insertedTimePrefixWords: number;
   droppedConjunctionWords: number;
   leftWords: number;
   rightWords: number;
@@ -482,7 +490,7 @@ export function trySplitOpeningSentenceDeterministic(
 ): DeterministicOpeningSplitResult {
   const span = locateOpeningSentenceSpan(text);
   if (!span || span.words <= 30) {
-    return { text, changed: false, insertedDieuNay: false, insertedCungNay: false, droppedConjunctionWords: 0, leftWords: span?.words ?? 0, rightWords: 0 };
+    return { text, changed: false, insertedDieuNay: false, insertedCungNay: false, insertedDuongSo: false, insertedTimePrefixWords: 0, droppedConjunctionWords: 0, leftWords: span?.words ?? 0, rightWords: 0 };
   }
 
   const rawSent = span.sentence.trim();
@@ -500,6 +508,8 @@ export function trySplitOpeningSentenceDeterministic(
     newRight: string;
     insertedDieuNay: boolean;
     insertedCungNay: boolean;
+    insertedDuongSo: boolean;
+    insertedTimePrefixWords: number;
     droppedConjunctionWords: number;
     leftWords: number;
     rightWords: number;
@@ -552,10 +562,21 @@ export function trySplitOpeningSentenceDeterministic(
     if (/^(?:Tuy nhiên,\s*)?(?:nếu|dù|mặc dù|tuy(?!\s+nhiên))(?!\p{L})/iu.test(rawLeft)) {
       continue;
     }
+    const noiMatch = isComma ? rawRight.match(/^nơi(?:\s+mà)?\s+(.*)$/iu) : null;
+    const isTierA =
+      !noiMatch &&
+      (X1_TIER_A_STAR_RE.test(rawRight) ||
+        X1_TIER_A_SUBJECT_RE.test(rawRight) ||
+        (isKhi && /^năm(?!\p{L})/iu.test(rawRight))) &&
+      X1_PREDICATE_RE.test(rawRight);
+
     let effectiveLeft = rawLeft;
     let droppedConjunctionWords = 0;
     const causalMatch = effectiveLeft.match(/^(?:Xét\s+vì|Vì|Do|Bởi\s+vì)\s+/iu);
-    if (causalMatch) {
+    const isCungNayRight =
+      !isKhi &&
+      (X1_CUNG_NAY_VERB_RE.test(rawRight) || X1_TIER_C_RESCUE_RE.test(rawRight));
+    if (causalMatch && (isTierA || isCungNayRight)) {
       const stripped = effectiveLeft.slice(causalMatch[0].length).trimStart();
       if (stripped) {
         effectiveLeft = stripped.charAt(0).toUpperCase() + stripped.slice(1);
@@ -569,7 +590,6 @@ export function trySplitOpeningSentenceDeterministic(
       continue;
     }
 
-    const noiMatch = isComma ? rawRight.match(/^nơi(?:\s+mà)?\s+(.*)$/iu) : null;
     const canRescueTierC =
       !isKhi &&
       X1_TIER_C_RESCUE_RE.test(rawRight) &&
@@ -582,18 +602,23 @@ export function trySplitOpeningSentenceDeterministic(
     let score = 0;
     let insertedDieuNay = false;
     let insertedCungNay = false;
+    let insertedDuongSo = false;
     let formattedRight = "";
-
-    const isTierA =
-      !noiMatch &&
-      (X1_TIER_A_STAR_RE.test(rawRight) ||
-        X1_TIER_A_SUBJECT_RE.test(rawRight) ||
-        (isKhi && /^năm(?!\p{L})/iu.test(rawRight))) &&
-      X1_PREDICATE_RE.test(rawRight);
 
     const canInsertDieuNay =
       !/^(?:khi|nếu|để|nhằm|vì|do|bởi\s+vì|dù|mặc\s+dù)(?!\p{L})/iu.test(effectiveLeft) &&
       !/^(?:lại\s+thêm|lại\s+gặp)(?!\p{L})/iu.test(rawRight);
+
+    const hasDuongSoAny = /(?<!\p{L})đương số(?!\p{L})/iu.test(effectiveLeft);
+    const hasDuongSoSubject = /(?<!\p{L})đương số(?!\p{L})/iu.test(
+      effectiveLeft.replace(/của\s+đương\s+số/giu, ""),
+    );
+    const canInsertDuongSo =
+      !isKhi &&
+      X1_DUONG_SO_VERB_RE.test(rawRight) &&
+      (X1_DUONG_SO_HUMAN_VERB_RE.test(rawRight)
+        ? hasDuongSoAny
+        : hasDuongSoSubject || (!X1_LEFT_PALACE_SUBJECT_RE.test(effectiveLeft) && hasDuongSoAny));
 
     if (noiMatch) {
       const afterNoi = noiMatch[1].trim();
@@ -605,6 +630,10 @@ export function trySplitOpeningSentenceDeterministic(
       formattedRight = rawRight.charAt(0).toUpperCase() + rawRight.slice(1);
     } else if (isKhi) {
       continue;
+    } else if (canInsertDuongSo) {
+      score = 2;
+      insertedDuongSo = true;
+      formattedRight = `Đương số ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
     } else if (canRescueTierC) {
       score = 2;
       insertedCungNay = true;
@@ -649,6 +678,8 @@ export function trySplitOpeningSentenceDeterministic(
       newRight,
       insertedDieuNay,
       insertedCungNay,
+      insertedDuongSo,
+      insertedTimePrefixWords: 0,
       droppedConjunctionWords,
       leftWords,
       rightWords,
@@ -656,10 +687,65 @@ export function trySplitOpeningSentenceDeterministic(
   }
 
   if (candidates.length === 0) {
-    return { text, changed: false, insertedDieuNay: false, insertedCungNay: false, droppedConjunctionWords: 0, leftWords: span.words, rightWords: 0 };
+    let pDepth = 0;
+    let bDepth = 0;
+    for (let i = 0; i < sentNoPunct.length; i += 1) {
+      const ch = sentNoPunct[i];
+      if (ch === "(") {
+        pDepth += 1;
+        continue;
+      }
+      if (ch === ")") {
+        if (pDepth > 0) pDepth -= 1;
+        continue;
+      }
+      if (ch === "[") {
+        bDepth += 1;
+        continue;
+      }
+      if (ch === "]") {
+        if (bDepth > 0) bDepth -= 1;
+        continue;
+      }
+      if (pDepth > 0 || bDepth > 0 || !/\s/.test(ch)) continue;
+      if (!/^vào\s+năm\s+\d{4}(?!\d)/iu.test(sentNoPunct.slice(i + 1))) continue;
+      const rawLeft = sentNoPunct.slice(0, i).trim();
+      const rawRight = sentNoPunct.slice(i + 1).trim();
+      const leftWords = countAuditWords(rawLeft);
+      if (leftWords < 8 || leftWords > 30) continue;
+      if (!X1_PREDICATE_RE.test(rawLeft)) continue;
+      const formattedRight = `Bước chuyển này diễn ra ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+      const rightWords = countAuditWords(formattedRight);
+      if (rightWords < 5 || rightWords > 60) continue;
+      const newLeft = `${rawLeft.replace(/[,;:\s]+$/u, "")}.`;
+      if (!origBad && isBadOpeningSentenceText(newLeft)) continue;
+      const newRight = `${formattedRight.replace(/[.!?…]+$/u, "")}${endPunct}`;
+      candidates.push({
+        score: 1,
+        leftDist: Math.abs(leftWords - 20),
+        newLeft,
+        newRight,
+        insertedDieuNay: false,
+        insertedCungNay: false,
+        insertedDuongSo: false,
+        insertedTimePrefixWords: 5,
+        droppedConjunctionWords: 0,
+        leftWords,
+        rightWords,
+      });
+    }
   }
 
-  candidates.sort((a, b) => b.score - a.score || a.leftDist - b.leftDist);
+  if (candidates.length === 0) {
+    return { text, changed: false, insertedDieuNay: false, insertedCungNay: false, insertedDuongSo: false, insertedTimePrefixWords: 0, droppedConjunctionWords: 0, leftWords: span.words, rightWords: 0 };
+  }
+
+  candidates.sort(
+    (a, b) =>
+      b.score - a.score ||
+      (b.insertedDuongSo ? 1 : 0) - (a.insertedDuongSo ? 1 : 0) ||
+      a.leftDist - b.leftDist,
+  );
   const best = candidates[0];
   const nextText = replaceOpeningSentenceSpan(text, `${best.newLeft} ${best.newRight}`);
   return {
@@ -667,6 +753,8 @@ export function trySplitOpeningSentenceDeterministic(
     changed: nextText !== text,
     insertedDieuNay: best.insertedDieuNay,
     insertedCungNay: best.insertedCungNay,
+    insertedDuongSo: best.insertedDuongSo,
+    insertedTimePrefixWords: best.insertedTimePrefixWords,
     droppedConjunctionWords: best.droppedConjunctionWords,
     leftWords: best.leftWords,
     rightWords: best.rightWords,
@@ -1254,14 +1342,18 @@ export function auditChapterStyle(
       : 0;
   const overPenaltyBase =
     overExcess === 0 ? 0 : Math.min(3, Math.ceil(overExcess / 150));
+  const isProjectedOver =
+    typeof options?.projectedTotalWords === "number" &&
+    options.projectedTotalWords > 11800;
+  const softCapFactor = isProjectedOver ? 1.05 : 1.25;
   const isHeavyOverSoftValve =
     typeof options?.expectedMaxWords === "number" &&
-    wordCount > options.expectedMaxWords * 1.25;
+    wordCount > options.expectedMaxWords * softCapFactor;
   const overPenalty = isHeavyOverSoftValve
     ? Math.min(
         10,
         overPenaltyBase * 2 +
-          Math.ceil((wordCount - options.expectedMaxWords! * 1.25) / 250),
+          Math.ceil((wordCount - options.expectedMaxWords! * softCapFactor) / 250),
       )
     : overPenaltyBase;
 

@@ -438,6 +438,46 @@ export interface ExplanationChatHistoryItem {
 export interface InterpretDossierSectionBody {
   chart?: ZiweiChart;
   sectionId?: string;
+  completedChapterWords?: number;
+  completedSectionIds?: string[];
+}
+
+const DOSSIER_SECTION_MIDPOINTS: Record<string, number> = {
+  chapter_overview: 1075,
+  palaces_core: 1050,
+  palaces_family: 1050,
+  palaces_social_health: 1050,
+  period_current: 1150,
+  period_next: 1150,
+  horizon_5y: 1800,
+  horizon_10y: 1700,
+};
+
+export function computeProjectedTotalWords(
+  completedChapterWords: unknown,
+  completedSectionIds: unknown,
+  currentSectionId: string,
+): number | undefined {
+  if (!Array.isArray(completedSectionIds)) return undefined;
+  if (
+    typeof completedChapterWords !== "number" ||
+    !Number.isFinite(completedChapterWords) ||
+    completedChapterWords < 0
+  ) {
+    return undefined;
+  }
+  const doneSet = new Set(
+    completedSectionIds.filter(
+      (id): id is string => typeof id === "string" && id !== currentSectionId,
+    ),
+  );
+  let remainingMidpoints = 0;
+  for (const [secId, mid] of Object.entries(DOSSIER_SECTION_MIDPOINTS)) {
+    if (!doneSet.has(secId)) {
+      remainingMidpoints += mid;
+    }
+  }
+  return Math.round(completedChapterWords + remainingMidpoints);
 }
 
 export interface InterpretChatBody {
@@ -616,7 +656,7 @@ export function buildStrictDossierSectionPrompt(
    - Tuyệt đối không gắn thẻ Tứ Hóa chuyên đề đơn lẻ vào câu liệt kê danh sách 4 sao Tứ Hóa Đại Hạn.`
       : isHorizon10y
         ? `4. QUY TẮC PHÂN TÍCH 10 NĂM (CH.8):
-   - Độ dài mục tiêu: **1.600–1.800 từ** (mỗi khối năm **150–210 từ**). Không mở đầu dẫn nhập, không lặp lại tên chương ở đầu bài; trình bày đúng 5 mục: \`### 1. Tổng quan chuyển dịch và mốc chuyển Đại Hạn (2026–2035)\` → \`### 2. Nửa đầu thập kỷ (2026–2030) — xem ch.7\` → \`### 3. Nửa sau thập kỷ (2031–2035) — nhịp từng năm\` → \`### 4. Điểm rơi cơ hội và rủi ro nổi bật (2031–2035)\` → \`### 5. Chiến lược hành động cho đương số\`.
+   - Độ dài mục tiêu: **1.600–1.800 từ** (mỗi khối năm **150–210 từ**). Câu mở đầu chương bắt buộc ≤ 30 từ (không nhồi can-chi/tuổi trong ngoặc hay mốc năm vào câu mở đầu). Không mở đầu dẫn nhập, không lặp lại tên chương ở đầu bài; trình bày đúng 5 mục: \`### 1. Tổng quan chuyển dịch và mốc chuyển Đại Hạn (2026–2035)\` → \`### 2. Nửa đầu thập kỷ (2026–2030) — xem ch.7\` → \`### 3. Nửa sau thập kỷ (2031–2035) — nhịp từng năm\` → \`### 4. Điểm rơi cơ hội và rủi ro nổi bật (2031–2035)\` → \`### 5. Chiến lược hành động cho đương số\`.
    - 5 năm đầu đã phân tích ở ch.7: chỉ tóm tắt dẫn chiếu sang ch.7 kèm 1–2 gạch điểm riêng mỗi năm; **chỉ viết 5 khối năm sau ch.7** (ví dụ: từ năm hiện tại + 5 đến + 9). Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn".
    - Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — can năm tra ở Phụ lục B.1. Chỉ trích dữ kiện có trong Ma Trận theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A}, trùng bản mệnh {B} (xung Cung Lưu {C}, trùng {D})\`; mỗi khối năm viết 4 câu Hóa thành **2 đoạn** (mỗi đoạn 2 câu, cách nhau bằng dòng trống, mỗi đoạn ≤ 120 từ) và câu lý giải thành đoạn riêng; không chép dạng \`[trùng ...]\` trong Ma Trận, viết lại thành văn xuôi. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh". TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Mỗi khối năm ở §3 BẮT BUỘC dùng tiêu đề \`#### Năm YYYY (X tuổi)\` và gạch duy nhất dạng \`- **Điểm đáng chú ý:** <tên sao> …\` để lý giải **vì sao** (mỗi khẳng định nêu tên sao + cung).`
         : `4. ĐỊNH DẠNG & ĐỘ DÀI CHƯƠNG TỔNG QUAN (CH.1):
@@ -993,9 +1033,11 @@ export function registerApiRoutes(app: express.Express) {
 
   // POST /api/interpret-period — Gemini AI interpretation strictly grounded on deterministic YunxianPeriodContext
   app.post('/api/interpret-period', async (req, res) => {
-    const { chart, periodContext } = req.body as {
+    const { chart, periodContext, completedChapterWords, completedSectionIds } = req.body as {
       chart?: ZiweiChart;
       periodContext?: YunxianPeriodContext;
+      completedChapterWords?: number;
+      completedSectionIds?: string[];
     };
 
     if (!chart || !chart.palaces || !periodContext) {
@@ -1085,6 +1127,11 @@ export function registerApiRoutes(app: express.Express) {
           chapterMode: 'period',
           expectedMinWords: 1000,
           expectedMaxWords: 1300,
+          projectedTotalWords: computeProjectedTotalWords(
+            completedChapterWords,
+            completedSectionIds,
+            periodSectionId ?? 'period_current',
+          ),
           maxRetries: 2,
           initialAttempt: {
             rawText: accumulatedText,
@@ -1384,6 +1431,11 @@ export function registerApiRoutes(app: express.Express) {
           chapterMode,
           expectedMinWords,
           expectedMaxWords,
+          projectedTotalWords: computeProjectedTotalWords(
+            (req.body as InterpretDossierSectionBody | undefined)?.completedChapterWords,
+            (req.body as InterpretDossierSectionBody | undefined)?.completedSectionIds,
+            validated.sectionId,
+          ),
           maxRetries: 2,
           initialAttempt: {
             rawText: accumulatedText,

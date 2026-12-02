@@ -79,6 +79,7 @@ export interface GenerateWithRetryParams<TMeta = unknown> {
   chapterMode: "overview" | "palace_group" | "period" | "horizon" | "chat";
   expectedMinWords?: number;
   expectedMaxWords?: number;
+  projectedTotalWords?: number;
   maxRetries?: number;
   initialAttempt?: ChapterAttemptResult<TMeta>;
   executeAttempt: (args: {
@@ -1203,6 +1204,7 @@ export async function generateWithRetry<TMeta = unknown>(
     chapterMode: params.chapterMode,
     expectedMinWords: params.expectedMinWords,
     expectedMaxWords: params.expectedMaxWords,
+    projectedTotalWords: params.projectedTotalWords,
     chart: params.verifyOptions.chart,
   };
   const styleEnabled = params.chapterMode !== "chat";
@@ -1559,9 +1561,12 @@ export async function generateWithRetry<TMeta = unknown>(
       const x1WordCount = countAuditWords(x1Transformed.bodyText);
       const x1WordDelta = x1WordCount - chosenWordCount;
       const dropped = x1Res.droppedConjunctionWords ?? 0;
+      const insertedPrefixWords =
+        (x1Res.insertedDieuNay || x1Res.insertedCungNay || x1Res.insertedDuongSo ? 2 : 0) +
+        (x1Res.insertedTimePrefixWords ?? 0);
       const x1WordDeltaOk =
         x1WordDelta >= -dropped &&
-        x1WordDelta <= -dropped + (x1Res.insertedDieuNay || x1Res.insertedCungNay ? 2 : 0);
+        x1WordDelta <= -dropped + insertedPrefixWords;
       if (x1TokensOk && x1WordDeltaOk) {
         const x1StyleAudit = auditChapterStyle(x1Transformed.bodyText, styleAuditOptions);
         const x1Audit = verifyAcademicCitationsAndClaims(
@@ -1585,7 +1590,35 @@ export async function generateWithRetry<TMeta = unknown>(
           chosenNormalizedChanged = Boolean(x1Transformed.bodyChangedByNormalization);
           replacedFromInitial = true;
           pendingAddendumToStream = "";
+        } else {
+          console.warn(
+            "[chapter-retry:X1] Rejected split due to regression:",
+            {
+              sectionId: params.verifyOptions.sectionId,
+              r01After: x1StyleAudit.r01Violations,
+              hardBefore: countHardStyleViolations(chosenStyleAudit),
+              hardAfter: countHardStyleViolations(x1StyleAudit),
+              scoreBefore: chosenStyleAudit.styleScore,
+              scoreAfter: x1StyleAudit.styleScore,
+              citesBefore: chosenAudit.validCitationIds.length,
+              citesAfter: x1Audit.validCitationIds.length,
+              critBefore: prevCritCount,
+              critAfter: nextCritCount,
+            },
+          );
         }
+      } else {
+        console.warn(
+          "[chapter-retry:X1] Rejected split due to token/word guard:",
+          {
+            sectionId: params.verifyOptions.sectionId,
+            x1TokensOk,
+            x1WordDeltaOk,
+            x1WordDelta,
+            dropped,
+            insertedPrefixWords,
+          },
+        );
       }
     }
   }
@@ -2061,19 +2094,25 @@ export async function generateWithRetry<TMeta = unknown>(
     }
   }
 
-  // W3: Pha rút ngắn riêng (sau U4b, trước Y2/Y5) khi vượt trần * 1.25
+  // W3: Pha rút ngắn riêng (sau U4b, trước Y2/Y5) khi vượt trần * 1.25 (hoặc * 1.05 nếu chiếu tổng > 11.800)
+  const isProjectedOver =
+    typeof params.projectedTotalWords === "number" &&
+    params.projectedTotalWords > 11800;
+  const w3CapFactor = isProjectedOver ? 1.05 : 1.25;
   if (
     styleEnabled &&
     chosenStyleAudit &&
     typeof params.expectedMaxWords === "number" &&
-    chosenStyleAudit.wordCount > params.expectedMaxWords * 1.25 &&
+    chosenStyleAudit.wordCount > params.expectedMaxWords * w3CapFactor &&
     llmCallCount < MAX_CHAPTER_LLM_CALLS &&
     !(params.isAborted?.() ?? false)
   ) {
-    const capLimit = Math.floor(params.expectedMaxWords * 1.25);
+    const capLimit = Math.floor(params.expectedMaxWords * w3CapFactor);
     const minW = params.expectedMinWords ?? Math.max(300, Math.floor(params.expectedMaxWords * 0.7));
     const maxW = params.expectedMaxWords;
-    const targetWords = Math.max(minW, Math.round((minW + maxW) / 2));
+    const targetWords = isProjectedOver
+      ? Math.min(maxW, Math.max(minW + 50, Math.round((minW + maxW) / 2)))
+      : Math.max(minW, Math.round((minW + maxW) / 2));
     const sectionId = params.verifyOptions.sectionId;
     const extraPreserveRules: string[] = [];
     if (sectionId === "horizon_10y") {
@@ -2165,11 +2204,16 @@ export async function generateWithRetry<TMeta = unknown>(
         chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
       const hardViolationsNotIncreased =
         countHardStyleViolations(w3StyleAudit) <= countHardStyleViolations(chosenStyleAudit);
+      const structurePreserved =
+        w3StyleAudit.ch7HuaViolations <= chosenStyleAudit.ch7HuaViolations &&
+        w3StyleAudit.ch8R04MissingYears.length <= chosenStyleAudit.ch8R04MissingYears.length &&
+        w3StyleAudit.missingCh8Sections.length <= chosenStyleAudit.missingCh8Sections.length;
 
       if (
         !hasNewCritCode &&
         newCrit.length <= prevCrit.length &&
         hardViolationsNotIncreased &&
+        structurePreserved &&
         citationsPreserved &&
         w3WordCount < chosenWordCount
       ) {

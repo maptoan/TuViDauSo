@@ -680,12 +680,35 @@ export default function DetailedDossierModal({
       }
 
       try {
+        let completedChapterWords = 0;
+        const completedSectionIds: string[] = [];
+        for (const otherSpec of DOSSIER_CHAPTER_SPECS) {
+          if (otherSpec.id === spec.id) continue;
+          const resolvedOther = resolveDossierChapterFromCaches(
+            chart,
+            otherSpec,
+            aiPeriodCacheRef.current,
+            localChaptersRef.current,
+          );
+          if (resolvedOther.status === 'completed' && resolvedOther.text?.trim()) {
+            const words = resolvedOther.text.trim().split(/\s+/u).length;
+            completedChapterWords += words;
+            if (otherSpec.mode === 'dossier_section' && otherSpec.sectionId) {
+              completedSectionIds.push(otherSpec.sectionId);
+            } else if (otherSpec.mode === 'period') {
+              completedSectionIds.push(
+                otherSpec.id === 'year_2026' ? 'period_current' : 'period_next',
+              );
+            }
+          }
+        }
+
         const endpoint = isPeriod
           ? '/api/interpret-period'
           : '/api/interpret-dossier-section';
         const bodyPayload = isPeriod
-          ? { chart, periodContext: periodCtx }
-          : { chart, sectionId: spec.sectionId };
+          ? { chart, periodContext: periodCtx, completedChapterWords, completedSectionIds }
+          : { chart, sectionId: spec.sectionId, completedChapterWords, completedSectionIds };
 
         const res = await fetch(endpoint, {
           method: 'POST',

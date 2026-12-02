@@ -171,7 +171,7 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
   }
 
   const carriedTriggerRe =
-    /,\s+(?=(?:kết hợp|lắng nghe|phòng ngừa|lại thêm|lại gặp|thể hiện|báo hiệu|chịu|đóng vai trò|định hình|hội tụ|phản ánh|để\s+\p{L}+)(?!\p{L}))/giu;
+    /,\s+(?=(?:kết hợp|lắng nghe|phòng ngừa|lại thêm|lại gặp|thể hiện|báo hiệu|chịu|đóng vai trò|định hình|hội tụ|phản ánh|hạn chế|tránh|ưu tiên|hướng tới|giúp ích|để\s+\p{L}+)(?!\p{L}))/giu;
   let mCarry: RegExpExecArray | null;
   while ((mCarry = carriedTriggerRe.exec(sent)) !== null) {
     const rawLeft = sent.slice(0, mCarry.index);
@@ -250,6 +250,11 @@ function resolveU4aCarriedSubject(
 ): { subject: string; stripSubord: boolean } | null {
   const trimmedLeft = rawLeft.trim();
   const isLaiNhom = /^(?:lại\s+thêm|lại\s+gặp)(?!\p{L})/iu.test(rawRight);
+  const isHumanActionVerb = /^(?:hạn\s+chế|tránh|ưu\s+tiên|hướng\s+tới|giúp\s+ích)(?!\p{L})/iu.test(rawRight);
+  const hasDuongSo = /(?<!\p{L})đương số(?!\p{L})/iu.test(trimmedLeft);
+  if (isHumanActionVerb) {
+    return hasDuongSo ? { subject: "Đương số", stripSubord: true } : null;
+  }
   const palaceSubjectRe = new RegExp(
     `(?:^|[,\\s])cung\\s+(?:${ALL_PALACE_NAMES.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|lưu\\s+[\\p{L}\\s]{1,20})(?!\\p{L})`,
     "iu",
@@ -258,7 +263,7 @@ function resolveU4aCarriedSubject(
     `^(?:vì|do|bởi\s+vì)\\s+(?:cung\\s+|sao\\s+|${CH8_STAR_SOURCE})(?!\\p{L})`,
     "iu",
   );
-  if (/(?<!\p{L})đương số(?!\p{L})/iu.test(trimmedLeft) && !isLaiNhom) {
+  if (hasDuongSo && !isLaiNhom) {
     return { subject: "Đương số", stripSubord: true };
   }
   if (palaceSubjectRe.test(trimmedLeft) || (isLaiNhom && starOrPalaceCauseRe.test(trimmedLeft))) {
@@ -1375,6 +1380,76 @@ function normPalaceAliasKy(name: string): string {
   return n;
 }
 
+const KY_GOVERNING_PALACE_NORM_GLOBAL_RE = new RegExp(
+  KY_GOVERNING_PALACE_NORM_RE.source,
+  "giu",
+);
+
+function repairSingleKyClause(
+  clause: string,
+  targets: ReturnType<typeof resolveDaXianKyTargets>,
+): { text: string; changed: boolean; indeterminate: boolean } {
+  const headMatch = clause.match(/((?:Kỳ\s+)?Đại\s+Hạn\s+)(hiện\s+tại|kế\s+tiếp)/iu);
+  if (!headMatch) {
+    const hasAges = /(\d{1,3})\s*[–-]\s*(\d{1,3})\s*tuổi/u.test(clause);
+    return { text: clause, changed: false, indeterminate: hasAges };
+  }
+  const palMatches = Array.from(clause.matchAll(KY_GOVERNING_PALACE_NORM_GLOBAL_RE));
+  const distinctPalaces = Array.from(
+    new Set(palMatches.map((m) => normPalaceAliasKy(m[1]).toLowerCase())),
+  );
+  if (distinctPalaces.length !== 1) {
+    return { text: clause, changed: false, indeterminate: true };
+  }
+  const clausePalace = distinctPalaces[0];
+  const curPal = targets.currentPalaceVi ? normPalaceAliasKy(targets.currentPalaceVi).toLowerCase() : "";
+  const nxtPal = targets.nextPalaceVi ? normPalaceAliasKy(targets.nextPalaceVi).toLowerCase() : "";
+  if (curPal && nxtPal && curPal === nxtPal) {
+    return { text: clause, changed: false, indeterminate: true };
+  }
+  let period: "current" | "next" | null = null;
+  if (curPal && clausePalace === curPal) {
+    period = "current";
+  } else if (nxtPal && clausePalace === nxtPal) {
+    period = "next";
+  }
+  if (!period) {
+    return { text: clause, changed: false, indeterminate: true };
+  }
+  const expectedStem = period === "current" ? targets.currentStem : targets.nextStem;
+  const expectedAgeRange = period === "current" ? targets.currentAgeRange : targets.nextAgeRange;
+  if (!expectedAgeRange) {
+    return { text: clause, changed: false, indeterminate: true };
+  }
+  const stemMatch = clause.match(/(?:với\s+)?can\s+(Giáp|Ất|Bính|Đinh|Mậu|Kỷ|Canh|Tân|Nhâm|Quý)(?!\p{L})/iu);
+  if (stemMatch && expectedStem && stemMatch[1].toLowerCase() !== expectedStem.toLowerCase()) {
+    return { text: clause, changed: false, indeterminate: false };
+  }
+  const ages = Array.from(clause.matchAll(/(\d{1,3})\s*[–-]\s*(\d{1,3})\s*tuổi/gu)).map(
+    (m) => `${m[1]}–${m[2]}`,
+  );
+  const distinctAges = Array.from(new Set(ages));
+  if (distinctAges.length !== 1) {
+    return { text: clause, changed: false, indeterminate: true };
+  }
+
+  let nextClause = clause;
+  const targetLabel = period === "current" ? "hiện tại" : "kế tiếp";
+  if (headMatch[2].toLowerCase() !== targetLabel) {
+    nextClause = nextClause.replace(
+      /((?:Kỳ\s+)?Đại\s+Hạn\s+)(?:hiện\s+tại|kế\s+tiếp)/iu,
+      `$1${targetLabel}`,
+    );
+  }
+  if (distinctAges[0] !== expectedAgeRange) {
+    nextClause = nextClause.replace(
+      /(\d{1,3})\s*[–-]\s*(\d{1,3})(\s*tuổi)/gu,
+      `${expectedAgeRange}$3`,
+    );
+  }
+  return { text: nextClause, changed: nextClause !== clause, indeterminate: false };
+}
+
 export function repairDaXianKyLabels(text: string, chart?: ZiweiChart): string {
   if (!text || !chart) return text;
   const targets = resolveDaXianKyTargets(chart);
@@ -1394,38 +1469,52 @@ export function repairDaXianKyLabels(text: string, chart?: ZiweiChart): string {
       (m) => `${m[1]}–${m[2]}`,
     );
     const distinctAges = Array.from(new Set(ages));
-    if (distinctAges.length !== 1) return line;
-    const ageRange = distinctAges[0];
-    const hasCur = /hiện\s+tại/iu.test(line);
-    const hasNxt = /kế\s+tiếp/iu.test(line);
-    if (hasCur === hasNxt) return line;
-    let period: "current" | "next" | null = null;
-    if (targets.currentAgeRange && ageRange === targets.currentAgeRange && targets.currentAgeRange !== targets.nextAgeRange) {
-      period = "current";
-    } else if (targets.nextAgeRange && ageRange === targets.nextAgeRange && targets.nextAgeRange !== targets.currentAgeRange) {
-      period = "next";
-    }
-    if (!period) return line;
-    const expectedPalace = period === "current" ? targets.currentPalaceVi : targets.nextPalaceVi;
-    const expectedStem = period === "current" ? targets.currentStem : targets.nextStem;
-    if (!expectedPalace || !expectedStem) return line;
-    const palMatch = line.match(KY_GOVERNING_PALACE_NORM_RE);
-    if (!palMatch || normPalaceAliasKy(palMatch[1]).toLowerCase() !== normPalaceAliasKy(expectedPalace).toLowerCase()) {
+    if (distinctAges.length === 0) return line;
+
+    if (distinctAges.length !== 1) {
+      const parts = line.split(/(,\s+còn\s+|;\s+còn\s+|;\s+|\.\s+)/iu);
+      let lineChanged = false;
+      const repairedParts = parts.map((part, idx) => {
+        if (idx % 2 === 1) return part;
+        if (!/(?:Kỳ\s+)?Đại\s+Hạn\s+(?:hiện\s+tại|kế\s+tiếp)/iu.test(part)) return part;
+        const res = repairSingleKyClause(part, targets);
+        if (res.indeterminate) {
+          console.warn("[repairDaXianKyLabels] Giữ nguyên mệnh đề đa khoảng tuổi không xác định được cung/kỳ:", part.trim());
+        }
+        if (res.changed) lineChanged = true;
+        return res.text;
+      });
+      if (lineChanged) {
+        changed = true;
+        return repairedParts.join("");
+      }
       return line;
     }
-    const stemMatch = line.match(/(?:với\s+)?can\s+(Giáp|Ất|Bính|Đinh|Mậu|Kỷ|Canh|Tân|Nhâm|Quý)(?!\p{L})/iu);
-    if (!stemMatch || stemMatch[1].toLowerCase() !== expectedStem.toLowerCase()) {
+
+    const allPalaces = Array.from(line.matchAll(KY_GOVERNING_PALACE_NORM_GLOBAL_RE)).map((m) =>
+      normPalaceAliasKy(m[1]).toLowerCase(),
+    );
+    const distinctAllPalaces = Array.from(new Set(allPalaces));
+    const curPal = targets.currentPalaceVi ? normPalaceAliasKy(targets.currentPalaceVi).toLowerCase() : "";
+    const nxtPal = targets.nextPalaceVi ? normPalaceAliasKy(targets.nextPalaceVi).toLowerCase() : "";
+    if (
+      distinctAllPalaces.length >= 2 &&
+      curPal &&
+      nxtPal &&
+      curPal !== nxtPal &&
+      distinctAllPalaces.includes(curPal) &&
+      distinctAllPalaces.includes(nxtPal)
+    ) {
       return line;
     }
-    if (period === "next" && hasCur) {
-      const nextLine = line.replace(/(Kỳ\s+Đại\s+Hạn\s+|Đại\s+Hạn\s+)hiện\s+tại/iu, "$1kế tiếp");
-      if (nextLine !== line) changed = true;
-      return nextLine;
-    }
-    if (period === "current" && hasNxt) {
-      const nextLine = line.replace(/(Kỳ\s+Đại\s+Hạn\s+|Đại\s+Hạn\s+)kế\s+tiếp/iu, "$1hiện tại");
-      if (nextLine !== line) changed = true;
-      return nextLine;
+
+    const splitIdx = line.search(/(?:,|;)\s*còn\s+/iu);
+    const headClause = splitIdx >= 0 ? line.slice(0, splitIdx) : line;
+    const tailClause = splitIdx >= 0 ? line.slice(splitIdx) : "";
+    const headRes = repairSingleKyClause(headClause, targets);
+    if (headRes.changed) {
+      changed = true;
+      return `${headRes.text}${tailClause}`;
     }
     return line;
   });

@@ -61,6 +61,7 @@ import {
   registerApiRoutes,
   validateChatQuestionSuggestionsInput,
   verifyQuestionSuggestionsGate,
+  computeProjectedTotalWords,
 } from '../server';
 import {
   APP_VERSION,
@@ -145,7 +146,7 @@ import {
   upsertLruSessionEntry,
 } from '../src/lib/dossier-chat-ui';
 
-const EXPECTED_VERSION = '1.10.8';
+const EXPECTED_VERSION = '1.10.9';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
@@ -4892,7 +4893,7 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
       totalLongSents1107 += stAudit.longSentenceCount;
     }
   }
-  assert.equal(totalLongSents1107, 3, `Expected 3 remaining NP long sentences (An ch.5 U4b), got ${totalLongSents1107}`);
+  assert.equal(totalLongSents1107, 2, `Expected 2 remaining NP long sentences on 1.10.6 live (1 more solved by 1.10.9 V3), got ${totalLongSents1107}`);
 
   // Bổ sung 1.10.8 (W6): toàn chuỗi trên 16 chương live 1.10.7
   const saintLive1107 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.10.7-live-20261202.md"), "utf8");
@@ -4951,6 +4952,56 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
     }
   }
   assert.equal(totalLongSents1108, 0, `Expected 0 remaining long sentences on 1.10.7 live, got ${totalLongSents1108}`);
+
+  // Bổ sung 1.10.9 (V5): toàn chuỗi trên 16 chương live 1.10.8
+  const saintLive1108 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.10.8-live-20261202.md"), "utf8");
+  const anLive1108 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.10.8-live-20261202.md"), "utf8");
+  let totalLongSents1109 = 0;
+  for (const [label, md, chart] of [
+    ["Saint-1108", saintLive1108, saintReal] as const,
+    ["An-1108", anLive1108, anReal] as const,
+  ]) {
+    const pCtx2026 = buildYunxianPeriodContext(chart, { mode: "liunian", year: 2026 });
+    const pCtx2027 = buildYunxianPeriodContext(chart, { mode: "liunian", year: 2027 });
+    for (const sp of specs) {
+      const raw = extractChapterFromLiveMd(md, sp.ch);
+      assert.ok(raw.length > 0, `${label} ch.${sp.ch} missing`);
+      const periodSiHua =
+        sp.sectionId === "year_2026"
+          ? pCtx2026?.periodSiHua
+          : sp.sectionId === "year_2027"
+            ? pCtx2027?.periodSiHua
+            : undefined;
+      const runChain1109 = (txt: string) => {
+        const x1 = trySplitOpeningSentenceDeterministic(txt).text;
+        const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+        const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
+        const gloss = stripSelfHuaGlossOutsideBrackets(rep);
+        const y2 = insertDeterministicR04Reason(gloss, {
+          sectionId: sp.sectionId,
+          chapterMode: sp.mode,
+          chart,
+          periodSiHua,
+        }).text;
+        const w4 = insertDeterministicR03MissingConclusions(y2, {
+          sectionId: sp.sectionId,
+          chapterMode: sp.mode,
+          chart,
+        }).text;
+        return trimR03ConclusionsDeterministic(w4).text;
+      };
+      const once = runChain1109(raw);
+      const twice = runChain1109(once);
+      assert.equal(twice, once, `${label} ch.${sp.ch} 1.10.9 chain not idempotent`);
+      const stAudit = auditChapterStyle(once, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+      assert.equal(stAudit.r01Violations, 0, `${label} ch.${sp.ch} R-01 must be 0, got ${stAudit.r01Violations}`);
+      assert.equal(stAudit.r03Violations, 0, `${label} ch.${sp.ch} R-03 must be 0, got ${stAudit.r03Violations}`);
+      assert.equal(stAudit.kyLabelViolations.length, 0, `${label} ch.${sp.ch} kyLabelViolations must be 0`);
+      assert.equal(stAudit.r05Violations, 0, `${label} ch.${sp.ch} R-05 must be 0`);
+      totalLongSents1109 += stAudit.longSentenceCount;
+    }
+  }
+  assert.equal(totalLongSents1109, 0, `Expected 0 remaining long sentences on 1.10.8 live, got ${totalLongSents1109}`);
 });
 
 // 1.10.3: TEST-36..TEST-40
@@ -6413,6 +6464,196 @@ runTest("[1.10.8 · TEST-62] Vá W2 tách 2 gạch câu đơn > 60 từ chương
   assert.equal(lines2.length, 2, "Bullet 2 must split into 2 bullets");
   assert.ok(lines2[1].startsWith("- Cung này phản ánh "), "Expected Cung này phản ánh, got: " + lines2[1]);
   assert.equal(auditChapterStyle(out2).longBulletSentenceCount, 0, "Bullet 2 must have 0 long bullet sentences");
+});
+
+
+// 1.10.9: TEST-63..TEST-67
+runTest("[1.10.9 · TEST-63] V1 repairDaXianKyLabels neo cung+can (Saint ch.4 lẫn tín hiệu, hai khoảng tuổi, hai cung giữ nguyên)", () => {
+  const saintChart = generateChart({
+    name: "Đỗ Vũ Toàn",
+    gender: "male",
+    year: 1977,
+    month: 7,
+    day: 26,
+    hour: 10,
+  });
+  const targets = resolveDaXianKyTargets(saintChart);
+  assert.ok(targets.currentAgeRange && targets.nextAgeRange, "Targets must resolve");
+
+  // Ca live Saint ch.4: nhãn hiện tại + khoảng tuổi kế tiếp + cung hiện tại + mệnh đề còn Đại Hạn kế tiếp + không có can
+  const liveLine = `Kỳ Đại Hạn hiện tại ${targets.nextAgeRange} tuổi đóng tại cung ${targets.currentPalaceVi}, còn Đại Hạn kế tiếp sẽ chi phối mạnh vào cuối chu kỳ.`;
+  const fixed1 = repairDaXianKyLabels(liveLine, saintChart);
+  assert.ok(fixed1.includes(`Kỳ Đại Hạn hiện tại ${targets.currentAgeRange} tuổi`), "Must repair age range by palace anchor: " + fixed1);
+  assert.equal(repairDaXianKyLabels(fixed1, saintChart), fixed1, "Repair must be idempotent");
+
+  // Ca 2 cung chủ quản cho 2 kỳ -> giữ nguyên
+  const twoPalacesLine = `Kỳ Đại Hạn hiện tại ${targets.nextAgeRange} tuổi đóng tại cung ${targets.currentPalaceVi} và kỳ kế tiếp đóng tại cung ${targets.nextPalaceVi}.`;
+  assert.equal(repairDaXianKyLabels(twoPalacesLine, saintChart), twoPalacesLine, "Two governing palaces must be kept intact");
+
+  // Ca 2 khoảng tuổi -> sửa từng mệnh đề xác định được
+  const twoAgesLine = `Kỳ Đại Hạn kế tiếp ${targets.nextAgeRange} tuổi đóng tại cung ${targets.currentPalaceVi}, còn Đại Hạn hiện tại ${targets.currentAgeRange} tuổi đóng tại cung ${targets.nextPalaceVi}.`;
+  const fixedTwo = repairDaXianKyLabels(twoAgesLine, saintChart);
+  assert.ok(fixedTwo.includes(`Kỳ Đại Hạn hiện tại ${targets.currentAgeRange} tuổi đóng tại cung ${targets.currentPalaceVi}`), "First clause repaired: " + fixedTwo);
+  assert.ok(fixedTwo.includes(`Đại Hạn kế tiếp ${targets.nextAgeRange} tuổi đóng tại cung ${targets.nextPalaceVi}`), "Second clause repaired: " + fixedTwo);
+});
+
+runTest("[1.10.9 · TEST-64] V2 X1 đóng 5 ca mở 1.10.8 + ưu tiên Đương số hơn Cung này", () => {
+  // 1. Saint ch.2 46w: Đương số ... lại thêm
+  const saintCh2 =
+    "Đương số mang Mệnh cung tại Dần có chính tinh Thiên Cơ đắc địa tọa thủ cùng Thái Âm vượng địa, lại thêm bản mệnh Hóa Khoa và Hóa Lộc đồng cung, kết hợp cùng các sao tốt như Ân Quang, Thiên Quan và Thiên Đức.";
+  const r2 = trySplitOpeningSentenceDeterministic(saintCh2);
+  assert.equal(r2.changed, true, "Saint ch.2 46w must split");
+  assert.equal(r2.insertedDuongSo, true, "Saint ch.2 must insert Đương số");
+  assert.ok(r2.text.includes("Đương số lại thêm bản mệnh"), "Saint ch.2 text: " + r2.text);
+
+  // 2. Saint ch.3 34w: Vì ... , chính tinh tọa thủ ...
+  const saintCh3 =
+    "Vì đương số là Âm Nam có cung Phu Thê đóng tại vị trí Thân cung ở Nhâm Tý, chính tinh tọa thủ là Thái Dương [Hãm] cùng các sao phụ trợ tạo nên nhiều biến động.";
+  const r3 = trySplitOpeningSentenceDeterministic(saintCh3);
+  assert.equal(r3.changed, true, "Saint ch.3 34w must split");
+  assert.ok(!r3.text.startsWith("Vì "), "Saint ch.3 must strip Vì when right has Tier A subject");
+
+  // 3. Saint ch.5 48w: Đương số ... , chịu sự chi phối ...
+  const saintCh5 =
+    "Đương số bước vào năm 2026 tại cung Lưu Mệnh thuộc cung Tài Bạch (Canh Tuất) với nhiều cát tinh hội tụ, chịu sự chi phối trực tiếp của cặp sao lưu và Tứ Hóa Đại Hạn trong công việc.";
+  const r5 = trySplitOpeningSentenceDeterministic(saintCh5);
+  assert.equal(r5.changed, true, "Saint ch.5 48w must split");
+  assert.equal(r5.insertedDuongSo, true, "Saint ch.5 must prefer Đương số over Cung này");
+  assert.ok(r5.text.includes("Đương số chịu sự chi phối"), "Saint ch.5 text: " + r5.text);
+
+  // 4. An ch.2 42w: vị ngữ đặt
+  const anCh2 =
+    "Mệnh cung của đương số đặt tại Tỵ có Tử Vi tọa thủ đồng cung với Thất Sát, lại thêm các sao phụ tinh hội tụ đầy đủ tạo nên thế đứng vững vàng cho sự nghiệp.";
+  const rA2 = trySplitOpeningSentenceDeterministic(anCh2);
+  assert.equal(rA2.changed, true, "An ch.2 42w must split with predicate đặt");
+
+  // 5. An ch.8 50w: tách trước vào năm 2029
+  const anCh8 =
+    "Bản mệnh định hình chu kỳ mười năm qua sự dịch chuyển từ Đại Hạn Phu Thê (Kỷ Sửu) sang Đại Hạn Tử Nữ (Mậu Tý) vào năm 2029 (Kỷ Dậu, 35 tuổi), đánh dấu bước ngoặt lớn về môi trường sống và phương thức hành động của đương số.";
+  const rA8 = trySplitOpeningSentenceDeterministic(anCh8);
+  assert.equal(rA8.changed, true, "An ch.8 50w must split before vào năm 2029");
+  assert.ok(rA8.text.includes("Bước chuyển này diễn ra vào năm 2029"), "An ch.8 text: " + rA8.text);
+  assert.equal(auditChapterStyle(rA8.text).r01Violations, 0, "An ch.8 after X1 must have R-01 = 0");
+});
+
+runTest("[1.10.9 · TEST-65] V3 U4a ca Saint ch.6 63w + ràng buộc chủ thể người chỉ chèn Đương số", () => {
+  const saintCh6 =
+    "Trong giai đoạn năm 2027 nhiều biến động về tài chính và quan hệ hợp tác, đương số cần giữ vững kỷ luật chi tiêu, thận trọng khi ký kết hợp đồng mới, hạn chế tối đa việc đứng ra bảo lãnh vay mượn hoặc đầu tư mạo hiểm khi chưa có đủ dữ liệu xác thực từ đối tác lâu năm.";
+  const out6 = splitLongSentencesR02(saintCh6);
+  assert.ok(out6.includes("Đương số hạn chế tối đa"), "Saint ch.6 must split with Đương số hạn chế: " + out6);
+  assert.equal(auditChapterStyle(out6).longSentenceCount, 0, "Saint ch.6 must have 0 long sentences");
+
+  // Không có đương số ở vế trái -> nhóm động từ chủ thể người không được fallback Cung này / Điều này
+  const noDuongSo =
+    "Cung Tài Bạch (Canh Tuất) hội tụ nhiều cát tinh sáng sủa cùng các sao phụ trợ đắc lực trong năm mới, hạn chế tối đa việc phát sinh các khoản chi tiêu ngoài dự kiến hoặc đầu tư dàn trải thiếu kiểm soát khiến nguồn lực bị phân tán.";
+  const outNoDs = splitLongSentencesR02(noDuongSo);
+  assert.ok(!outNoDs.includes("Cung này hạn chế") && !outNoDs.includes("Điều này hạn chế"), "Human action verb must not fallback to Cung này/Điều này");
+});
+
+await runAsyncTest("[1.10.9 · TEST-66] V4 projectedTotalWords > 11.800 siết ngưỡng ×1,05 & W3 giữ cấu trúc; không chiếu giữ ×1,25", async () => {
+  const projectedAn = computeProjectedTotalWords(
+    9800,
+    ["chapter_overview", "palaces_core", "palaces_family", "palaces_social_health", "period_current", "period_next"],
+    "horizon_5y",
+  );
+  // 9800 + 1800 (horizon_5y) + 1700 (horizon_10y) = 13300 > 11800
+  assert.equal(projectedAn, 13300, "Projected total must add remaining midpoints including current");
+  assert.equal(computeProjectedTotalWords(9800, undefined, "horizon_5y"), undefined, "Backward compat when completedSectionIds omitted");
+
+  // Audit: ch.7 với 2050 từ (1.079x > 1.05x nhưng < 1.25x của 1900)
+  const fillerPara = "Năm 2026 ghi nhận sự dịch chuyển rõ nét tại cung Lưu Mệnh. ".repeat(170);
+  const stWithProj = auditChapterStyle(fillerPara, {
+    sectionId: "horizon_5y",
+    chapterMode: "horizon",
+    expectedMinWords: 1700,
+    expectedMaxWords: 1900,
+    projectedTotalWords: 13300,
+  });
+  const stNoProj = auditChapterStyle(fillerPara, {
+    sectionId: "horizon_5y",
+    chapterMode: "horizon",
+    expectedMinWords: 1700,
+    expectedMaxWords: 1900,
+  });
+  assert.ok(stWithProj.styleScore > stNoProj.styleScore, "Projected > 11800 must tighten soft cap to 1.05x");
+
+  // generateWithRetry W3: kích hoạt ở 1.05x khi projectedTotalWords > 11800, và từ chối bản rút làm hỏng cấu trúc ch.8
+  const ch8Chart = generateChart({ name: "Test", gender: "male", year: 1990, month: 5, day: 15, hour: 9 });
+  const ch8Long = [
+    "### 1. Tổng quan chuyển dịch",
+    "Bản mệnh bước vào giai đoạn mới với nhiều chuyển biến rõ rệt trong thập kỷ tới.",
+    "### 2. Nửa đầu thập kỷ — xem ch.7",
+    "Giai đoạn đầu đã được phân tích chi tiết ở chương trước.",
+    "### 3. Nửa sau thập kỷ — nhịp từng năm",
+    "#### Năm 2031 (42 tuổi)",
+    "- **Điểm đáng chú ý:** Tử Vi tại cung Mệnh giúp giữ vững định hướng.",
+    "#### Năm 2032 (43 tuổi)",
+    "- **Điểm đáng chú ý:** Thiên Cơ tại cung Tài Bạch mở ra cơ hội mới.",
+    "#### Năm 2033 (44 tuổi)",
+    "- **Điểm đáng chú ý:** Thái Dương tại cung Quan Lộc thúc đẩy công danh.",
+    "#### Năm 2034 (45 tuổi)",
+    "- **Điểm đáng chú ý:** Vũ Khúc tại cung Thiên Di tăng cường giao dịch.",
+    "#### Năm 2035 (46 tuổi)",
+    "- **Điểm đáng chú ý:** Thiên Đồng tại cung Phúc Đức ổn định tinh thần.",
+    "### 4. Điểm rơi cơ hội và rủi ro nổi bật",
+    "Cơ hội tập trung ở nửa cuối chu kỳ khi các cát tinh hội tụ.",
+    "### 5. Chiến lược hành động cho đương số",
+    "Đương số nên tập trung củng cố nền tảng chuyên môn.",
+    "Phân tích bổ sung về cục diện tổng thể. ".repeat(260),
+  ].join("\n\n");
+  const brokenShort = "### 1. Tổng quan chuyển dịch\n\nTóm tắt ngắn gọn.\n\n" + "Nội dung rút ngắn. ".repeat(140);
+  const validShort = [
+    "### 1. Tổng quan chuyển dịch",
+    "Bản mệnh bước vào giai đoạn mới với nhiều chuyển biến rõ rệt.",
+    "### 2. Nửa đầu thập kỷ — xem ch.7",
+    "Giai đoạn đầu đã được phân tích ở chương trước.",
+    "### 3. Nửa sau thập kỷ — nhịp từng năm",
+    "#### Năm 2031 (42 tuổi)",
+    "- **Điểm đáng chú ý:** Tử Vi tại cung Mệnh giúp giữ vững định hướng.",
+    "#### Năm 2032 (43 tuổi)",
+    "- **Điểm đáng chú ý:** Thiên Cơ tại cung Tài Bạch mở ra cơ hội mới.",
+    "#### Năm 2033 (44 tuổi)",
+    "- **Điểm đáng chú ý:** Thái Dương tại cung Quan Lộc thúc đẩy công danh.",
+    "#### Năm 2034 (45 tuổi)",
+    "- **Điểm đáng chú ý:** Vũ Khúc tại cung Thiên Di tăng cường giao dịch.",
+    "#### Năm 2035 (46 tuổi)",
+    "- **Điểm đáng chú ý:** Thiên Đồng tại cung Phúc Đức ổn định tinh thần.",
+    "### 4. Điểm rơi cơ hội và rủi ro nổi bật",
+    "Cơ hội tập trung ở nửa cuối chu kỳ khi các cát tinh hội tụ.",
+    "### 5. Chiến lược hành động cho đương số",
+    "Đương số nên tập trung củng cố nền tảng chuyên môn.",
+    "Phân tích cô đọng về cục diện tổng thể. ".repeat(205),
+  ].join("\n\n");
+
+  let callIdx = 0;
+  const w3Res = await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "cite",
+    allowedEntries: [],
+    verifyOptions: { chart: ch8Chart, sectionId: "horizon_10y", chapterMode: "horizon" },
+    chapterMode: "horizon",
+    expectedMinWords: 1600,
+    expectedMaxWords: 1800,
+    projectedTotalWords: 12500,
+    maxRetries: 1,
+    initialAttempt: { rawText: ch8Long, wasInterrupted: false },
+    executeAttempt: async () => {
+      callIdx += 1;
+      return { rawText: callIdx === 1 ? brokenShort : validShort, wasInterrupted: false };
+    },
+  });
+  assert.ok(w3Res.chosenBodyText.includes("### 5. Chiến lược hành động"), "W3 must reject brokenShort and accept validShort preserving ch.8 sections");
+});
+
+runTest("[1.10.9 · TEST-67] V2 tách vào năm giữ 100% fact tokens & word delta hợp lệ", () => {
+  const anCh8 =
+    "Bản mệnh định hình chu kỳ mười năm qua sự dịch chuyển từ Đại Hạn Phu Thê (Kỷ Sửu) sang Đại Hạn Tử Nữ (Mậu Tý) vào năm 2029 (Kỷ Dậu, 35 tuổi), đánh dấu bước ngoặt lớn về môi trường sống và phương thức hành động của đương số.";
+  const splitRes = trySplitOpeningSentenceDeterministic(anCh8);
+  assert.equal(splitRes.changed, true, "Must split before vào năm 2029");
+  assert.equal(splitRes.insertedTimePrefixWords, 5, "Must report 5 inserted prefix words");
+  assert.equal(compareFactTokenMultisets(anCh8, splitRes.text).ok, true, "Fact tokens must be 100% preserved");
+  const delta = countAuditWords(splitRes.text) - countAuditWords(anCh8);
+  assert.ok(delta >= 0 && delta <= 5, `Word delta must be within [0, 5], got ${delta}`);
 });
 
 console.log(`\nKết quả verify-dossier-chat-ui: ${passed}/${total} bài kiểm chứng ĐẠT.`);
