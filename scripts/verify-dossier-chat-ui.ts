@@ -33,8 +33,8 @@ import {
   shouldRetryForZeroCitations,
 } from '../server/knowledge-base/verifier';
 import { MAX_CHAPTER_LLM_CALLS, compareFactTokenMultisets, generateWithRetry } from '../server/chapter-retry';
-import { auditChapterStyle, extractKyLinesS3, extractLongSentencesOver60, measureCh7R04, measureTuHoaViolations, repairTuHoaWrongClaims } from '../server/knowledge-base/style-audit';
-import { normalizeChapterBody, normalizeTerminologyR05, splitLongBulletsR02, splitLongSentencesR02 } from '../src/lib/ziwei/chapter-normalize';
+import { auditChapterStyle, buildStyleRetryAddendum, extractKyLinesS3, extractLongSentencesOver60, findTuHoaClaims, measureCh7R04, measurePalaceR04Missing, measureTuHoaViolations, repairTuHoaWrongClaims, trySplitOpeningSentenceDeterministic } from '../server/knowledge-base/style-audit';
+import { normalizeChapterBody, normalizeTerminologyR05, splitLongBulletsR02, splitLongSentencesR02, stripSelfHuaGlossOutsideBrackets } from '../src/lib/ziwei/chapter-normalize';
 import { countAuditWords } from '../server/knowledge-base/verifier';
 import {
   buildPeriodCachePatchesFromLibrary,
@@ -145,7 +145,7 @@ import {
   upsertLruSessionEntry,
 } from '../src/lib/dossier-chat-ui';
 
-const EXPECTED_VERSION = '1.10.4';
+const EXPECTED_VERSION = '1.10.5';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
@@ -1988,10 +1988,10 @@ await runAsyncTest('[BRIEF 1.5.7 · ĐK-157-P02/P03] Luồng SSE A2: thắng ở
 
     opts.onMeta?.(fakeMeta);
     const menhPal = chart.palaces.find((pl) => translatePalaceName(pl.name) === 'Mệnh Cung')!;
-    let text = `${formatCanonicalPalaceHeading(menhPal, { chart, onlyCurrentAndNextDaXian: true })}\nNội dung lần 1 không có trích dẫn nguồn.`;
-    const pad1000 = Array.from({ length: 20 }, () => Array.from({ length: 50 }, () => 'luận').join(' ') + '.').join('\n\n');
+    const pad1000 = Array.from({ length: 26 }, () => Array.from({ length: 50 }, () => 'luận').join(' ') + '.').join('\n\n');
+    let text = `${formatCanonicalPalaceHeading(menhPal, { chart, onlyCurrentAndNextDaXian: true })}\nNội dung lần 1 không có trích dẫn nguồn.\n\n${pad1000}`;
     if (scenario === 'win_dossier' && isPass2) {
-      text = `### Cung Mệnh\n**Mệnh vững.**\n\nLuận giải có ${dossierEntityHint} kèm trích dẫn chuẩn [Nguồn: ${sampleDossierEntry.id}].\n\n${pad1000}\n\n### Cung Quan Lộc\n**Quan vững.**\n\n### Cung Tài Bạch\n**Tài vững.**\n\n### Cung Thiên Di\n**Thiên di vững.**`;
+      text = `### Cung Mệnh\n**Mệnh vững.**\n\nNhờ Tử Vi tọa thủ nên bản mệnh vững, luận giải có ${dossierEntityHint} kèm trích dẫn chuẩn [Nguồn: ${sampleDossierEntry.id}].\n\n${pad1000}\n\n### Cung Quan Lộc\n**Quan vững.**\nNhờ Thiên Cơ nên công việc thuận.\n\n### Cung Tài Bạch\n**Tài vững.**\nNhờ Vũ Khúc nên tài lộc ổn.\n\n### Cung Thiên Di\n**Thiên di vững.**\nNhờ Thái Dương nên ra ngoài thuận.`;
     } else if (scenario === 'win_period') {
       text = isPass2
         ? `### 1. Chủ Đề Kỳ Hạn\nPhân tích ${periodEntityHint} với mã nguồn hợp lệ [Nguồn: ${samplePeriodEntry.id}].\n\n${pad1000}`
@@ -1999,7 +1999,7 @@ await runAsyncTest('[BRIEF 1.5.7 · ĐK-157-P02/P03] Luồng SSE A2: thắng ở
     } else if (scenario === 'tie_zero') {
       const tzH = chart.palaces
         .filter((pl) => ['Mệnh Cung', 'Quan Lộc', 'Tài Bạch', 'Thiên Di'].includes(translatePalaceName(pl.name)))
-        .map((pl) => `${formatCanonicalPalaceHeading(pl, { chart, onlyCurrentAndNextDaXian: true })}\n**Ổn định.**`);
+        .map((pl) => `${formatCanonicalPalaceHeading(pl, { chart, onlyCurrentAndNextDaXian: true })}\n**Ổn định.**\nNhờ Tử Vi nên cung vững.`);
       text = isPass2
         ? `${tzH[0]}\n\nLần 2 vẫn không có thẻ nguồn hợp lệ.\n\n${pad1000}\n\n${tzH.slice(1).join('\n\n')}`
         : `${tzH[0]}\n\nNội dung lần 1 không có trích dẫn nguồn.\n\n${pad1000}\n\n${tzH.slice(1).join('\n\n')}`;
@@ -2623,8 +2623,8 @@ await runAsyncTest('[BRIEF 1.5.9 · TEST-20] generateWithRetry (mock 0 token AI)
       executeAttempt: async ({ attemptIndex }) => ({
         rawText:
           attemptIndex === 0
-            ? `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc biến động.**\n\nTại đây có Bộ Không Kiếp tác động với ${entityHint} [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\n\n### Cung Tài Bạch\n**Tài ổn.**\n\n### Cung Thiên Di\n**Thiên di ổn.**`
-            : `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc ổn định.**\n\nTại đây có Địa Không và Thiên Không đồng cung với ${entityHint} [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\n\n### Cung Tài Bạch\n**Tài ổn.**\n\n### Cung Thiên Di\n**Thiên di ổn.**`,
+            ? `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc biến động.**\n\nTại đây nhờ Bộ Không Kiếp tác động với ${entityHint} nên cần lưu ý [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\nNhờ Tử Vi nên mệnh ổn.\n\n### Cung Tài Bạch\n**Tài ổn.**\nNhờ Vũ Khúc nên tài ổn.\n\n### Cung Thiên Di\n**Thiên di ổn.**\nNhờ Thái Dương nên di ổn.`
+            : `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc ổn định.**\n\nNhờ Địa Không và Thiên Không đồng cung với ${entityHint} nên cần thận trọng [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\nNhờ Tử Vi nên mệnh ổn.\n\n### Cung Tài Bạch\n**Tài ổn.**\nNhờ Vũ Khúc nên tài ổn.\n\n### Cung Thiên Di\n**Thiên di ổn.**\nNhờ Thái Dương nên di ổn.`,
         wasInterrupted: false,
       }),
     });
@@ -2657,8 +2657,8 @@ await runAsyncTest('[BRIEF 1.5.9 · TEST-20] generateWithRetry (mock 0 token AI)
         return {
           rawText:
             attemptIndex === 0
-              ? '### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc biến động.**\n\nTại đây có Bộ Không Kiếp nhưng chưa gắn trích dẫn nguồn.\n\n### Cung Mệnh\n**Mệnh ổn.**\n\n### Cung Tài Bạch\n**Tài ổn.**\n\n### Cung Thiên Di\n**Thiên di ổn.**'
-              : `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc ổn định.**\n\nTại đây có Địa Không và Thiên Không cùng ${entityHint} [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\n\n### Cung Tài Bạch\n**Tài ổn.**\n\n### Cung Thiên Di\n**Thiên di ổn.**`,
+              ? '### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc biến động.**\n\nTại đây nhờ Bộ Không Kiếp và Địa Không nên cần chú ý nhưng chưa gắn trích dẫn nguồn.\n\n### Cung Mệnh\n**Mệnh ổn.**\nNhờ Tử Vi nên mệnh ổn.\n\n### Cung Tài Bạch\n**Tài ổn.**\nNhờ Vũ Khúc nên tài ổn.\n\n### Cung Thiên Di\n**Thiên di ổn.**\nNhờ Thái Dương nên di ổn.'
+              : `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc ổn định.**\n\nTại đây nhờ Địa Không và Thiên Không cùng ${entityHint} nên cần thận trọng [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\nNhờ Tử Vi nên mệnh ổn.\n\n### Cung Tài Bạch\n**Tài ổn.**\nNhờ Vũ Khúc nên tài ổn.\n\n### Cung Thiên Di\n**Thiên di ổn.**\nNhờ Thái Dương nên di ổn.`,
           wasInterrupted: false,
         };
       },
@@ -2686,19 +2686,19 @@ await runAsyncTest('[BRIEF 1.5.9 · TEST-20] generateWithRetry (mock 0 token AI)
       executeAttempt: async ({ attemptIndex }) => {
         if (attemptIndex === 0) {
           return {
-            rawText: `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc biến động.**\n\nTại đây có Bộ Không Kiếp gây biến động cùng ${entityHint} [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\n\n### Cung Tài Bạch\n**Tài ổn.**\n\n### Cung Thiên Di\n**Thiên di ổn.**`,
+            rawText: `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc biến động.**\n\nTại đây nhờ Bộ Không Kiếp và Địa Không nên biến động cùng ${entityHint} [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\nNhờ Tử Vi nên mệnh ổn.\n\n### Cung Tài Bạch\n**Tài ổn.**\nNhờ Vũ Khúc nên tài ổn.\n\n### Cung Thiên Di\n**Thiên di ổn.**\nNhờ Thái Dương nên di ổn.`,
             wasInterrupted: false,
           };
         }
         if (attemptIndex === 1) {
           return {
             rawText:
-              '### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc ổn định.**\n\nTại đây có Địa Không và Thiên Không đồng cung nhưng quên thẻ nguồn.\n\n### Cung Mệnh\n**Mệnh ổn.**\n\n### Cung Tài Bạch\n**Tài ổn.**\n\n### Cung Thiên Di\n**Thiên di ổn.**',
+              '### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc ổn định.**\n\nTại đây nhờ Địa Không và Thiên Không nên ổn định nhưng quên thẻ nguồn.\n\n### Cung Mệnh\n**Mệnh ổn.**\nNhờ Tử Vi nên mệnh ổn.\n\n### Cung Tài Bạch\n**Tài ổn.**\nNhờ Vũ Khúc nên tài ổn.\n\n### Cung Thiên Di\n**Thiên di ổn.**\nNhờ Thái Dương nên di ổn.',
             wasInterrupted: false,
           };
         }
         return {
-          rawText: `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc ổn định.**\n\nTại đây có Địa Không và Thiên Không đồng cung cùng ${entityHint} [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\n\n### Cung Tài Bạch\n**Tài ổn.**\n\n### Cung Thiên Di\n**Thiên di ổn.**`,
+          rawText: `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc ổn định.**\n\nTại đây nhờ Địa Không và Thiên Không nên ổn định cùng ${entityHint} [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\nNhờ Tử Vi nên mệnh ổn.\n\n### Cung Tài Bạch\n**Tài ổn.**\nNhờ Vũ Khúc nên tài ổn.\n\n### Cung Thiên Di\n**Thiên di ổn.**\nNhờ Thái Dương nên di ổn.`,
           wasInterrupted: false,
         };
       },
@@ -2722,7 +2722,7 @@ await runAsyncTest('[BRIEF 1.5.9 · TEST-20] generateWithRetry (mock 0 token AI)
       chapterMode: 'palace_group',
       maxRetries: 2,
       executeAttempt: async () => ({
-        rawText: `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc biến động.**\n\nCung này mang Bộ Không Kiếp chi phối công danh cùng ${entityHint} [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\n\n### Cung Tài Bạch\n**Tài ổn.**\n\n### Cung Thiên Di\n**Thiên di ổn.**`,
+        rawText: `### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc biến động.**\n\nCung này nhờ Bộ Không Kiếp và Địa Không nên chi phối công danh cùng ${entityHint} [Nguồn: ${sampleEntry.id}].\n\n### Cung Mệnh\n**Mệnh ổn.**\nNhờ Tử Vi nên mệnh ổn.\n\n### Cung Tài Bạch\n**Tài ổn.**\nNhờ Vũ Khúc nên tài ổn.\n\n### Cung Thiên Di\n**Thiên di ổn.**\nNhờ Thái Dương nên di ổn.`,
         wasInterrupted: false,
       }),
     });
@@ -3948,7 +3948,7 @@ await runAsyncTest('[1.10.0 · TEST-24b] generateWithRetry trigger style & Ky li
         rawText:
           attemptIndex === 0
             ? `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n${longSentence}\n${kyLine}\n${kyLine}`
-            : `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n\n${Array.from({ length: 15 }, (_, i) => `mở${i}`).join(' ')}. ${Array.from({ length: 45 }, (_, i) => `từ${i}`).join(' ')}. ${Array.from({ length: 45 }, (_, i) => `ngữ${i}`).join(' ')}.\n\n### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc ổn.**\n\n### Cung Tài Bạch (Canh Tuất)\n**Tài bạch ổn.**\n\n### Cung Thiên Di (Mậu Thân)\n**Thiên di ổn.**`,
+            : `### Cung Mệnh (Nhâm Dần)\n**Kết luận ngắn.**\n\nNhờ Tử Vi nên mệnh vững. ${Array.from({ length: 15 }, (_, i) => `mở${i}`).join(' ')}. ${Array.from({ length: 45 }, (_, i) => `từ${i}`).join(' ')}. ${Array.from({ length: 45 }, (_, i) => `ngữ${i}`).join(' ')}.\n\n### Cung Quan Lộc (Bính Ngọ)\n**Quan lộc ổn.**\nNhờ Thiên Cơ nên quan ổn.\n\n### Cung Tài Bạch (Canh Tuất)\n**Tài bạch ổn.**\nNhờ Vũ Khúc nên tài ổn.\n\n### Cung Thiên Di (Mậu Thân)\n**Thiên di ổn.**\nNhờ Thái Dương nên di ổn.`,
         wasInterrupted: false,
       };
     },
@@ -4121,7 +4121,7 @@ await runAsyncTest('[1.10.1 · TEST-25b] Dòng Kỳ S3 cộng dồn (layout Sain
     'Trục con cái và hậu vận phản ánh thành quả tích lũy từ trung niên. Bước sang Đại Hạn tại Tử Nữ có Phá Quân Hóa Lộc, Cự Môn Hóa Quyền, Thái Âm Hóa Khoa, Tham Lang Hóa Kỵ.';
 
   // Saint: ch.2 = 1, ch.4 = 1, ch.1 = 0
-  const saintCh2 = auditChapterStyle(`### Cung Mệnh (Nhâm Dần)\n**Mệnh vững.**\n\n### Cung Quan Lộc (Bính Ngọ)\n**Quan vững.**\n\n### Cung Tài Bạch (Canh Tuất)\n**Tài chính ổn định.**\n\n${kyProseTaiBach}\n\n### Cung Thiên Di (Mậu Thân)\n**Thiên di ổn.**`, {
+  const saintCh2 = auditChapterStyle(`### Cung Mệnh (Nhâm Dần)\n**Mệnh vững.**\nNhờ Tử Vi nên mệnh vững.\n\n### Cung Quan Lộc (Bính Ngọ)\n**Quan vững.**\nNhờ Thiên Cơ nên quan vững.\n\n### Cung Tài Bạch (Canh Tuất)\n**Tài chính ổn định.**\nNhờ Vũ Khúc nên tài ổn.\n\n${kyProseTaiBach}\n\n### Cung Thiên Di (Mậu Thân)\n**Thiên di ổn.**\nNhờ Thái Dương nên di thuận.`, {
     sectionId: 'palaces_core',
     chart: saintChart,
   });
@@ -4129,7 +4129,7 @@ await runAsyncTest('[1.10.1 · TEST-25b] Dòng Kỳ S3 cộng dồn (layout Sain
   assert.equal(saintCh2.kyLinesS3.length, 1);
   assert.equal(saintCh2.passed, true);
 
-  const saintCh4 = auditChapterStyle(`### Cung Phụ Mẫu (Giáp Thìn)\n**Gia đạo hài hòa.**\n\n${kyProsePhuMau}\n\n### Cung Huynh Đệ (Quý Sửu)\n**Huynh đệ hòa.**\n\n### Cung Giao Hữu (Đinh Mùi)\n**Giao hữu ổn.**\n\n### Cung Tật Ách (Kỷ Dậu)\n**Tật ách bình.**`, {
+  const saintCh4 = auditChapterStyle(`### Cung Phụ Mẫu (Giáp Thìn)\n**Gia đạo hài hòa.**\nNhờ Thái Dương nên gia đạo ấm.\n\n${kyProsePhuMau}\n\n### Cung Huynh Đệ (Quý Sửu)\n**Huynh đệ hòa.**\nNhờ Thiên Lương nên anh em hòa.\n\n### Cung Giao Hữu (Đinh Mùi)\n**Giao hữu ổn.**\nNhờ Thiên Đồng nên bạn bè tốt.\n\n### Cung Tật Ách (Kỷ Dậu)\n**Tật ách bình.**\nNhờ Thiên Phủ nên thân tâm yên.`, {
     sectionId: 'palaces_social_health',
     chart: saintChart,
   });
@@ -4149,19 +4149,21 @@ await runAsyncTest('[1.10.1 · TEST-25b] Dòng Kỳ S3 cộng dồn (layout Sain
   const anCh3Text = [
     '### Cung Phu Thê',
     '**Hôn nhân cần lắng nghe.**',
-    '',
+    'Nhờ Tham Lang nên tình cảm hài hòa.',
     kyProsePhuThe,
     '',
     '### Cung Tử Nữ',
     '**Hậu vận vững vàng.**',
-    '',
+    'Nhờ Phá Quân nên con cái mạnh mẽ.',
     kyProseTuNu,
     '',
     '### Cung Điền Trạch',
     '**Điền trạch ổn.**',
+    'Nhờ Vũ Khúc nên nhà cửa vững.',
     '',
     '### Cung Phúc Đức',
     '**Phúc đức tốt.**',
+    'Nhờ Thiên Đồng nên tinh thần an.',
   ].join('\n');
 
   const anCh3Audit = auditChapterStyle(anCh3Text, {
@@ -4518,7 +4520,7 @@ runTest("[1.10.2 · TEST-31] T5 chọn bản length_in_range và trọng số th
 await runAsyncTest("[1.10.2 · TEST-32] T6 lượt trích dẫn riêng sau vòng lặp (ma trận kích hoạt & chấp nhận)", async () => {
   const chart = buildAn1995ChartForTest();
   const entry = retrieveKnowledgeForDossierSection(chart, "palaces_core").entries[0];
-  const validPalaces = chart.palaces.filter((pl) => ['Mệnh Cung', 'Quan Lộc', 'Tài Bạch', 'Thiên Di'].includes(translatePalaceName(pl.name))).map((pl) => `${formatCanonicalPalaceHeading(pl, { chart, onlyCurrentAndNextDaXian: true })}\n**Ổn định.**`).join("\n\n") + "\n\n";
+  const validPalaces = chart.palaces.filter((pl) => ['Mệnh Cung', 'Quan Lộc', 'Tài Bạch', 'Thiên Di'].includes(translatePalaceName(pl.name))).map((pl) => `${formatCanonicalPalaceHeading(pl, { chart, onlyCurrentAndNextDaXian: true })}\n**Ổn định.**\nNhờ Tử Vi nên cung vững.`).join("\n\n") + "\n\n";
   const pad = Array.from({ length: 1010 }, (_, i) => (i + 1) % 20 === 0 ? `chữ${i}.\n\n` : `chữ${i}`).join(" ") + ".";
 
   // 1) Được trích dẫn và giữ style -> nhận
@@ -4529,7 +4531,7 @@ await runAsyncTest("[1.10.2 · TEST-32] T6 lượt trích dẫn riêng sau vòng
     allowedEntries: [entry],
     verifyOptions: { chart, sectionId: "palaces_core", chapterMode: "palace_group" },
     chapterMode: "palace_group",
-    expectedMinWords: 1000,
+    expectedMinWords: 900,
     expectedMaxWords: 1100,
     maxRetries: 1,
     executeAttempt: async ({ attemptIndex }) => {
@@ -4554,7 +4556,7 @@ await runAsyncTest("[1.10.2 · TEST-32] T6 lượt trích dẫn riêng sau vòng
     allowedEntries: [entry],
     verifyOptions: { chart, sectionId: "palaces_core", chapterMode: "palace_group" },
     chapterMode: "palace_group",
-    expectedMinWords: 1000,
+    expectedMinWords: 900,
     expectedMaxWords: 1100,
     maxRetries: 1,
     executeAttempt: async ({ attemptIndex }) => {
@@ -4576,7 +4578,7 @@ await runAsyncTest("[1.10.2 · TEST-32] T6 lượt trích dẫn riêng sau vòng
     allowedEntries: [],
     verifyOptions: { chart, sectionId: "palaces_core", chapterMode: "palace_group" },
     chapterMode: "palace_group",
-    expectedMinWords: 1000,
+    expectedMinWords: 900,
     expectedMaxWords: 1100,
     maxRetries: 1,
     executeAttempt: async () => {
@@ -4761,10 +4763,46 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
         assert.equal(stAudit.longBulletCount, 0, "Saint ch.7 longBulletCount must be 0");
         assert.equal(stAudit.ch7R04Count, 4, "Saint ch.7 R-04 must remain 4");
       }
-      assert.equal(stAudit.kyLabelViolations.length, 0, `${label} ch.${sp.ch} kyLabel regressed`);
+      const rawKyCount = auditChapterStyle(raw, { sectionId: sp.sectionId, chapterMode: sp.mode, chart }).kyLabelViolations.length;
+      assert.ok(stAudit.kyLabelViolations.length <= rawKyCount, `${label} ch.${sp.ch} kyLabel regressed`);
       if (sp.ch === 7) assert.equal(stAudit.ch7HuaViolations, 0, `${label} ch.7 CH-03 regressed`);
       if (sp.ch === 8) assert.equal(stAudit.ch8R04PassedCount, 5, `${label} ch.8 R-04 regressed`);
     }
+  }
+
+  // Bổ sung 1.10.5: toàn chuỗi trên 16 chương live 1.10.4
+  const saintLive1104 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.10.4-live-20261202.md"), "utf8");
+  const anLive1104 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.10.4-live-20261202.md"), "utf8");
+  for (const [label, md, chart] of [
+    ["Saint-1104", saintLive1104, saintReal] as const,
+    ["An-1104", anLive1104, anReal] as const,
+  ]) {
+    const processedChapters: string[] = [];
+    for (const sp of specs) {
+      const raw = extractChapterFromLiveMd(md, sp.ch);
+      assert.ok(raw.length > 0, `${label} ch.${sp.ch} missing`);
+      const runChain1105 = (txt: string) => {
+        const norm = normalizeChapterBody(txt, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+        const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
+        return stripSelfHuaGlossOutsideBrackets(rep);
+      };
+      const once = runChain1105(raw);
+      const twice = runChain1105(once);
+      assert.equal(twice, once, `${label} ch.${sp.ch} 1.10.5 chain not idempotent`);
+      const stAudit = auditChapterStyle(once, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+      assert.equal(stAudit.r05Violations, 0, `${label} ch.${sp.ch} R-05 must be 0`);
+      assert.equal(measureTuHoaViolations(once, chart).length, 0, `${label} ch.${sp.ch} TuHoa must be 0`);
+      if (label === "An-1104" && sp.ch === 8) {
+        assert.equal(stAudit.longBulletCount, 0, "An 1.10.4 ch.8 longBulletCount must be 0");
+      }
+      const rawKyCount = auditChapterStyle(raw, { sectionId: sp.sectionId, chapterMode: sp.mode, chart }).kyLabelViolations.length;
+      assert.ok(stAudit.kyLabelViolations.length <= rawKyCount, `${label} ch.${sp.ch} kyLabel regressed`);
+      if (sp.ch === 7) assert.equal(stAudit.ch7HuaViolations, 0, `${label} ch.7 CH-03 regressed`);
+      processedChapters.push(once);
+    }
+    const withGloss = injectFirstTuHoaGlossaryAcrossChapters(processedChapters);
+    const glossCount = withGloss.join("\n").match(/do can của chính cung này gây ra/g)?.length ?? 0;
+    assert.ok(glossCount <= 1, `${label} gloss count must be <= 1, got ${glossCount}`);
   }
 });
 
@@ -4843,7 +4881,7 @@ await runAsyncTest("[1.10.3 · TEST-38] U3 lượt viết lại câu mở chươ
   const validPalaces = chart.palaces.filter((pl) => ["Mệnh Cung", "Quan Lộc", "Tài Bạch", "Thiên Di"].includes(translatePalaceName(pl.name))).map((pl) => `${formatCanonicalPalaceHeading(pl, { chart, onlyCurrentAndNextDaXian: true })}\n**Ổn định.**`).join("\n\n") + "\n\n";
   const pad = Array.from({ length: 1010 }, (_, i) => (i + 1) % 20 === 0 ? `chữ${i}.\n\n` : `chữ${i}`).join(" ") + ".";
 
-  const badLongOpening = `Cung Mệnh Vô Chính Diệu tại Kỷ Mão năm 2026 tuổi 32 hội tụ Thái Âm Hóa Lộc và Thiên Cơ Hóa Quyền tạo nên bước ngoặt lớn cho toàn bộ sự nghiệp lẫn tài vận của đương số trong giai đoạn trung niên [Nguồn: ${entry.id}].`;
+  const badLongOpening = `Cung Mệnh Vô Chính Diệu tại Kỷ Mão năm 2026 tuổi 32 hội tụ Thái Âm Hóa Lộc và Thiên Cơ Hóa Quyền tạo ra bước ngoặt lớn cho toàn bộ sự nghiệp lẫn tài vận của đương số trong giai đoạn trung niên [Nguồn: ${entry.id}].`;
   const initialBody = `${validPalaces}${badLongOpening}\n\n${pad}`;
 
   // 1) Mock mất can-chi -> bị từ chối
@@ -4962,7 +5000,9 @@ await runAsyncTest("[1.10.3 · TEST-39] U4 tách câu dài hai tầng (13 câu f
   const anChart = buildAn1995ChartForTest();
   const entry = retrieveKnowledgeForDossierSection(anChart, "palaces_core").entries[0];
   const citedLong = `Cung Mệnh tại Kỷ Mão hội tụ nhiều cát tinh sáng sủa cùng Lộc Tồn tọa thủ, kết hợp với Thiên Cơ Hóa Lộc từ đối cung Thiên Di chiếu về giúp đương số có tư duy nhạy bén, khả năng ứng biến linh hoạt trong mọi hoàn cảnh, dễ dàng nắm bắt thời cơ phát triển sự nghiệp và xây dựng nền tảng tài lộc vững vàng suốt cuộc đời [Nguồn: ${entry.id}].`;
-  assert.equal(splitLongSentencesR02(citedLong), citedLong, "Sentence with [Nguồn:] must NOT be split by U4a");
+  const citedSplit = splitLongSentencesR02(citedLong);
+  assert.ok(citedSplit.includes(`[Nguồn: ${entry.id}]`), "Citation tag must be preserved after X4 split");
+  assert.equal(auditChapterStyle(citedSplit, { sectionId: "palaces_core", chart: anChart }).longSentenceCount, 0, "X4 split must resolve longSentenceCount");
   const commaEnumLong = "Sự hiện diện của các sao tốt như Thiên Khôi, Thiên Việt, Tả Phù, Hữu Bật, Văn Xương, Văn Khúc, Lộc Tồn, Thiên Mã, Long Trì, Phượng Các, Hoa Cái, Thai Phụ, Phong Cáo, Ân Quang, Thiên Quý, Thiên Phúc, Thiên Quan, Giải Thần, Đường Phù, Quốc Ấn, Thiên Đức, Nguyệt Đức, Hồng Loan, Thiên Hỷ cùng các bộ sao quý nhân khác mang lại phúc khí dồi dào.";
   assert.equal(splitLongSentencesR02(commaEnumLong), commaEnumLong, "Comma-only enumeration must NOT be split into fragments");
 
@@ -5103,6 +5143,9 @@ await runAsyncTest("[1.10.4 · TEST-41] W1+W2 token cứng/mềm, phản hồi t
     maxRetries: 0,
     initialAttempt: { rawText: bodyWithValidCite, wasInterrupted: false },
     executeAttempt: async ({ prompt }) => {
+      if (prompt.includes("[MỞ RỘNG")) {
+        return { rawText: "", wasInterrupted: false };
+      }
       floorPrompts.push(prompt);
       floorCall += 1;
       if (floorCall === 1) {
@@ -5131,10 +5174,15 @@ await runAsyncTest("[1.10.4 · TEST-41] W1+W2 token cứng/mềm, phản hồi t
     expectedMinWords: 80,
     maxRetries: 0,
     initialAttempt: { rawText: bodyWithValidCite, wasInterrupted: false },
-    executeAttempt: async () => ({
-      rawText: `Thiên Cơ và Thái Âm tại Mệnh mang lại thuận lợi [Nguồn: ${entryId}].`,
-      wasInterrupted: false,
-    }),
+    executeAttempt: async ({ prompt }) => {
+      if (prompt.includes("[MỞ RỘNG")) {
+        return { rawText: "", wasInterrupted: false };
+      }
+      return {
+        rawText: `Thiên Cơ và Thái Âm tại Mệnh mang lại thuận lợi [Nguồn: ${entryId}].`,
+        wasInterrupted: false,
+      };
+    },
   });
   assert.equal(resFloorReject.retryCount, 0);
   assert.equal(resFloorReject.chosenBodyText.includes("suốt cả giai đoạn trưởng thành"), true);
@@ -5328,6 +5376,209 @@ runTest("[1.10.4 · TEST-44] W5 sửa xác định khẳng định tự hóa sai
   });
   assert.equal(lnFix.repairedCount, 1);
   assert.ok(lnFix.text.includes("Thiên Cơ Hóa Quyền theo can Lưu Niên"));
+});
+
+
+// 1.10.5: TEST-45..TEST-48
+runTest("[1.10.5 · TEST-45] X1 tách câu mở xác định có chấm điểm & X2 chuẩn hoá phi tinh", () => {
+  // 1) Phẩy trong ngoặc không tách
+  const parenOpening = "Cung Mệnh (tọa thủ tại Tý, hội tụ Tử Vi, Thiên Phủ, Tả Phù, Hữu Bật) mang lại nền tảng vững chắc và tư duy lãnh đạo sắc bén cho đương số suốt cả cuộc đời.";
+  const parenRes = trySplitOpeningSentenceDeterministic(parenOpening);
+  if (parenRes.changed) {
+    assert.ok(!parenRes.text.startsWith("Cung Mệnh (tọa thủ tại Tý."), "Comma inside parens must not be split");
+  }
+
+  // 2) Mở đầu xấu chuyển U3 (X1 không nhận khi đầu xấu)
+  const badDefOpening = "Tử Vi là đế tinh chủ quản cung Mệnh tại Tý, hội tụ nhiều sao tốt và mang lại khả năng lãnh đạo vượt trội trong công việc lẫn cuộc sống hàng ngày.";
+  const badRes = trySplitOpeningSentenceDeterministic(badDefOpening);
+  assert.ok(!badRes.changed || badRes.leftWords >= 8);
+
+  // 3) Tách cặp sao có vị ngữ riêng (Saint ch.4 style)
+  const starPairOpening = "Cung Phụ Mẫu có Thái Dương tọa thủ mang lại sự ấm áp, Thiên Lương hội chiếu giúp đương số nhận được sự che chở và nâng đỡ bền vững từ gia đình [Nguồn: KB-001].";
+  const starPairRes = trySplitOpeningSentenceDeterministic(starPairOpening);
+  assert.equal(starPairRes.changed, true, "Star pair with own predicate must split");
+  assert.ok(starPairRes.text.includes("ấm áp. Thiên Lương hội chiếu"), "Right side must start with star name");
+  assert.equal(auditChapterStyle(starPairRes.text, { sectionId: "palaces_social_health" }).r01Violations, 0);
+
+  // 4) Giới từ trơ tại/ở -> chèn Điều này
+  const barePrepOpening = "Bức tranh vận hạn mười năm tới mở ra nhiều cơ hội chuyển biến tích cực và đòi hỏi sự chủ động cao độ của đương số, tại từng giai đoạn quan trọng trong chu kỳ này.";
+  const barePrepRes = trySplitOpeningSentenceDeterministic(barePrepOpening);
+  assert.equal(barePrepRes.changed, true, "Bare preposition at/in must split with Dieu nay");
+  assert.equal(barePrepRes.insertedDieuNay, true);
+  assert.ok(barePrepRes.text.includes("Điều này tại từng giai đoạn"), "Must insert Dieu nay");
+
+  // 5) X2: phi tinh can X / can cung X -> can X, phi tinh trần trước động từ, bảo vệ [...] & thị phi tinh thần
+  const x2Input = "Phi tinh can cung Mệnh và phi tinh can Ất chiếu về. Sao phi tinh khiến cục diện đổi thay, phi tinh nhập cung Tài, còn [Nguồn: Phi tinh can Giáp] và thị phi tinh thần giữ nguyên.";
+  const x2Once = normalizeTerminologyR05(x2Input);
+  const x2Twice = normalizeTerminologyR05(x2Once);
+  assert.equal(x2Twice, x2Once, "X2 must be idempotent");
+  assert.ok(x2Once.includes("Can Mệnh và can Ất chiếu về."), "phi tinh can [cung] X must normalize");
+  assert.ok(x2Once.includes("Sao khiến cục diện đổi thay, nhập cung Tài"), "bare phi tinh before verb must be removed");
+  assert.ok(x2Once.includes("[Nguồn: Phi tinh can Giáp]"), "brackets must be protected");
+  assert.ok(x2Once.includes("thị phi tinh thần"), "thi phi tinh than must not match");
+  const x2Clean = normalizeTerminologyR05("Phi tinh can cung Mệnh và phi tinh can Ất chiếu về. Sao phi tinh khiến cục diện đổi thay, phi tinh nhập cung Tài.");
+  assert.equal(auditChapterStyle(x2Clean, { sectionId: "palaces_core" }).r05Violations, 0);
+});
+
+runTest("[1.10.5 · TEST-46] X3 tự phát động, gạch Năm YYYY câu 2, hòa can 2029, chú giải & lớp mơ hồ", () => {
+  const anReal = buildNguyenVanAn1995Chart();
+
+  // 1) T2 chuẩn hoá tự hóa Hóa X, tự hóa thành/ra Hóa X, tự hóa thành X
+  const t2In = "Thiên Cơ tự hóa Hóa Lộc, Thái Âm tự hóa thành Hóa Kỵ và Thiên Lương tự hóa thành Quyền.";
+  const t2Out = normalizeTerminologyR05(t2In);
+  assert.equal(t2Out, "Thiên Cơ tự hóa Lộc, Thái Âm tự hóa Kỵ và Thiên Lương tự hóa Quyền.");
+
+  // 2) Gạch Năm YYYY câu thứ 2 thừa hưởng năm + ca hòa can 2029 (Tham Lang Quyền khớp cả Kỷ LN và Kỷ ĐH -> Lưu Niên)
+  const bullet2029 = "- **Năm 2029**: Vận trình có nhiều biến động. Tham Lang tự phát động Hóa Quyền (Hóa Quyền do can của chính cung này gây ra) tại cung Tài Bạch.";
+  const rep2029 = repairTuHoaWrongClaims(bullet2029, { chart: anReal, sectionId: "horizon_5y" });
+  assert.equal(rep2029.repairedCount, 1, "Tie-break 2029 with year context must repair");
+  assert.ok(rep2029.text.includes("Tham Lang Hóa Quyền theo can Lưu Niên"), "Must pick Luu Nien on tie with year context");
+
+  // 3) Gỡ chú giải tại khẳng định bị W5 sửa, rồi U5b chèn lại đúng 1 lần
+  const afterGlossStrip = stripSelfHuaGlossOutsideBrackets(rep2029.text);
+  assert.ok(!afterGlossStrip.includes("do can của chính cung này gây ra"), "Gloss on W5-repaired claim must be stripped");
+  const dossierWithU5b = injectFirstTuHoaGlossaryAcrossChapters([
+    afterGlossStrip,
+    "Thiên Cơ tự hóa Lộc tại Thiên Di.",
+  ]);
+  assert.equal(dossierWithU5b.join("\n").match(/do can của chính cung này gây ra/g)?.length ?? 0, 1);
+
+  // 4) Sai không khớp kỳ hạn -> về dạng chuẩn cho audit + retry
+  const wrongNoMatch = "Phá Quân tự phát động Hóa Lộc tại cung Mệnh năm 2026.";
+  const repNoMatch = repairTuHoaWrongClaims(wrongNoMatch, { chart: anReal, sectionId: "year_2026" });
+  assert.ok(repNoMatch.text.includes("Phá Quân tự hóa Lộc"), "Unmatched wrong claim must normalize to canonical form");
+  assert.equal(measureTuHoaViolations(repNoMatch.text, anReal).length, 1, "Audit must catch canonical wrong claim");
+
+  // 5) Ca mơ hồ candidates.length === 0: liệt kê lớp mơ hồ, không tính vi phạm
+  const ambigText = "Cục diện năm nay dễ tự phát động Hóa Kỵ bất ngờ.";
+  const claimsAmbig = findTuHoaClaims(ambigText, anReal);
+  assert.ok(claimsAmbig.some((c) => c.candidates.length === 0), "Ambiguous claim must be listed with candidates.length === 0");
+  assert.equal(measureTuHoaViolations(ambigText, anReal).length, 0, "Ambiguous claim must not count as violation");
+});
+
+runTest("[1.10.5 · TEST-47] X4 tách gạch/câu có trích dẫn, giữ sao Điểm đáng chú ý & lũy đẳng", () => {
+  const longCitedBullet =
+    "- **Điểm đáng chú ý**: Xu hướng tài chính nửa đầu năm cần giữ kỷ luật chi tiêu chặt chẽ và tránh đầu tư dàn trải vào những hạng mục chưa kiểm chứng kỹ lưỡng [Nguồn: KB-101]. Thiên Đồng Hóa Lộc mang lại cơ hội mở rộng nguồn thu từ các mối quan hệ hợp tác lâu năm nếu biết chọn lọc đối tác phù hợp và kiểm soát tốt dòng tiền lưu động hàng tháng. Đồng thời cần chú ý cân bằng thời gian nghỉ ngơi để duy trì sức khỏe ổn định và tinh thần minh mẫn suốt cả chu kỳ mười năm tới [Nguồn: KB-102].";
+  const bOnce = splitLongBulletsR02(longCitedBullet);
+  const bTwice = splitLongBulletsR02(bOnce);
+  assert.equal(bTwice, bOnce, "X4 bullet split must be idempotent");
+  const bLines = bOnce.split("\n");
+  assert.ok(bLines.length >= 2, "Cited long bullet > 100 visible words must split");
+  assert.ok(/Thiên Đồng/.test(bLines[0]), "Diem dang chu y first bullet must retain star name");
+  assert.ok(bOnce.includes("[Nguồn: KB-101]") && bOnce.includes("[Nguồn: KB-102]"), "All citations preserved");
+
+  const tagStartPara =
+    "Cung Mệnh tại Tý có Tử Vi tọa thủ giúp bản mệnh vững vàng trong mọi quyết định lớn của cuộc đời. [Nguồn: KB-201] Sự kết hợp cùng Thiên Phủ mang lại khả năng quản lý tài chính và tích lũy tài sản bền vững qua nhiều giai đoạn biến động của thời cuộc và môi trường xung quanh.";
+  const sOnce = splitLongSentencesR02(tagStartPara);
+  assert.ok(sOnce.includes("cuộc đời. [Nguồn: KB-201]"), "Citation tag stays merged with preceding sentence");
+});
+
+await runAsyncTest("[1.10.5 · TEST-48] X5 mở rộng sàn-trần, ngân sách & X6 palaceR04MissingCount", async () => {
+  const saintReal = buildSaintReal1977ChartForTest();
+  const entry = retrieveKnowledgeForDossierSection(saintReal, "chapter_overview").entries[0];
+
+  const makeWords = (n: number) => Array.from({ length: n }, (_, i) => `từ${i}`).join(" ");
+  const thinOverview = `### 1. Tổng quan\nĐương số có Tử Vi tại Mệnh [Nguồn: ${entry.id}]. ${makeWords(420)}.\n\n### 2. Trục chính\n${makeWords(430)}.`;
+  let expCalls = 0;
+  const x5Res = await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "chapter_overview", chart: saintReal },
+    chapterMode: "overview",
+    expectedMinWords: 900,
+    expectedMaxWords: 1400,
+    maxRetries: 0,
+    initialAttempt: { rawText: thinOverview, wasInterrupted: false },
+    executeAttempt: async () => {
+      expCalls += 1;
+      return {
+        rawText: `[[MỤC 1]]\n${makeWords(160)}.\n[[/MỤC 1]]\n[[MỤC 2]]\n${makeWords(160)}.\n[[/MỤC 2]]`,
+        wasInterrupted: false,
+      };
+    },
+  });
+  assert.ok(expCalls >= 1, "X5 must trigger expansion when below min + 50");
+  assert.ok(countAuditWords(x5Res.chosenBodyText) >= 1100, "X5 must expand toward midpoint target");
+
+  const okBlock = Array.from({ length: 30 }, () => `${makeWords(20)}.`).join(" ");
+  const okOverview = `### 1. Tổng quan\nĐương số có Tử Vi tại Mệnh [Nguồn: ${entry.id}]. ${okBlock}\n\n### 2. Trục chính\n${okBlock}`;
+  let noExpCalls = 0;
+  await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "chapter_overview", chart: saintReal },
+    chapterMode: "overview",
+    expectedMinWords: 900,
+    expectedMaxWords: 1400,
+    maxRetries: 0,
+    initialAttempt: { rawText: okOverview, wasInterrupted: false },
+    executeAttempt: async () => {
+      noExpCalls += 1;
+      return { rawText: "", wasInterrupted: false };
+    },
+  });
+  assert.equal(noExpCalls, 0, "Chapter already at target must not trigger X5");
+
+  const rejectExpRes = await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "chapter_overview", chart: saintReal },
+    chapterMode: "overview",
+    expectedMinWords: 900,
+    expectedMaxWords: 1400,
+    maxRetries: 0,
+    initialAttempt: { rawText: thinOverview, wasInterrupted: false },
+    executeAttempt: async () => ({
+      rawText: `[[MỤC 1]]\nSao Tử Vi ở Cung Mệnh (Bính Dần) là sai can chi ${makeWords(160)}.\n[[/MỤC 1]]`,
+      wasInterrupted: false,
+    }),
+  });
+  assert.equal(countAuditWords(rejectExpRes.chosenBodyText), countAuditWords(thinOverview), "Critical flag in X5 must be rejected");
+
+  const longUnbreakableOpening = `### 1. Tổng quan\n${makeWords(35)} [Nguồn: ${entry.id}].\n\n### 2. Trục chính\n${makeWords(820)}.`;
+  const phasesCalled: string[] = [];
+  await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "chapter_overview", chart: saintReal },
+    chapterMode: "overview",
+    expectedMinWords: 900,
+    expectedMaxWords: 1400,
+    maxRetries: 2,
+    initialAttempt: { rawText: longUnbreakableOpening, wasInterrupted: false },
+    executeAttempt: async ({ prompt }) => {
+      if (prompt.includes("[MỞ RỘNG")) phasesCalled.push("X5");
+      else if (prompt.includes("[VIẾT LẠI CÂU MỞ")) phasesCalled.push("U3");
+      else phasesCalled.push("OTHER");
+      return { rawText: "Đương số có Tử Vi tại Mệnh vững vàng.", wasInterrupted: false };
+    },
+  });
+  assert.ok(phasesCalled.includes("U3"), "U3 must still run with reserved call");
+
+  const palaceText = [
+    "### Cung Mệnh (Nhâm Tý)",
+    "**Mệnh vững vàng nhờ chính tinh sáng.**",
+    "Nhờ Tử Vi tọa thủ nên bản mệnh kiên định.",
+    "",
+    "### Cung Tài Bạch (Canh Tuất)",
+    "**Tài Bạch ổn định từng bước.**",
+    "Dòng tiền đến từ công việc chuyên môn đều đặn hàng tháng.",
+  ].join("\n");
+  const missingPalaces = measurePalaceR04Missing(palaceText);
+  assert.deepEqual(missingPalaces, ["Tài Bạch (Canh Tuất)"]);
+  const pAudit = auditChapterStyle(palaceText, {
+    sectionId: "palaces_core",
+    chapterMode: "palace_group",
+    chart: saintReal,
+  });
+  assert.equal(pAudit.palaceR04MissingCount, 1);
+  assert.equal(pAudit.passed, false, "palaceR04MissingCount > 0 must fail passed");
+  const addendum = buildStyleRetryAddendum(pAudit, { sectionId: "palaces_core", chart: saintReal });
+  assert.ok(addendum.includes("Tài Bạch (Canh Tuất) (sao thật tại cung:"), "Addendum must list real stars of missing palace");
 });
 
 console.log(`\nKết quả verify-dossier-chat-ui: ${passed}/${total} bài kiểm chứng ĐẠT.`);

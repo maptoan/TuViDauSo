@@ -18,6 +18,9 @@ import {
 } from "./knowledge-base/verifier.ts";
 import {
   ALL_PALACE_NAMES,
+  splitLongBulletsR02,
+  splitLongSentencesR02,
+  stripSelfHuaGlossOutsideBrackets,
 } from "../src/lib/ziwei/chapter-normalize.ts";
 import { CN_TO_VI_STAR } from "../src/lib/ziwei/vi-i18n.ts";
 import {
@@ -29,6 +32,7 @@ import {
   locateOpeningSentenceSpan,
   repairTuHoaWrongClaims,
   replaceOpeningSentenceSpan,
+  trySplitOpeningSentenceDeterministic,
   type ChapterStyleAuditResult,
 } from "./knowledge-base/style-audit.ts";
 
@@ -170,7 +174,8 @@ export function countHardStyleViolations(
     style.r03Violations +
     style.tuHoaViolations +
     style.missingCh8Sections.length +
-    style.ch8R04MissingYears.length
+    style.ch8R04MissingYears.length +
+    style.palaceR04MissingCount
   );
 }
 
@@ -670,6 +675,127 @@ function collectU4bTargets(bodyText: string, maxItems = 12): U4bTargetItem[] {
   return [...longBullets, ...proseSents, ...longBulletSents].slice(0, maxItems);
 }
 
+interface ThinH3Section {
+  heading: string;
+  insertAtLine: number;
+  wordCount: number;
+}
+
+function collectThinH3Sections(bodyText: string, maxItems = 4): ThinH3Section[] {
+  const lines = bodyText.split(/\r?\n/);
+  const sections: ThinH3Section[] = [];
+  let currentHeading: string | null = null;
+  let currentStart = -1;
+
+  const pushSection = (endExclusive: number) => {
+    if (currentHeading === null || currentStart < 0) return;
+    let insertAtLine = endExclusive;
+    while (insertAtLine > currentStart + 1 && !lines[insertAtLine - 1].trim()) {
+      insertAtLine -= 1;
+    }
+    const secText = lines.slice(currentStart, insertAtLine).join("\n");
+    sections.push({
+      heading: currentHeading,
+      insertAtLine,
+      wordCount: countAuditWords(secText),
+    });
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (/^>\s*📌\s*\*\*\[Tổng Hợp Đầy Đủ Tứ Hóa Kỳ Hạn/iu.test(trimmed)) {
+      pushSection(i);
+      currentHeading = null;
+      currentStart = -1;
+      break;
+    }
+    if (/^###\s+/.test(trimmed)) {
+      pushSection(i);
+      currentHeading = trimmed;
+      currentStart = i;
+    } else if (/^##\s+/.test(trimmed) && currentHeading !== null) {
+      pushSection(i);
+      currentHeading = null;
+      currentStart = -1;
+    }
+  }
+  pushSection(lines.length);
+
+  if (sections.length === 0) {
+    let fallbackEnd = lines.length;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (/^>\s*📌\s*\*\*\[Tổng Hợp Đầy Đủ Tứ Hóa Kỳ Hạn/iu.test(lines[i].trim())) {
+        fallbackEnd = i;
+        break;
+      }
+    }
+    while (fallbackEnd > 0 && !lines[fallbackEnd - 1].trim()) {
+      fallbackEnd -= 1;
+    }
+    if (fallbackEnd > 0) {
+      sections.push({
+        heading: "Nội dung chương",
+        insertAtLine: fallbackEnd,
+        wordCount: countAuditWords(lines.slice(0, fallbackEnd).join("\n")),
+      });
+    }
+  }
+
+  return [...sections]
+    .sort((a, b) => a.wordCount - b.wordCount)
+    .slice(0, maxItems);
+}
+
+function parseX5Blocks(
+  cleaned: string,
+  targetCount: number,
+): Map<number, string> {
+  const replacements = new Map<number, string>();
+  const mucRe = /\[\[MỤC\s+(\d+)\]\]([\s\S]*?)\[\[\/MỤC\s+\1\]\]/giu;
+  let mm: RegExpExecArray | null;
+  while ((mm = mucRe.exec(cleaned)) !== null) {
+    const idx = Number(mm[1]) - 1;
+    if (idx >= 0 && idx < targetCount && mm[2].trim()) {
+      replacements.set(idx, mm[2].trim());
+    }
+  }
+  if (replacements.size > 0) return replacements;
+  const bracketRe = /(?:^|\n)\s*\[(\d+)\]\s*([\s\S]*?)(?=\n\s*\[\d+\]|$)/g;
+  while ((mm = bracketRe.exec(cleaned)) !== null) {
+    const idx = Number(mm[1]) - 1;
+    if (idx >= 0 && idx < targetCount && mm[2].trim()) {
+      replacements.set(idx, mm[2].trim());
+    }
+  }
+  return replacements;
+}
+
+function applyX5ExpansionBlocks(
+  bodyText: string,
+  targets: ThinH3Section[],
+  rawOutput: string,
+): { candidateRaw: string; appliedCount: number } {
+  const replacements = parseX5Blocks(rawOutput, targets.length);
+  if (replacements.size === 0) {
+    return { candidateRaw: bodyText, appliedCount: 0 };
+  }
+  const lines = bodyText.split(/\r?\n/);
+  const edits: Array<{ insertAtLine: number; block: string }> = [];
+  for (const [idx, block] of replacements.entries()) {
+    const target = targets[idx];
+    if (!target || !block.trim()) continue;
+    edits.push({ insertAtLine: target.insertAtLine, block: block.trim() });
+  }
+  if (edits.length === 0) {
+    return { candidateRaw: bodyText, appliedCount: 0 };
+  }
+  edits.sort((a, b) => b.insertAtLine - a.insertAtLine);
+  for (const edit of edits) {
+    lines.splice(edit.insertAtLine, 0, "", edit.block);
+  }
+  return { candidateRaw: lines.join("\n"), appliedCount: edits.length };
+}
+
 function parseU4bBlocks(
   cleaned: string,
   targetCount: number,
@@ -985,12 +1111,13 @@ export async function generateWithRetry<TMeta = unknown>(
           }
         : null,
     });
-    if (repaired.repairedCount === 0 || repaired.text === base.bodyText) {
+    const glossStripped = stripSelfHuaGlossOutsideBrackets(repaired.text);
+    if (glossStripped === base.bodyText) {
       return base;
     }
     return {
       ...base,
-      bodyText: repaired.text,
+      bodyText: glossStripped,
       bodyChangedByNormalization: true,
     };
   };
@@ -1382,6 +1509,181 @@ export async function generateWithRetry<TMeta = unknown>(
       chosenWordCount = countAuditWords(chosenBodyText);
       pendingAddendumToStream = "";
       replacedFromInitial = true;
+    }
+  }
+
+  // X1: Tách câu mở xác định có chấm điểm (trước U3)
+  if (styleEnabled && chosenStyleAudit && chosenStyleAudit.r01Violations > 0) {
+    const x1Res = trySplitOpeningSentenceDeterministic(chosenBodyText);
+    if (x1Res.changed) {
+      const x1Transformed = transform(x1Res.text);
+      const x1TokensOk = compareFactTokenMultisets(chosenBodyText, x1Transformed.bodyText).ok;
+      const x1WordCount = countAuditWords(x1Transformed.bodyText);
+      const x1WordDelta = x1WordCount - chosenWordCount;
+      const x1WordDeltaOk = x1Res.insertedDieuNay
+        ? x1WordDelta >= 0 && x1WordDelta <= 2
+        : x1WordDelta === 0;
+      if (x1TokensOk && x1WordDeltaOk) {
+        const x1StyleAudit = auditChapterStyle(x1Transformed.bodyText, styleAuditOptions);
+        const x1Audit = verifyAcademicCitationsAndClaims(
+          x1Transformed.bodyText,
+          params.allowedEntries,
+          params.verifyOptions,
+        );
+        const prevCritCount = chosenAudit.auditFlags.filter((f) => f.severity === "critical").length;
+        const nextCritCount = x1Audit.auditFlags.filter((f) => f.severity === "critical").length;
+        const x1NoRegression =
+          x1StyleAudit.r01Violations === 0 &&
+          countHardStyleViolations(x1StyleAudit) <= countHardStyleViolations(chosenStyleAudit) &&
+          x1StyleAudit.styleScore <= chosenStyleAudit.styleScore &&
+          x1Audit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+          nextCritCount <= prevCritCount;
+        if (x1NoRegression) {
+          chosenBodyText = x1Transformed.bodyText;
+          chosenAudit = x1Audit;
+          chosenStyleAudit = x1StyleAudit;
+          chosenWordCount = x1WordCount;
+          chosenNormalizedChanged = Boolean(x1Transformed.bodyChangedByNormalization);
+          replacedFromInitial = true;
+          pendingAddendumToStream = "";
+        }
+      }
+    }
+  }
+
+  // X5: Mở rộng chương theo khoảng sàn-trần (sau T6 + critical + X1, trước U3/U4b)
+  if (
+    styleEnabled &&
+    chosenStyleAudit &&
+    typeof params.expectedMinWords === "number" &&
+    chosenStyleAudit.wordCount < params.expectedMinWords + 50 &&
+    !(params.isAborted?.() ?? false)
+  ) {
+    const minW = params.expectedMinWords;
+    const maxW = params.expectedMaxWords;
+    const targetWords =
+      typeof maxW === "number" && maxW > minW
+        ? Math.min(maxW - 20, Math.round(minW + 0.55 * (maxW - minW)))
+        : minW + 50;
+
+    if (chosenStyleAudit.wordCount < targetWords) {
+      const postX1Span = locateOpeningSentenceSpan(chosenBodyText);
+      const needsU3AfterX1 = Boolean(
+        postX1Span &&
+          (chosenStyleAudit.r01Violations > 0 || isBadOpeningSentenceText(postX1Span.sentence)),
+      );
+      const reservedForU3 = needsU3AfterX1 ? 1 : 0;
+
+      for (let expTry = 1; expTry <= 2; expTry += 1) {
+        if (
+          chosenStyleAudit.wordCount >= targetWords ||
+          llmCallCount >= MAX_CHAPTER_LLM_CALLS - reservedForU3 ||
+          (params.isAborted?.() ?? false)
+        ) {
+          break;
+        }
+        const thinSections = collectThinH3Sections(chosenBodyText, 4);
+        if (thinSections.length === 0) break;
+
+        const neededWords = targetWords - chosenStyleAudit.wordCount;
+        const perBlockHint = Math.max(40, Math.ceil(neededWords / thinSections.length));
+        const expPromptLines = [
+          `[MỞ RỘNG NỘI DUNG CHƯƠNG — ${params.verifyOptions.sectionId ?? params.chapterMode}]:`,
+          `Chương hiện có ${chosenStyleAudit.wordCount} từ, cần bổ sung khoảng ${neededWords} từ để đạt mục tiêu ${targetWords} từ (khung ${minW}–${maxW ?? minW + 100} từ).`,
+          `Hãy viết thêm đoạn bổ sung (khoảng ${perBlockHint} từ/mục) để chèn vào cuối các mục đang mỏng dưới đây.`,
+          "QUY TẮC BẮT BUỘC:",
+          "- CHỈ trả về các khối [[MỤC i]]...[[/MỤC i]] với nội dung bổ sung mới; KHÔNG lặp lại văn bản cũ, KHÔNG sửa câu mở đầu.",
+          "- KHÔNG thêm khẳng định tự hóa mới ngoài dữ kiện lá số; giữ nguyên mọi thẻ [Nguồn: ...] hiện có.",
+          "- Mỗi câu <= 60 từ, dùng tiếng Việt rõ ràng.",
+          "",
+          "Các mục cần bổ sung:",
+          ...thinSections.map(
+            (sec, idx) => `[[MỤC ${idx + 1}]] (${sec.heading}, hiện ${sec.wordCount} từ)`,
+          ),
+          "",
+          "--- BẢN THẢO HIỆN TẠI ---",
+          chosenBodyText,
+        ];
+
+        const expAttemptIdx = llmCallCount;
+        llmCallCount += 1;
+        params.onRetrying?.({
+          attemptIndex: expAttemptIdx,
+          reason: "style",
+          retryingForCitations: false,
+          retryingForFlags: false,
+          retryingForStyle: true,
+          message: `Đang mở rộng nội dung chương còn mỏng (${chosenStyleAudit.wordCount}/${targetWords} từ)...`,
+        });
+
+        let expAttempt: ChapterAttemptResult<TMeta>;
+        try {
+          expAttempt = await params.executeAttempt({
+            prompt: expPromptLines.join("\n"),
+            attemptIndex: expAttemptIdx,
+            reason: "style",
+          });
+        } catch (err) {
+          expAttempt = { rawText: "", wasInterrupted: true, error: err };
+        }
+
+        if (
+          expAttempt.wasInterrupted ||
+          expAttempt.error !== undefined ||
+          !expAttempt.rawText.trim() ||
+          (params.isAborted?.() ?? false)
+        ) {
+          break;
+        }
+
+        const cleanedExp = stripRewriteFences(expAttempt.rawText);
+        const appliedExp = applyX5ExpansionBlocks(chosenBodyText, thinSections, cleanedExp);
+        if (appliedExp.appliedCount === 0) {
+          continue;
+        }
+
+        const expTransformed = transform(appliedExp.candidateRaw);
+        const expAudit = verifyAcademicCitationsAndClaims(
+          expTransformed.bodyText,
+          params.allowedEntries,
+          params.verifyOptions,
+        );
+        const expWordCount = countAuditWords(expTransformed.bodyText);
+        attemptWordCounts.push(expWordCount);
+        const expStyleAudit = auditChapterStyle(expTransformed.bodyText, styleAuditOptions);
+
+        const prevTargetDeficit = Math.max(0, targetWords - chosenStyleAudit.wordCount);
+        const nextTargetDeficit = Math.max(0, targetWords - expStyleAudit.wordCount);
+        const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
+        const prevCritCodes = new Set(prevCrit.map((f) => f.code));
+        const newCrit = expAudit.auditFlags.filter((f) => f.severity === "critical");
+        const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
+        const nextValidCiteSet = new Set(expAudit.validCitationIds);
+        const citationsPreserved =
+          expAudit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+          chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
+
+        const expAccepted =
+          nextTargetDeficit < prevTargetDeficit &&
+          expStyleAudit.tuHoaViolations <= chosenStyleAudit.tuHoaViolations &&
+          !hasNewCritCode &&
+          newCrit.length <= prevCrit.length &&
+          citationsPreserved &&
+          expStyleAudit.r01Violations <= chosenStyleAudit.r01Violations;
+
+        if (expAccepted) {
+          chosenBodyText = expTransformed.bodyText;
+          chosenMeta = expAttempt.meta ?? chosenMeta;
+          chosenAudit = expAudit;
+          chosenStyleAudit = expStyleAudit;
+          chosenWordCount = expWordCount;
+          chosenNormalizedChanged = Boolean(expTransformed.bodyChangedByNormalization);
+          replacedFromInitial = true;
+          pendingAddendumToStream = "";
+          retryCount += 1;
+          retryReasons.push("style");
+        }
+      }
     }
   }
 
