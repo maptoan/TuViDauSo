@@ -1,7 +1,192 @@
-import type { ZiweiChart } from "./types.ts";
+import type { SiHua, ZiweiChart } from "./types.ts";
 import { formatCanonicalPalaceHeading } from "./dossier-context.ts";
+import { getLiuNianSiHua } from "./sihua.ts";
 import { enforceCanonicalPalaceGroupHeadings } from "./text-sanitizer.ts";
-import { translatePalaceName } from "./vi-i18n.ts";
+import { translatePalaceName, translateStarName } from "./vi-i18n.ts";
+
+
+const U4A_PREDICATE_VERBS =
+  "(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa|đóng|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|kết hợp|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra)";
+const U4A_PREDICATE_VERB_RE = new RegExp(`(?<!\\p{L})${U4A_PREDICATE_VERBS}(?!\\p{L})`, "iu");
+const U4A_SUBORD_START_RE = /^(?:Tuy nhiên,\s*)?(?:do|vì|bởi vì|nếu|dù|mặc dù)(?!\p{L})/iu;
+const U4A_RIGHT_SUBORD_START_RE = /^(?:dù|mặc dù|vì|do|bởi vì|nếu)(?!\p{L})/iu;
+
+function isInsideBracketsOrParens(text: string, index: number): boolean {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < index; i += 1) {
+    const ch = text[i];
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
+  }
+  return parenDepth > 0 || bracketDepth > 0;
+}
+
+function capitalizeFirstVi(text: string): string {
+  const trimmed = text.trimStart();
+  if (!trimmed) return trimmed;
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+interface U4aCandidate {
+  tier: 1 | 2 | 3 | 4;
+  leftText: string;
+  rightText: string;
+  distFromMid: number;
+}
+
+function findBestU4aSplit(sent: string): U4aCandidate | null {
+  const totalWords = countWordsSimple(sent);
+  if (totalWords <= 60) return null;
+  if (/\[Nguồn:/iu.test(sent)) return null;
+
+  const candidates: U4aCandidate[] = [];
+  const midChar = sent.length / 2;
+
+  const pushIfValid = (
+    tier: 1 | 2 | 3 | 4,
+    splitIdx: number,
+    rawLeft: string,
+    rawRight: string,
+    stripSubordPrefix: boolean,
+  ) => {
+    if (isInsideBracketsOrParens(sent, splitIdx)) return;
+    let left = rawLeft.trim().replace(/[,;:\s]+$/u, "");
+    let right = rawRight.trim();
+    if (!left || !right) return;
+    if (stripSubordPrefix) {
+      const subMatch = left.match(/^(?:Tuy nhiên,\s*do|Vì|Do|Bởi vì)\s+/iu);
+      if (subMatch) {
+        left = capitalizeFirstVi(left.slice(subMatch[0].length));
+      }
+    } else if (U4A_SUBORD_START_RE.test(left)) {
+      return;
+    }
+    if (countWordsSimple(left) < 5 || countWordsSimple(right) < 8) return;
+    if (!U4A_PREDICATE_VERB_RE.test(left)) return;
+    candidates.push({
+      tier,
+      leftText: left.endsWith(".") || left.endsWith("!") || left.endsWith("?") ? left : `${left}.`,
+      rightText: right,
+      distFromMid: Math.abs(splitIdx - midChar),
+    });
+  };
+
+  // Tầng A: liên từ độc lập
+  const tierAPatterns = [
+    "; ",
+    ", tuy nhiên ",
+    ", do đó ",
+    ", vì vậy ",
+    ", đồng thời ",
+    ", dẫu vậy ",
+    ", dù vậy ",
+    ", bên cạnh đó ",
+    ", ngoài ra ",
+    ", ngược lại ",
+    ", trái lại ",
+    ", nhưng ",
+  ];
+  for (const marker of tierAPatterns) {
+    const re = new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(sent)) !== null) {
+      const rawLeft = sent.slice(0, m.index);
+      const rawRight = sent.slice(m.index + m[0].length);
+      if (U4A_RIGHT_SUBORD_START_RE.test(rawRight.trim())) continue;
+      pushIfValid(1, m.index, rawLeft, capitalizeFirstVi(rawRight), false);
+    }
+  }
+
+  // Tầng B: phân từ / kết quả
+  const tierBKeep = [", kết hợp với ", ", kết hợp cùng ", ", cùng với "];
+  for (const marker of tierBKeep) {
+    const re = new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(sent)) !== null) {
+      const rawLeft = sent.slice(0, m.index);
+      const rawRight = sent.slice(m.index + 2);
+      pushIfValid(2, m.index, rawLeft, capitalizeFirstVi(rawRight), false);
+    }
+  }
+
+  const tierBSubject = [
+    ", cho thấy ",
+    ", đòi hỏi ",
+    ", giúp ",
+    ", hình thành ",
+    ", tạo thành ",
+    ", tạo ra ",
+    ", mang lại ",
+    ", khiến ",
+  ];
+  for (const marker of tierBSubject) {
+    const re = new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(sent)) !== null) {
+      const rawLeft = sent.slice(0, m.index);
+      const rawRight = `Điều này ${sent.slice(m.index + 2).trimStart()}`;
+      pushIfValid(2, m.index, rawLeft, rawRight, false);
+    }
+  }
+
+  // Tầng C: chủ ngữ mới (, <NP> của đương số | , đương số) khi vế phải có động từ chính
+  const tierCRe = /,\s+((?:[\p{L}]+\s+){0,4}(?:của\s+)?đương số)(?!\p{L})/giu;
+  let mc: RegExpExecArray | null;
+  while ((mc = tierCRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mc.index);
+    const rawRight = sent.slice(mc.index + 1).trimStart();
+    if (!U4A_PREDICATE_VERB_RE.test(rawRight)) continue;
+    pushIfValid(3, mc.index, rawLeft, capitalizeFirstVi(rawRight), true);
+  }
+
+  // Tầng D: hai chấm dự phòng
+  if (candidates.length === 0) {
+    const colonRe = /:\s+/gu;
+    let md: RegExpExecArray | null;
+    while ((md = colonRe.exec(sent)) !== null) {
+      const rawLeft = sent.slice(0, md.index);
+      const rawRight = sent.slice(md.index + md[0].length);
+      if (!U4A_PREDICATE_VERB_RE.test(rawRight)) continue;
+      pushIfValid(4, md.index, rawLeft, capitalizeFirstVi(rawRight), false);
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.tier - b.tier || a.distFromMid - b.distFromMid);
+  return candidates[0];
+}
+
+function splitSingleLongSentenceU4a(sent: string, depth = 0): string[] {
+  if (depth >= 2 || countWordsSimple(sent) <= 60) return [sent];
+  const best = findBestU4aSplit(sent);
+  if (!best) return [sent];
+  return [
+    ...splitSingleLongSentenceU4a(best.leftText, depth + 1),
+    ...splitSingleLongSentenceU4a(best.rightText, depth + 1),
+  ];
+}
+
+/**
+ * U4a: Tách xác định câu văn xuôi > 60 từ theo tầng A/B/C/D (chạy sau T3).
+ */
+export function splitLongSentencesR02(text: string): string {
+  const lines = text.split("\n");
+  return lines
+    .map((rawLine) => {
+      const trimmed = rawLine.trim();
+      if (isR02ParagraphBreakLine(trimmed, rawLine)) return rawLine;
+      if (/^\*\*.*\*\*$/u.test(trimmed)) return rawLine;
+      if (trimmed.startsWith(">")) return rawLine;
+      const sents = splitProseIntoSentencesR02(trimmed);
+      if (!sents.some((sent) => countWordsSimple(sent) > 60)) return rawLine;
+      const expanded = sents.flatMap((sent) => splitSingleLongSentenceU4a(sent, 0));
+      return expanded.join(" ");
+    })
+    .join("\n");
+}
 
 export interface NormalizeChapterBodyOptions {
   sectionId?: string;
@@ -386,6 +571,7 @@ function processSingleYearBlock(block: string): string {
         s = s.replace(/\(([^()]*)\)/gu, (full, inner: string) => {
           if (
             HUA_TERM_RE.test(inner) &&
+            !/^\s*trùng\b/iu.test(inner) &&
             !PALACE_NAME_IN_PAREN_RE.test(inner) &&
             !CAN_CHI_IN_PAREN_RE.test(inner) &&
             !LUU_IN_PAREN_RE.test(inner)
@@ -410,7 +596,16 @@ function processSingleYearBlock(block: string): string {
     return cleanedParts.filter(Boolean).join(" ");
   });
 
-  // Bước 2: Trung hoà câu lý giải không phải câu mẫu
+  // Bước 1b (U1): Cắt mệnh đề đuôi chéo Hóa + chuyển xuống gạch + tái gắn nhãn nếu Hóa Y về 0
+  const yearHeaderMatch = lines[0]?.match(/^#### Năm (\d{4})\b/);
+  const blockYear = yearHeaderMatch ? Number(yearHeaderMatch[1]) : null;
+  const HUA_VI_TO_KEY: Record<string, SiHua> = {
+    "Lộc": "禄",
+    "Quyền": "权",
+    "Khoa": "科",
+    "Kỵ": "忌",
+  };
+
   interface SentRef {
     lineIdx: number;
     sentIdx: number;
@@ -427,6 +622,114 @@ function processSingleYearBlock(block: string): string {
       allSents.push({ lineIdx, sentIdx, text });
     });
   });
+
+  const cutCrossHuaTrailingClause = (sent: string): { prefix: string; punct: string; hua: string } | null => {
+    const punctMatch = sent.match(/([.!?])$/);
+    const punct = punctMatch ? punctMatch[1] : "";
+    const body = punctMatch ? sent.slice(0, -1) : sent;
+
+    const commaMatch = body.match(/,\s*trùng\s+(?:bản\s+mệnh\s+)?Hóa\s+(Lộc|Quyền|Khoa|Kỵ)\s*$/iu);
+    if (commaMatch && commaMatch.index !== undefined) {
+      return {
+        prefix: body.slice(0, commaMatch.index).trimEnd(),
+        punct,
+        hua: commaMatch[1],
+      };
+    }
+
+    const parenMatch = body.match(/(?:,\s*|\s+)\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*$/u);
+    if (parenMatch && parenMatch.index !== undefined) {
+      const inner = parenMatch[1];
+      const innerHua = inner.match(/trùng\s+(?:bản\s+mệnh\s+)?Hóa\s+(Lộc|Quyền|Khoa|Kỵ)(?!\p{L})/iu)
+        || (/Hóa\s+(Lộc|Quyền|Khoa|Kỵ)(?!\p{L})/iu.test(inner) && /trùng/iu.test(inner) ? inner.match(/Hóa\s+(Lộc|Quyền|Khoa|Kỵ)(?!\p{L})/iu) : null);
+      if (innerHua) {
+        return {
+          prefix: body.slice(0, parenMatch.index).trimEnd(),
+          punct,
+          hua: innerHua[1],
+        };
+      }
+    }
+    return null;
+  };
+
+  for (let globalIdx = 0; globalIdx < allSents.length; globalIdx += 1) {
+    const ref = allSents[globalIdx];
+    const parsed = cutCrossHuaTrailingClause(ref.text);
+    if (!parsed) continue;
+    const { prefix, punct, hua } = parsed;
+    const huaCanon = hua.charAt(0).toUpperCase() + hua.slice(1).toLowerCase();
+    const huaLabel = `Hóa ${huaCanon === "Kỵ" || huaCanon === "kỵ" ? "Kỵ" : huaCanon}`;
+    const huaRe = new RegExp(`Hóa\\s+${huaCanon}(?!\\p{L})`, "iu");
+
+    // Ca Y == Hóa đầu câu: chỉ cắt khi câu đã chứa Hóa Y ở mệnh đề chính
+    const leadHuaMatch = prefix.match(
+      new RegExp(`^(${CH8_STAR_SOURCE})(?:\\s*\\[[^\\]]*\\])?\\s+Hóa\\s+(Lộc|Quyền|Khoa|Kỵ)(?!\\p{L})`, "iu"),
+    );
+    if (leadHuaMatch && leadHuaMatch[2].toLowerCase() === huaCanon.toLowerCase() && !huaRe.test(prefix)) {
+      continue;
+    }
+
+    // Kiểm tra Hóa Y có còn xuất hiện trong văn xuôi khối sau khi cắt không
+    const stillExistsInProse =
+      huaRe.test(prefix) ||
+      allSents.some((other, idx) => idx !== globalIdx && huaRe.test(other.text));
+
+    let targetCandidate: SentRef | undefined;
+    let targetStarVi = "";
+    if (!stillExistsInProse) {
+      if (blockYear !== null) {
+        const siHuaKey = HUA_VI_TO_KEY[huaCanon] ?? HUA_VI_TO_KEY[hua];
+        if (siHuaKey) {
+          const lnSiHua = getLiuNianSiHua(blockYear);
+          const rawStar = lnSiHua.transforms[siHuaKey];
+          targetStarVi = translateStarName(rawStar, false);
+        }
+      }
+      if (targetStarVi) {
+        const starEsc = targetStarVi.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const starRe = new RegExp(`(?<!\\p{L})${starEsc}(?!\\p{L})`, "u");
+        const candidates = allSents.filter(
+          (s, idx) => (idx === globalIdx ? starRe.test(prefix) : starRe.test(s.text)),
+        );
+        targetCandidate =
+          candidates.find((s) => /tại\s+(?:Cung\s+)?Lưu/iu.test(s.lineIdx === ref.lineIdx && s.sentIdx === ref.sentIdx ? prefix : s.text)) ??
+          candidates[0];
+      }
+      // Không có câu sao đích và mệnh đề là lần xuất hiện duy nhất của Y -> không cắt
+      if (!targetCandidate) {
+        continue;
+      }
+    }
+
+    // Thực hiện cắt + trích mục gạch
+    const firstStarMatch = prefix.match(new RegExp(`(${CH8_STAR_SOURCE})`, "u"));
+    const bulletItem = firstStarMatch
+      ? `${firstStarMatch[1]} (${huaLabel})`
+      : `Bản mệnh ${huaLabel}`;
+    extractedBullets.push(bulletItem);
+
+    const cutSentence = cleanProseSpacing(`${prefix}${punct}`);
+    ref.text = cutSentence;
+    lineSentences[ref.lineIdx][ref.sentIdx] = cutSentence;
+
+    // Tái gắn nhãn nếu Hóa Y vừa về 0
+    if (!stillExistsInProse && targetCandidate && targetStarVi) {
+      const starEsc = targetStarVi.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const insertRe = new RegExp(
+        `((?<!\\p{L})${starEsc}(?!\\p{L})(?:\\s*\\[[^\\]]*\\])?)`,
+        "u",
+      );
+      const baseText = targetCandidate.text;
+      if (!huaRe.test(baseText)) {
+        const relabeled = cleanProseSpacing(baseText.replace(insertRe, `$1 ${huaLabel}`));
+        targetCandidate.text = relabeled;
+        lineSentences[targetCandidate.lineIdx][targetCandidate.sentIdx] = relabeled;
+      }
+    }
+  }
+
+  // Bước 2: Trung hoà câu lý giải không phải câu mẫu
 
   const huas = ["Lộc", "Quyền", "Khoa", "Kỵ"] as const;
   const templateIndexByHua = new Map<string, number>();
@@ -468,16 +771,38 @@ function processSingleYearBlock(block: string): string {
     return lineSentences[idx].filter(Boolean).join(" ");
   });
 
-  if (extractedBullets.length > 0 && !hasExistingBullet) {
-    let insertAt = finalLines.length;
-    while (insertAt > 0 && finalLines[insertAt - 1].trim() === "") {
-      insertAt -= 1;
+  if (extractedBullets.length > 0) {
+    const BULLET_PREFIX = "- **Bản mệnh Hóa của sao năm**:";
+    const existingIdx = finalLines.findIndex((ln) => ln.trim().startsWith(BULLET_PREFIX));
+    const existingItems: string[] = [];
+    const seenKeys = new Set<string>();
+    const pushDedup = (item: string) => {
+      const trimmed = item.trim();
+      if (!trimmed) return;
+      const key = trimmed.replace(/\s+/g, " ").toLowerCase();
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      existingItems.push(trimmed);
+    };
+    if (existingIdx !== -1) {
+      const rawTail = finalLines[existingIdx].trim().slice(BULLET_PREFIX.length).trim();
+      for (const part of rawTail.split(";")) {
+        pushDedup(part);
+      }
     }
-    finalLines.splice(
-      insertAt,
-      0,
-      `- **Bản mệnh Hóa của sao năm**: ${extractedBullets.join("; ")}`,
-    );
+    for (const item of extractedBullets) {
+      pushDedup(item);
+    }
+    const mergedLine = `${BULLET_PREFIX} ${existingItems.join("; ")}`;
+    if (existingIdx !== -1) {
+      finalLines[existingIdx] = mergedLine;
+    } else if (!hasExistingBullet) {
+      let insertAt = finalLines.length;
+      while (insertAt > 0 && finalLines[insertAt - 1].trim() === "") {
+        insertAt -= 1;
+      }
+      finalLines.splice(insertAt, 0, mergedLine);
+    }
   }
 
   return finalLines.join("\n");
@@ -697,6 +1022,7 @@ export function normalizeChapterBody(
   }
 
   result = splitLongParagraphsR02(result);
+  result = splitLongSentencesR02(result);
 
   return result;
 }

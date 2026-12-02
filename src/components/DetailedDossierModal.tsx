@@ -52,6 +52,7 @@ import {
   setSharedDossierGenerating,
   shouldAutoReauditChapter,
   simpleMarkdownToHtml,
+  injectFirstTuHoaGlossaryAcrossChapters,
   stripInternalExportMetaLines,
 } from '../lib/dossier-chat-ui';
 import {
@@ -1766,6 +1767,20 @@ export default function DetailedDossierModal({
         ? matrix10yHtml
         : '';
 
+  const printAnnotatedChapterTexts =
+    typeof document !== 'undefined'
+      ? injectFirstTuHoaGlossaryAcrossChapters(
+          DOSSIER_CHAPTER_SPECS.map((spec) => {
+            const st = resolvedStatesMap[spec.id];
+            const isDone = st.status === 'completed' && Boolean(st.text?.trim());
+            const fallbackMd =
+              st.incompleteText?.trim() ||
+              resolveChapterDeterministicFactSheet(chart, spec).factSheetMarkdown;
+            return stripInternalExportMetaLines(isDone ? st.text ?? '' : fallbackMd) ?? '';
+          }),
+        )
+      : [];
+
   const printSheetPortal =
     typeof document !== 'undefined'
       ? createPortal(
@@ -1773,20 +1788,16 @@ export default function DetailedDossierModal({
             <style>{DOSSIER_EDITORIAL_PRINT_CSS}</style>
             <div dangerouslySetInnerHTML={{ __html: pageOneHtml }} />
 
-            {DOSSIER_CHAPTER_SPECS.map((spec) => {
+            {DOSSIER_CHAPTER_SPECS.map((spec, specIdx) => {
               const st = resolvedStatesMap[spec.id];
               const isDone = st.status === 'completed' && Boolean(st.text?.trim());
-              const fallbackMd =
-                st.incompleteText?.trim() ||
-                resolveChapterDeterministicFactSheet(chart, spec).factSheetMarkdown;
               const chapterMatrixHtml =
                 spec.sectionId === 'horizon_5y'
                   ? matrix5yHtml
                   : spec.sectionId === 'horizon_10y'
                     ? matrix10yHtml
                     : '';
-              const exportChapterText =
-                stripInternalExportMetaLines(isDone ? st.text ?? '' : fallbackMd) ?? '';
+              const exportChapterText = printAnnotatedChapterTexts[specIdx] ?? '';
 
               return (
                 <section

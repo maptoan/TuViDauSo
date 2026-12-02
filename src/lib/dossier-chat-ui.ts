@@ -21,7 +21,7 @@ import {
   calculateTrueSolarTime,
   formatTrueSolarClock,
 } from './ziwei/true-solar-time';
-import { normalizeChapterBody } from './ziwei/chapter-normalize';
+import { CH8_STAR_SOURCE, normalizeChapterBody } from './ziwei/chapter-normalize';
 import {
   enforceCanonicalPalaceGroupHeadings,
   sanitizeAiVietnameseOutput,
@@ -3500,6 +3500,65 @@ export function formatChapterCriticalFlagsWarningMarkdown(
   return lines.join('\n');
 }
 
+
+const TU_HOA_GLOSSARY_RE = new RegExp(
+  `tự\\s+hóa\\s+(Lộc|Quyền|Khoa|Kỵ)(?!\\p{L})(?:\\s+của\\s+(?:sao\\s+)?${CH8_STAR_SOURCE}(?!\\p{L}))?`,
+  "iu",
+);
+
+/**
+ * U5b: Chèn chú giải lần đầu cho cụm khẳng định "tự hóa" dạng chuẩn trên mảng chương theo thứ tự spec.
+ * Bỏ qua nếu câu đã chứa "can của chính cung" sau cụm; chỉ dòng văn xuôi; đúng 1 lần/hồ sơ; lũy đẳng.
+ */
+export function injectFirstTuHoaGlossaryAcrossChapters(chapters: string[]): string[] {
+  let done = false;
+  return chapters.map((chapterText) => {
+    if (done || !chapterText) return chapterText;
+    const lines = chapterText.split("\n");
+    for (let i = 0; i < lines.length; i += 1) {
+      const raw = lines[i];
+      const trimmed = raw.trim();
+      if (
+        !trimmed ||
+        trimmed.startsWith("#") ||
+        trimmed.startsWith(">") ||
+        trimmed.startsWith("|") ||
+        trimmed.startsWith("- ") ||
+        trimmed.startsWith("* ") ||
+        trimmed === "---" ||
+        trimmed === "***" ||
+        trimmed === "___" ||
+        /^\d+\.\s+/.test(trimmed)
+      ) {
+        continue;
+      }
+      const m = TU_HOA_GLOSSARY_RE.exec(raw);
+      if (!m || m.index === undefined) continue;
+      const matchEnd = m.index + m[0].length;
+      const restOfLine = raw.slice(matchEnd);
+      const sentEndMatch = restOfLine.match(/[.!?]/);
+      const restOfSentence =
+        sentEndMatch && sentEndMatch.index !== undefined
+          ? restOfLine.slice(0, sentEndMatch.index)
+          : restOfLine;
+      if (/can\s+của\s+chính\s+cung/iu.test(restOfSentence)) {
+        done = true;
+        return chapterText;
+      }
+      const huaRaw = m[1];
+      const hua =
+        huaRaw.toLowerCase() === "kỵ"
+          ? "Kỵ"
+          : huaRaw.charAt(0).toUpperCase() + huaRaw.slice(1).toLowerCase();
+      const gloss = ` (Hóa ${hua} do can của chính cung này gây ra)`;
+      lines[i] = raw.slice(0, matchEnd) + gloss + raw.slice(matchEnd);
+      done = true;
+      return lines.join("\n");
+    }
+    return chapterText;
+  });
+}
+
 interface PreparedChapterExportItem {
   spec: DossierChapterSpec;
   isDone: boolean;
@@ -3568,17 +3627,23 @@ function prepareAllChaptersForExport(
       }
     }
 
-    // X5 (ĐK-158-P10): Đếm trên toàn bộ span chương (tính cả tiêu đề & `---` cuối span, trừ dòng `Đọc trong N phút`)
-    const spanForCount = `## ${spec.titleVi}\n\n${bodyMarkdown}\n\n---`;
-    const readingMinutes = computeReadingMinutes(countWordsUtf8(spanForCount));
-
     items.push({
       spec,
       isDone,
       bodyMarkdown,
-      readingMinutes,
+      readingMinutes: 1,
       refs,
     });
+  }
+
+  const annotatedBodies = injectFirstTuHoaGlossaryAcrossChapters(
+    items.map((it) => it.bodyMarkdown),
+  );
+  for (let i = 0; i < items.length; i += 1) {
+    items[i].bodyMarkdown = annotatedBodies[i];
+    // X5 (ĐK-158-P10): Đếm trên toàn bộ span chương (tính cả tiêu đề & `---` cuối span, trừ dòng `Đọc trong N phút`)
+    const spanForCount = `## ${items[i].spec.titleVi}\n\n${items[i].bodyMarkdown}\n\n---`;
+    items[i].readingMinutes = computeReadingMinutes(countWordsUtf8(spanForCount));
   }
 
   return { items, allRefs };
