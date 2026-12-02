@@ -6396,4 +6396,23 @@ await runAsyncTest("[1.10.8 · TEST-61] W2 tách câu dài trong gạch & W5 t�
   );
 });
 
+runTest("[1.10.8 · TEST-62] Vá W2 tách 2 gạch câu đơn > 60 từ chương 6 Nguyễn Văn An (định hình, hội tụ, phản ánh)", () => {
+  const b1 =
+    "- Cung Lưu Mệnh Cung (trùng cung Bản Mệnh gốc Quan Lộc - Quý Mùi) quy tụ Thái Dương, Thái Âm [Bất] (Bản mệnh Hóa Kỵ), Phong Cáo, Hoa Cái, Thiên Khốc, Triệt Không, Lưu Hóa Lộc, Lưu Kình Dương và Lưu Tuế Kiến, định hình rõ nét một năm sự nghiệp có nhiều trăn trở, áp lực tinh thần lớn nhưng đồng thời cũng mở ra hướng đi mới...";
+  const b2 =
+    "- Cung Lưu Thiên Di (trùng cung Bản Mệnh gốc Phu Thê - Kỷ Sửu) là cung Vô chính diệu mượn Thái Dương, Thái Âm từ đối cung, hội tụ Phi Liêm và Lưu Tuế Phá, phản ánh sự biến động lớn về môi trường bên ngoài, những chuyến đi xa hoặc sự thay đổi trong quan hệ xã giao đòi hỏi sự linh hoạt ứng phó khi đối mặt với áp lực dư luận.";
+
+  const out1 = splitLongBulletsR02(b1);
+  const lines1 = out1.split("\n").filter((l) => l.trim().startsWith("- "));
+  assert.equal(lines1.length, 2, "Bullet 1 must split into 2 bullets");
+  assert.ok(lines1[1].startsWith("- Cung này định hình "), "Expected Cung này định hình, got: " + lines1[1]);
+  assert.equal(auditChapterStyle(out1).longBulletSentenceCount, 0, "Bullet 1 must have 0 long bullet sentences");
+
+  const out2 = splitLongBulletsR02(b2);
+  const lines2 = out2.split("\n").filter((l) => l.trim().startsWith("- "));
+  assert.equal(lines2.length, 2, "Bullet 2 must split into 2 bullets");
+  assert.ok(lines2[1].startsWith("- Cung này phản ánh "), "Expected Cung này phản ánh, got: " + lines2[1]);
+  assert.equal(auditChapterStyle(out2).longBulletSentenceCount, 0, "Bullet 2 must have 0 long bullet sentences");
+});
+
 console.log(`\nKết quả verify-dossier-chat-ui: ${passed}/${total} bài kiểm chứng ĐẠT.`);

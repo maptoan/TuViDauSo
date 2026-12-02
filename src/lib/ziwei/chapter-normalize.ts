@@ -171,7 +171,7 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
   }
 
   const carriedTriggerRe =
-    /,\s+(?=(?:kết hợp|lắng nghe|phòng ngừa|lại thêm|lại gặp|thể hiện|báo hiệu|chịu|đóng vai trò|để\s+\p{L}+)(?!\p{L}))/giu;
+    /,\s+(?=(?:kết hợp|lắng nghe|phòng ngừa|lại thêm|lại gặp|thể hiện|báo hiệu|chịu|đóng vai trò|định hình|hội tụ|phản ánh|để\s+\p{L}+)(?!\p{L}))/giu;
   let mCarry: RegExpExecArray | null;
   while ((mCarry = carriedTriggerRe.exec(sent)) !== null) {
     const rawLeft = sent.slice(0, mCarry.index);
