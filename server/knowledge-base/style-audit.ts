@@ -1,5 +1,5 @@
 import type { SiHua, ZiweiChart } from "../../src/lib/ziwei/types.ts";
-import { getSiHuaByStem } from "../../src/lib/ziwei/sihua.ts";
+import { getSiHuaByStem, getYearStemIndex } from "../../src/lib/ziwei/sihua.ts";
 import { translatePalaceName, translateStarName } from "../../src/lib/ziwei/vi-i18n.ts";
 import {
   ALL_PALACE_NAMES,
@@ -54,6 +54,10 @@ export interface ChapterStyleAuditResult {
   maxSentenceWords: number;
   longSentenceCount: number;
   longSentencePreviews: string[];
+  longBulletCount: number;
+  longBulletSentenceCount: number;
+  maxBulletWords: number;
+  longBulletPreviews: string[];
   maxParagraphWords: number;
   longParagraphCount: number;
   r03Violations: number;
@@ -344,6 +348,14 @@ function measureKyLabelViolations(
   }
 
   return violations;
+}
+
+function isBulletLine(trimmed: string): boolean {
+  return (
+    trimmed.startsWith("- ") ||
+    trimmed.startsWith("* ") ||
+    /^\d+\.\s+\*\*/.test(trimmed)
+  );
 }
 
 function isNonProseLine(trimmed: string): boolean {
@@ -752,8 +764,34 @@ export function auditChapterStyle(
   let currentPara: string[] = [];
   let pendingAnchorOffset = 0;
 
+  let longBulletCount = 0;
+  let longBulletSentenceCount = 0;
+  let maxBulletWords = 0;
+  const longBulletPreviews: string[] = [];
+
   for (const raw of lines) {
     const s = raw.trim();
+    if (isBulletLine(s)) {
+      const bw = countAuditWords(s);
+      if (bw > maxBulletWords) maxBulletWords = bw;
+      if (bw > 100) {
+        longBulletCount += 1;
+        if (longBulletPreviews.length < 3) {
+          longBulletPreviews.push(s.slice(0, 90));
+        }
+      }
+      const bulletBody = s.replace(/^(?:[-*]|\d+\.)\s+/, "");
+      const bulletSents = bulletBody
+        .replace(/(\d)\.(\d)/g, "$1\u0000$2")
+        .split(/[.!?…]+/)
+        .map((x) => x.replace(/\u0000/g, ".").trim())
+        .filter(Boolean);
+      for (const bs of bulletSents) {
+        if (countAuditWords(bs) > 60) {
+          longBulletSentenceCount += 1;
+        }
+      }
+    }
     if (isStandaloneAnchorLine(s)) {
       if (currentPara.length > 0) {
         paragraphs.push({ text: currentPara.join(" "), anchorOffset: pendingAnchorOffset });
@@ -883,7 +921,7 @@ export function auditChapterStyle(
     ch7R04Penalty +
     repeatedSentenceViolations.length * 3 +
     ch8R04Violations * 3 +
-    (longSentenceCount + longParagraphCount) * 3 +
+    (longSentenceCount + longBulletCount + longParagraphCount) * 3 +
     (r01Violations + r03Violations) * 2;
 
   const passed =
@@ -894,6 +932,7 @@ export function auditChapterStyle(
     kyLabelViolations.length === 0 &&
     tuHoaViolations === 0 &&
     longSentenceCount === 0 &&
+    longBulletCount === 0 &&
     !isTooShort &&
     ch7HuaViolations === 0 &&
     ch7Hua.tableYears.length === 0 &&
@@ -909,6 +948,10 @@ export function auditChapterStyle(
     maxSentenceWords,
     longSentenceCount,
     longSentencePreviews,
+    longBulletCount,
+    longBulletSentenceCount,
+    maxBulletWords,
+    longBulletPreviews,
     maxParagraphWords,
     longParagraphCount,
     r03Violations,
@@ -958,6 +1001,19 @@ export function buildStyleRetryAddendum(
         : "";
     issues.push(
       `- Có ${audit.longSentenceCount} câu vượt 60 từ (dài nhất ${audit.maxSentenceWords} từ)${previews}: tách các câu dài thành câu ngắn ≤ 60 từ.`,
+    );
+  }
+  if (audit.longBulletCount > 0) {
+    const previews =
+      audit.longBulletPreviews.length > 0
+        ? ` — ví dụ: ${audit.longBulletPreviews.map((p) => `"${p}..."`).join("; ")}`
+        : "";
+    issues.push(
+      `- Có ${audit.longBulletCount} gạch đầu dòng vượt 100 từ (dài nhất ${audit.maxBulletWords} từ)${previews}: tách thành các gạch ngắn ≤ 100 từ, mỗi câu ≤ 60 từ.`,
+    );
+  } else if (audit.longBulletSentenceCount > 0) {
+    issues.push(
+      `- Có ${audit.longBulletSentenceCount} câu trong gạch đầu dòng vượt 60 từ: tách các câu dài trong gạch thành câu ngắn ≤ 60 từ.`,
     );
   }
   if (audit.longParagraphCount > 0) {
@@ -1127,20 +1183,49 @@ function buildPhysicalStarSelfHuaMap(chart: ZiweiChart): Map<string, Set<string>
   return map;
 }
 
-export function measureTuHoaViolations(
+export interface TuHoaClaim {
+  lineIndex: number;
+  sentence: string;
+  matchedText: string;
+  matchStartInSent: number;
+  matchEndInSent: number;
+  hua: string;
+  candidates: string[];
+  isSelfHuaViolation: boolean;
+  violationReason: string;
+  inYearBlock: boolean;
+  currentYearHeading: number | null;
+}
+
+export function findTuHoaClaims(
   text: string,
   chart?: ZiweiChart,
-): TuHoaViolationDetail[] {
+): TuHoaClaim[] {
   if (!chart || !Array.isArray(chart.palaces)) return [];
   const selfHuaMap = buildPhysicalStarSelfHuaMap(chart);
-  const details: TuHoaViolationDetail[] = [];
+  const claims: TuHoaClaim[] = [];
 
   const starRe = new RegExp(`(?<!\\p{L})(${CH8_STAR_SOURCE})(?!\\p{L})`, "giu");
   const tuHoaRe = /tự\s+hóa\s+(Lộc|Quyền|Khoa|Kỵ)(?!\p{L})/giu;
   const ofStarRe = new RegExp(`^\\s+của\\s+(?:sao\\s+)?(${CH8_STAR_SOURCE})(?!\\p{L})`, "iu");
 
-  for (const raw of text.split(/\r?\n/)) {
-    const trimmed = raw.trim();
+  const lines = text.split(/\r?\n/);
+  let inYearBlock = false;
+  let currentYearHeading: number | null = null;
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const trimmed = lines[lineIndex].trim();
+    const yearHeadingMatch = trimmed.match(/^#{2,4}\s*Năm\s+(20\d{2})\b/iu);
+    if (yearHeadingMatch) {
+      inYearBlock = true;
+      currentYearHeading = Number(yearHeadingMatch[1]);
+      continue;
+    }
+    if (/^#{1,3}\s+/.test(trimmed)) {
+      inYearBlock = false;
+      currentYearHeading = null;
+      continue;
+    }
     if (isNonProseLine(trimmed)) continue;
     if (/^\*Lưu ý:/iu.test(trimmed)) continue;
     const sents = trimmed.split(/(?<=[.!?…])\s+/u).filter(Boolean);
@@ -1174,16 +1259,14 @@ export function measureTuHoaViolations(
         }
 
         if (candidates.length === 0) continue;
+        let isSelfHuaViolation = false;
+        let violationReason = "";
         if (candidates.length === 1) {
           const star = candidates[0];
           const allowed = selfHuaMap.get(star.toLowerCase());
           if (!allowed || !allowed.has(hua)) {
-            details.push({
-              sentencePreview: sent.slice(0, 90),
-              starName: star,
-              hua,
-              reason: `Sao ${star} không nhận Hóa ${hua} từ can của cung chứa sao trong lá số`,
-            });
+            isSelfHuaViolation = true;
+            violationReason = `Sao ${star} không nhận Hóa ${hua} từ can của cung chứa sao trong lá số`;
           }
         } else {
           const results = candidates.map((star) =>
@@ -1191,20 +1274,232 @@ export function measureTuHoaViolations(
           );
           const anyTrue = results.some(Boolean);
           const anyFalse = results.some((r) => !r);
-          // >= 2 sao ứng viên cho kết quả khác nhau -> mơ hồ, không kết luận vi phạm
           if (!anyTrue && anyFalse) {
-            details.push({
-              sentencePreview: sent.slice(0, 90),
-              starName: candidates.join("/"),
-              hua,
-              reason: `Không sao ứng viên nào (${candidates.join(", ")}) nhận Hóa ${hua} từ can cung chứa sao`,
-            });
+            isSelfHuaViolation = true;
+            violationReason = `Không sao ứng viên nào (${candidates.join(", ")}) nhận Hóa ${hua} từ can cung chứa sao`;
           }
         }
+
+        claims.push({
+          lineIndex,
+          sentence: sent,
+          matchedText: m[0],
+          matchStartInSent: m.index,
+          matchEndInSent: m.index + m[0].length,
+          hua,
+          candidates,
+          isSelfHuaViolation,
+          violationReason,
+          inYearBlock,
+          currentYearHeading,
+        });
       }
     }
   }
-  return details;
+  return claims;
+}
+
+export function measureTuHoaViolations(
+  text: string,
+  chart?: ZiweiChart,
+): TuHoaViolationDetail[] {
+  return findTuHoaClaims(text, chart)
+    .filter((c) => c.isSelfHuaViolation)
+    .map((c) => ({
+      sentencePreview: c.sentence.slice(0, 90),
+      starName: c.candidates.length === 1 ? c.candidates[0] : c.candidates.join("/"),
+      hua: c.hua,
+      reason: c.violationReason,
+    }));
+}
+
+const VI_HUA_TO_KEY: Record<string, SiHua> = {
+  "Lộc": "禄",
+  "Quyền": "权",
+  "Khoa": "科",
+  "Kỵ": "忌",
+};
+
+function stemGivesHuaToStar(
+  stemIndex: number | null,
+  starVi: string,
+  huaVi: string,
+): boolean {
+  if (stemIndex === null || stemIndex < 0 || stemIndex > 9) return false;
+  const key = VI_HUA_TO_KEY[huaVi];
+  if (!key) return false;
+  const rawStar = getSiHuaByStem(stemIndex)[key];
+  if (!rawStar) return false;
+  return translateStarName(rawStar, false).toLowerCase() === starVi.toLowerCase();
+}
+
+function resolveLiuNianStemForClaim(
+  claim: TuHoaClaim,
+  options?: {
+    sectionId?: string;
+    periodContext?: { mode?: "dahan" | "liunian"; stemIndex?: number } | null;
+  },
+): number | null {
+  if (
+    options?.periodContext?.mode === "liunian" &&
+    typeof options.periodContext.stemIndex === "number"
+  ) {
+    return options.periodContext.stemIndex;
+  }
+  if (claim.currentYearHeading !== null) {
+    return getYearStemIndex(claim.currentYearHeading);
+  }
+  const sentYear = claim.sentence.match(/\b(20\d{2})\b/u);
+  if (sentYear) {
+    return getYearStemIndex(Number(sentYear[1]));
+  }
+  if (options?.sectionId === "year_2026") return getYearStemIndex(2026);
+  if (options?.sectionId === "year_2027") return getYearStemIndex(2027);
+  return null;
+}
+
+function resolveDaXianStemForClaim(
+  claim: TuHoaClaim,
+  chart: ZiweiChart,
+  options?: {
+    periodContext?: { mode?: "dahan" | "liunian"; stemIndex?: number } | null;
+  },
+): number | null {
+  const ageMatch = claim.sentence.match(/(\d{1,3})\s*[–-]\s*(\d{1,3})\s*tuổi/u);
+  if (ageMatch && Array.isArray(chart.daXians)) {
+    const sAge = Number(ageMatch[1]);
+    const eAge = Number(ageMatch[2]);
+    const matchedDx = chart.daXians.find(
+      (dx) => dx.startAge === sAge && dx.endAge === eAge,
+    );
+    if (matchedDx) {
+      const pal = chart.palaces.find((p) => p.branch === matchedDx.palaceBranch);
+      if (pal && typeof pal.stem === "number") return pal.stem;
+    }
+  }
+  if (
+    typeof chart.currentDaXianIndex === "number" &&
+    Array.isArray(chart.daXians) &&
+    chart.daXians[chart.currentDaXianIndex]
+  ) {
+    const curDx = chart.daXians[chart.currentDaXianIndex];
+    const pal = chart.palaces.find((p) => p.branch === curDx.palaceBranch);
+    if (pal && typeof pal.stem === "number") return pal.stem;
+  }
+  if (
+    options?.periodContext?.mode === "dahan" &&
+    typeof options.periodContext.stemIndex === "number"
+  ) {
+    return options.periodContext.stemIndex;
+  }
+  return null;
+}
+
+function escapeRegExpSimple(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function repairTuHoaWrongClaims(
+  text: string,
+  options?: {
+    chart?: ZiweiChart;
+    sectionId?: string;
+    periodContext?: { mode?: "dahan" | "liunian"; stemIndex?: number } | null;
+  },
+): { text: string; repairedCount: number } {
+  const chart = options?.chart;
+  if (!text || !chart || !Array.isArray(chart.palaces)) {
+    return { text, repairedCount: 0 };
+  }
+  const claims = findTuHoaClaims(text, chart).filter(
+    (c) =>
+      c.isSelfHuaViolation &&
+      c.candidates.length === 1 &&
+      !(options?.sectionId === "horizon_5y" && c.inYearBlock),
+  );
+  if (claims.length === 0) {
+    return { text, repairedCount: 0 };
+  }
+
+  const lines = text.split(/\r?\n/);
+  const claimsByLine = new Map<number, TuHoaClaim[]>();
+  for (const c of claims) {
+    const arr = claimsByLine.get(c.lineIndex) ?? [];
+    arr.push(c);
+    claimsByLine.set(c.lineIndex, arr);
+  }
+
+  let repairedCount = 0;
+  for (const [lineIdx, lineClaims] of claimsByLine.entries()) {
+    let lineText = lines[lineIdx];
+    // Group by sentence, process each unique sentence
+    const bySent = new Map<string, TuHoaClaim[]>();
+    for (const c of lineClaims) {
+      const arr = bySent.get(c.sentence) ?? [];
+      arr.push(c);
+      bySent.set(c.sentence, arr);
+    }
+
+    for (const [sent, sentClaims] of bySent.entries()) {
+      let newSent = sent;
+      // Apply from right to left so offsets stay valid
+      const sorted = [...sentClaims].sort(
+        (a, b) => b.matchStartInSent - a.matchStartInSent,
+      );
+      for (const claim of sorted) {
+        const star = claim.candidates[0];
+        const lnStem = resolveLiuNianStemForClaim(claim, options);
+        const dxStem = resolveDaXianStemForClaim(claim, chart, options);
+        const lnMatch = stemGivesHuaToStar(lnStem, star, claim.hua);
+        const dxMatch = stemGivesHuaToStar(dxStem, star, claim.hua);
+
+        let label: "Đại Hạn" | "Lưu Niên" | null = null;
+        if (dxMatch && !lnMatch) {
+          label = "Đại Hạn";
+        } else if (lnMatch && !dxMatch) {
+          label = "Lưu Niên";
+        } else if (dxMatch && lnMatch) {
+          const hasDxCtx = /Đại\s+Hạn/iu.test(claim.sentence);
+          const hasLnCtx = /Lưu\s+Niên|\b20\d{2}\b/iu.test(claim.sentence);
+          if (hasDxCtx && !hasLnCtx) label = "Đại Hạn";
+          else if (hasLnCtx && !hasDxCtx) label = "Lưu Niên";
+        }
+        if (!label) continue;
+
+        const replacement = `Hóa ${claim.hua} theo can ${label}`;
+        const before = newSent.slice(0, claim.matchStartInSent);
+        const after = newSent.slice(claim.matchEndInSent);
+        const punctMatch = after.match(/([.!?…]+)$/u);
+        const trailingPunct = punctMatch ? punctMatch[1] : "";
+        const afterBody = punctMatch
+          ? after.slice(0, after.length - trailingPunct.length)
+          : after;
+
+        const starRe = new RegExp(`(?<!\\p{L})${escapeRegExpSimple(star)}(?!\\p{L})`, "iu");
+        const huaRe = new RegExp(`(?<!\\p{L})${escapeRegExpSimple(claim.hua)}(?!\\p{L})`, "iu");
+        const labelRe = new RegExp(`(?<!\\p{L})${escapeRegExpSimple(label)}(?!\\p{L})`, "iu");
+
+        const isFallbackClause =
+          /^\s*(?:hoặc|hay)\s+[^,;.!?…]+(?:\s*\([^()]*\))?\s*$/iu.test(afterBody) &&
+          starRe.test(afterBody) &&
+          huaRe.test(afterBody) &&
+          labelRe.test(afterBody);
+
+        if (isFallbackClause) {
+          newSent = `${before}${replacement}${trailingPunct}`;
+        } else {
+          newSent = `${before}${replacement}${after}`;
+        }
+        repairedCount += 1;
+      }
+      if (newSent !== sent) {
+        lineText = lineText.replace(sent, newSent);
+      }
+    }
+    lines[lineIdx] = lineText;
+  }
+
+  return { text: lines.join("\n"), repairedCount };
 }
 
 export function extractLongSentencesOver60(
@@ -1240,4 +1535,35 @@ export function extractLongSentencesOver60(
     }
   }
   return result;
+}
+
+export interface LongBulletTarget {
+  lineIndex: number;
+  text: string;
+  wordCount: number;
+  kind: "long_bullet" | "long_bullet_sentence";
+}
+
+export function extractLongBulletTargets(text: string): LongBulletTarget[] {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const targets: LongBulletTarget[] = [];
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const s = lines[lineIndex].trim();
+    if (!isBulletLine(s)) continue;
+    const bw = countAuditWords(s);
+    if (bw > 100) {
+      targets.push({ lineIndex, text: s, wordCount: bw, kind: "long_bullet" });
+      continue;
+    }
+    const bulletBody = s.replace(/^(?:[-*]|\d+\.)\s+/, "");
+    const bulletSents = bulletBody
+      .replace(/(\d)\.(\d)/g, "$1\u0000$2")
+      .split(/[.!?…]+/)
+      .map((x) => x.replace(/\u0000/g, ".").trim())
+      .filter(Boolean);
+    if (bulletSents.some((bs) => countAuditWords(bs) > 60)) {
+      targets.push({ lineIndex, text: s, wordCount: bw, kind: "long_bullet_sentence" });
+    }
+  }
+  return targets;
 }

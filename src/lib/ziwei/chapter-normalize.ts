@@ -476,6 +476,45 @@ function replaceWithSentenceCase(
  * T2: Thay thế xác định thuật ngữ R-05 (cát tinh -> sao tốt, sát tinh -> sao xấu,
  * tự hóa dạng trần -> tự phát động; giữ nguyên dạng chuẩn "tự hóa Lộc/Quyền/Khoa/Kỵ").
  */
+const PHI_TINH_TARGETS_ALT = Array.from(
+  new Set([
+    "Giáp",
+    "Ất",
+    "Bính",
+    "Đinh",
+    "Mậu",
+    "Kỷ",
+    "Canh",
+    "Tân",
+    "Nhâm",
+    "Quý",
+    ...ALL_PALACE_NAMES,
+    "Đại Hạn",
+    "Lưu Niên",
+    "bản mệnh",
+  ]),
+)
+  .sort((a, b) => b.length - a.length)
+  .map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .join("|");
+
+const PHI_TINH_CAN_RE = new RegExp(
+  `(?<!\\p{L})phi tinh từ can\\s+(?:cung\\s+)?(${PHI_TINH_TARGETS_ALT})(?!\\p{L})`,
+  "giu",
+);
+
+function isOffsetInsideBrackets(text: string, offset: number): boolean {
+  const bracketRe = /\[[^\]\n]*\]/gu;
+  let m: RegExpExecArray | null;
+  while ((m = bracketRe.exec(text)) !== null) {
+    if (offset >= m.index && offset < m.index + m[0].length) {
+      return true;
+    }
+    if (m.index > offset) break;
+  }
+  return false;
+}
+
 export function normalizeTerminologyR05(text: string): string {
   let out = text;
   out = replaceWithSentenceCase(
@@ -496,6 +535,13 @@ export function normalizeTerminologyR05(text: string): string {
     "tự phát động",
     "Tự phát động",
   );
+  const beforePhiTinh = out;
+  out = beforePhiTinh.replace(PHI_TINH_CAN_RE, (match, target: string, offset: number) => {
+    if (isOffsetInsideBrackets(beforePhiTinh, offset)) {
+      return match;
+    }
+    return isAtSentenceStart(beforePhiTinh, offset) ? `Can ${target}` : `can ${target}`;
+  });
   return out;
 }
 
@@ -1023,6 +1069,73 @@ export function normalizeChapterBody(
 
   result = splitLongParagraphsR02(result);
   result = splitLongSentencesR02(result);
+  result = splitLongBulletsR02(result);
 
   return result;
+}
+
+/**
+ * W4: Tách xác định gạch đầu dòng > 100 từ có >= 2 câu tại ranh giới câu.
+ * Không tách gạch chứa [Nguồn:] hoặc "- **Bản mệnh Hóa của sao năm**".
+ */
+export function splitLongBulletsR02(text: string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const isBullet =
+      trimmed.startsWith("- ") ||
+      trimmed.startsWith("* ") ||
+      /^\d+\.\s+\*\*/u.test(trimmed);
+    if (!isBullet) {
+      out.push(rawLine);
+      continue;
+    }
+    if (/\[Nguồn:/iu.test(trimmed) || trimmed.startsWith("- **Bản mệnh Hóa của sao năm**")) {
+      out.push(rawLine);
+      continue;
+    }
+    if (countWordsSimple(trimmed) <= 100) {
+      out.push(rawLine);
+      continue;
+    }
+    const markerMatch = trimmed.match(/^([-*]|\d+\.)\s+(.*)$/u);
+    if (!markerMatch) {
+      out.push(rawLine);
+      continue;
+    }
+    const firstMarker = `${markerMatch[1]} `;
+    const contMarker = markerMatch[1] === "*" ? "* " : "- ";
+    const body = markerMatch[2];
+    const sents = splitProseIntoSentencesR02(body);
+    if (sents.length < 2) {
+      out.push(rawLine);
+      continue;
+    }
+    const groups: string[][] = [];
+    let cur: string[] = [];
+    for (const sent of sents) {
+      const mkr = groups.length === 0 ? firstMarker : contMarker;
+      const cand = `${mkr}${[...cur, sent].join(" ")}`;
+      if (cur.length > 0 && countWordsSimple(cand) > 100) {
+        groups.push(cur);
+        cur = [sent];
+      } else {
+        cur.push(sent);
+      }
+    }
+    if (cur.length > 0) {
+      groups.push(cur);
+    }
+    if (groups.length <= 1) {
+      out.push(rawLine);
+      continue;
+    }
+    const indent = rawLine.slice(0, rawLine.length - rawLine.trimStart().length);
+    for (let i = 0; i < groups.length; i += 1) {
+      const mkr = i === 0 ? firstMarker : contMarker;
+      out.push(`${indent}${mkr}${groups[i].join(" ")}`);
+    }
+  }
+  return out.join("\n");
 }

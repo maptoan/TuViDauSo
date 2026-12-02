@@ -32,9 +32,9 @@ import {
   shouldRetryForCriticalFlags,
   shouldRetryForZeroCitations,
 } from '../server/knowledge-base/verifier';
-import { generateWithRetry } from '../server/chapter-retry';
-import { auditChapterStyle, extractKyLinesS3, extractLongSentencesOver60, measureCh7R04, measureTuHoaViolations } from '../server/knowledge-base/style-audit';
-import { normalizeChapterBody, splitLongSentencesR02 } from '../src/lib/ziwei/chapter-normalize';
+import { MAX_CHAPTER_LLM_CALLS, compareFactTokenMultisets, generateWithRetry } from '../server/chapter-retry';
+import { auditChapterStyle, extractKyLinesS3, extractLongSentencesOver60, measureCh7R04, measureTuHoaViolations, repairTuHoaWrongClaims } from '../server/knowledge-base/style-audit';
+import { normalizeChapterBody, normalizeTerminologyR05, splitLongBulletsR02, splitLongSentencesR02 } from '../src/lib/ziwei/chapter-normalize';
 import { countAuditWords } from '../server/knowledge-base/verifier';
 import {
   buildPeriodCachePatchesFromLibrary,
@@ -145,7 +145,7 @@ import {
   upsertLruSessionEntry,
 } from '../src/lib/dossier-chat-ui';
 
-const EXPECTED_VERSION = '1.10.3';
+const EXPECTED_VERSION = '1.10.4';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
@@ -4730,6 +4730,42 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
       assert.ok(Math.abs(wAfter - wBefore) <= 40 + dieuNayAdded, `${label} ch.${sp.ch} unexplained word delta: ${wBefore} -> ${wAfter}`);
     }
   }
+
+  // Bổ sung 1.10.4: toàn chuỗi transform-tương-đương trên 16 chương live 1.10.3
+  const saintLive1103 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.10.3-live-20261202.md"), "utf8");
+  const anLive1103 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.10.3-live-20261202.md"), "utf8");
+  const saintReal = buildSaintReal1977ChartForTest();
+  const anReal = buildNguyenVanAn1995Chart();
+  for (const [label, md, chart] of [
+    ["Saint-1103", saintLive1103, saintReal] as const,
+    ["An-1103", anLive1103, anReal] as const,
+  ]) {
+    for (const sp of specs) {
+      const raw = extractChapterFromLiveMd(md, sp.ch);
+      assert.ok(raw.length > 0, `${label} ch.${sp.ch} missing`);
+      const runChain = (txt: string) => {
+        const norm = normalizeChapterBody(txt, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+        return repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
+      };
+      const once = runChain(raw);
+      const twice = runChain(once);
+      assert.equal(twice, once, `${label} ch.${sp.ch} 1.10.4 chain not idempotent`);
+      const stAudit = auditChapterStyle(once, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+      if (label === "Saint-1103") {
+        assert.equal(stAudit.r05Violations, 0, `${label} ch.${sp.ch} R-05 must be 0`);
+      }
+      if (label === "An-1103") {
+        assert.equal(measureTuHoaViolations(once, chart).length, 0, `${label} ch.${sp.ch} TuHoa must be 0`);
+      }
+      if (label === "Saint-1103" && sp.ch === 7) {
+        assert.equal(stAudit.longBulletCount, 0, "Saint ch.7 longBulletCount must be 0");
+        assert.equal(stAudit.ch7R04Count, 4, "Saint ch.7 R-04 must remain 4");
+      }
+      assert.equal(stAudit.kyLabelViolations.length, 0, `${label} ch.${sp.ch} kyLabel regressed`);
+      if (sp.ch === 7) assert.equal(stAudit.ch7HuaViolations, 0, `${label} ch.7 CH-03 regressed`);
+      if (sp.ch === 8) assert.equal(stAudit.ch8R04PassedCount, 5, `${label} ch.8 R-04 regressed`);
+    }
+  }
 });
 
 // 1.10.3: TEST-36..TEST-40
@@ -4972,6 +5008,326 @@ runTest("[1.10.3 · TEST-40] U5 đối chiếu tự hóa (An L195 bắt, Saint L
   assert.equal(totalGloss, 1, "Must inject glossary exactly once across dossier");
   assert.ok(once[1].includes("Tham Lang tự hóa Kỵ (Hóa Kỵ do can của chính cung này gây ra)"));
   assert.ok(!once[2].includes("do can của chính cung này gây ra"));
+});
+
+// 1.10.4: TEST-41..TEST-44
+await runAsyncTest("[1.10.4 · TEST-41] W1+W2 token cứng/mềm, phản hồi từ chối 2 lượt, ngữ cảnh sàn, mở đầu xấu <= 30 từ & trần 8 lượt gọi", async () => {
+  const saintCh3Sample = "Cung Phu Thê (Nhâm Tý) có Thiên Đồng [Hãm] (Hỏa, sao tốt) mang lại sự gắn kết bền vững [Nguồn: KB-001].";
+  // Bỏ "(Hỏa, sao tốt)" (token mềm) -> đạt
+  assert.equal(
+    compareFactTokenMultisets(
+      saintCh3Sample,
+      "Cung Phu Thê (Nhâm Tý) có Thiên Đồng [Hãm] mang lại sự gắn kết bền vững [Nguồn: KB-001].",
+    ).ok,
+    true,
+    "Soft parenthetical (Hỏa, sao tốt) should be allowed to drop",
+  );
+  // Bỏ "(Nhâm Tý)" -> từ chối
+  const dropCanChi = compareFactTokenMultisets(
+    saintCh3Sample,
+    "Cung Phu Thê có Thiên Đồng [Hãm] mang lại sự gắn kết bền vững [Nguồn: KB-001].",
+  );
+  assert.equal(dropCanChi.ok, false);
+  assert.ok(dropCanChi.missing.some((x) => /Nhâm Tý/i.test(x)));
+
+  // Bỏ "[Hãm]" (kể cả đứng xa sao) -> từ chối
+  const farTag = "Tại đây [Hãm] cho thấy nhiều biến động.";
+  assert.equal(compareFactTokenMultisets(farTag, "Tại đây cho thấy nhiều biến động.").ok, false);
+  assert.equal(compareFactTokenMultisets(saintCh3Sample, "Cung Phu Thê (Nhâm Tý) có Thiên Đồng mang lại sự gắn kết bền vững [Nguồn: KB-001].").ok, false);
+
+  // Đổi Hóa -> từ chối
+  assert.equal(
+    compareFactTokenMultisets("Thiên Cơ Hóa Lộc tại Mệnh.", "Thiên Cơ Hóa Quyền tại Mệnh.").ok,
+    false,
+  );
+  // Đổi can đơn -> từ chối
+  assert.equal(
+    compareFactTokenMultisets("Xét theo can Giáp tại Mệnh.", "Xét theo can Ất tại Mệnh.").ok,
+    false,
+  );
+  // Bỏ Lộc Tồn -> từ chối
+  assert.equal(
+    compareFactTokenMultisets("Sao Lộc Tồn tại Điền Trạch [Nguồn: KB-001].", "Sao tại Điền Trạch [Nguồn: KB-001].").ok,
+    false,
+  );
+
+  // Mock U3: lần 1 lỗi token -> lý do chứa token thiếu -> lần 2 chấp nhận
+  const longOpening =
+    "Tại cung Mệnh, Thiên Cơ (Mộc, sao tốt) tọa thủ cùng Thái Âm mang lại nhiều thuận lợi rõ rệt trong công việc và đời sống tinh thần của đương số suốt cả giai đoạn trưởng thành đầy biến động này [Nguồn: KB-001].";
+  const bodyForU3 = `${longOpening}\n\nĐoạn hai bổ sung phân tích chi tiết [Nguồn: KB-001].`;
+  const chart = buildNguyenVanAn1995Chart();
+  loadKnowledgeBase();
+  const entries = retrieveKnowledgeForDossierSection(chart, 'chapter_overview').entries.slice(0, 1);
+  const entryId = entries[0].id;
+  const bodyWithValidCite = bodyForU3.replace(/KB-001/g, entryId);
+  const promptsSeen: string[] = [];
+  let u3Call = 0;
+  const resTokenRetry = await generateWithRetry({
+    basePrompt: "base",
+    citationRetryAddendum: "",
+    allowedEntries: entries,
+    verifyOptions: { chart, sectionId: "chapter_overview", chapterMode: "overview" },
+    chapterMode: "overview",
+    maxRetries: 0,
+    initialAttempt: { rawText: bodyWithValidCite, wasInterrupted: false },
+    executeAttempt: async ({ prompt }) => {
+      promptsSeen.push(prompt);
+      u3Call += 1;
+      if (u3Call === 1) {
+        // Thiếu Thiên Cơ
+        return {
+          rawText: `Thái Âm mang lại nhiều thuận lợi trong công việc [Nguồn: ${entryId}].`,
+          wasInterrupted: false,
+        };
+      }
+      return {
+        rawText: `Thiên Cơ cùng Thái Âm tại Mệnh tạo thuận lợi lớn. Nhờ vậy công việc và tinh thần luôn ổn định [Nguồn: ${entryId}].`,
+        wasInterrupted: false,
+      };
+    },
+  });
+  assert.equal(resTokenRetry.retryCount, 1);
+  assert.equal(resTokenRetry.llmCallCount, 3);
+  assert.ok(promptsSeen[1].includes("MISSING_FACT_TOKENS") && promptsSeen[1].includes("Thiên Cơ"));
+
+  // Mock thiếu sàn: lần 1 ngắn hơn -> lý do nêu số từ thiếu sàn -> lần 2 đệm câu 2 -> chấp nhận
+  const floorPrompts: string[] = [];
+  let floorCall = 0;
+  const resFloorPad = await generateWithRetry({
+    basePrompt: "base",
+    citationRetryAddendum: "",
+    allowedEntries: entries,
+    verifyOptions: { chart, sectionId: "chapter_overview", chapterMode: "overview" },
+    chapterMode: "overview",
+    expectedMinWords: 80,
+    maxRetries: 0,
+    initialAttempt: { rawText: bodyWithValidCite, wasInterrupted: false },
+    executeAttempt: async ({ prompt }) => {
+      floorPrompts.push(prompt);
+      floorCall += 1;
+      if (floorCall === 1) {
+        // Ngắn hơn gốc (gây tăng deficit)
+        return {
+          rawText: `Thiên Cơ và Thái Âm tại Mệnh mang lại thuận lợi [Nguồn: ${entryId}].`,
+          wasInterrupted: false,
+        };
+      }
+      return {
+        rawText: `Thiên Cơ và Thái Âm tại Mệnh tạo thuận lợi lớn. Nhờ nền tảng vững vàng đó, đương số duy trì được nhịp phát triển ổn định, bền bỉ và chủ động hơn trong mọi quyết định quan trọng suốt nhiều năm [Nguồn: ${entryId}].`,
+        wasInterrupted: false,
+      };
+    },
+  });
+  assert.equal(resFloorPad.retryCount, 1);
+  assert.ok(floorPrompts[1].includes("FLOOR_DEFICIT_INCREASED"));
+
+  // Mock lần 2 vẫn thiếu sàn -> bị từ chối giữ bản gốc
+  const resFloorReject = await generateWithRetry({
+    basePrompt: "base",
+    citationRetryAddendum: "",
+    allowedEntries: entries,
+    verifyOptions: { chart, sectionId: "chapter_overview", chapterMode: "overview" },
+    chapterMode: "overview",
+    expectedMinWords: 80,
+    maxRetries: 0,
+    initialAttempt: { rawText: bodyWithValidCite, wasInterrupted: false },
+    executeAttempt: async () => ({
+      rawText: `Thiên Cơ và Thái Âm tại Mệnh mang lại thuận lợi [Nguồn: ${entryId}].`,
+      wasInterrupted: false,
+    }),
+  });
+  assert.equal(resFloorReject.retryCount, 0);
+  assert.equal(resFloorReject.chosenBodyText.includes("suốt cả giai đoạn trưởng thành"), true);
+
+  // Ca mở đầu xấu <= 30 từ (r01 === 0) được chấp nhận khi hết mở đầu xấu
+  const badShortBody = `Thiên Cơ tại Mệnh là thế cục mang lại sự linh hoạt [Nguồn: ${entryId}].\n\nĐoạn hai bổ sung [Nguồn: ${entryId}].`;
+  const resBadShort = await generateWithRetry({
+    basePrompt: "base",
+    citationRetryAddendum: "",
+    allowedEntries: entries,
+    verifyOptions: { chart, sectionId: "chapter_overview", chapterMode: "overview" },
+    chapterMode: "overview",
+    maxRetries: 0,
+    initialAttempt: { rawText: badShortBody, wasInterrupted: false },
+    executeAttempt: async () => ({
+      rawText: `Thiên Cơ tại Mệnh mang lại sự linh hoạt rõ rệt [Nguồn: ${entryId}].`,
+      wasInterrupted: false,
+    }),
+  });
+  assert.equal(resBadShort.retryCount, 1);
+  assert.ok(resBadShort.chosenBodyText.startsWith("Thiên Cơ tại Mệnh"));
+
+  // Mock toàn lỗi -> llmCallCount <= MAX_CHAPTER_LLM_CALLS (8)
+  const resMaxCalls = await generateWithRetry({
+    basePrompt: "base",
+    citationRetryAddendum: "",
+    allowedEntries: entries,
+    verifyOptions: { chart, sectionId: "palaces_core", chapterMode: "palace_group" },
+    chapterMode: "palace_group",
+    executeAttempt: async () => ({
+      rawText: `${longOpening} [Nguồn: ${entryId}]`,
+      wasInterrupted: false,
+    }),
+  });
+  assert.ok(resMaxCalls.llmCallCount <= MAX_CHAPTER_LLM_CALLS);
+});
+
+runTest("[1.10.4 · TEST-42] W3 chuẩn hoá xác định phi tinh từ can (Saint ch.2, thẻ Phi Tinh, thị phi, gạch/tiêu đề)", () => {
+  const saintCh2Excerpt =
+    "Phi tinh từ can Mệnh tác động đưa Thiên Lương hóa Lộc nhập Quan Lộc và Vũ Khúc hóa Kỵ nhập Tử Nữ.";
+  const norm1 = normalizeTerminologyR05(saintCh2Excerpt);
+  assert.ok(norm1.startsWith("Can Mệnh tác động"));
+  assert.equal(normalizeTerminologyR05(norm1), norm1);
+
+  const bracketAndNoise =
+    "Thẻ [Phi Tinh Can Cung Quan Lộc (Bính)] và cụm thị phi tinh thần phải giữ nguyên. Ngoài ra phi tinh từ Can Mệnh (Nhâm) đổi thành can.";
+  const norm2 = normalizeTerminologyR05(bracketAndNoise);
+  assert.ok(norm2.includes("[Phi Tinh Can Cung Quan Lộc (Bính)]"));
+  assert.ok(norm2.includes("thị phi tinh thần"));
+  assert.ok(norm2.includes("can Mệnh (Nhâm)"));
+
+  const headingBullet = "### Luận giải phi tinh từ can Đại Hạn\n- Xét phi tinh từ can Quan Lộc để thấy biến động.";
+  const norm3 = normalizeTerminologyR05(headingBullet);
+  assert.ok(norm3.includes("### Luận giải can Đại Hạn"));
+  assert.ok(norm3.includes("- Xét can Quan Lộc để thấy biến động."));
+});
+
+await runAsyncTest("[1.10.4 · TEST-43] W4 gạch dài: đo audit, tách xác định Saint ch.7, U4b gạch 1 câu > 100 từ & bảo vệ nhãn sao", async () => {
+  const saintLive1103 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.10.3-live-20261202.md"), "utf8");
+  const anLive1103 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.10.3-live-20261202.md"), "utf8");
+  const saintReal = buildSaintReal1977ChartForTest();
+  const anReal = buildNguyenVanAn1995Chart();
+
+  const saintCh7 = extractChapterFromLiveMd(saintLive1103, 7);
+  const anCh7 = extractChapterFromLiveMd(anLive1103, 7);
+  assert.equal(auditChapterStyle(saintCh7, { sectionId: "horizon_5y", chapterMode: "horizon", chart: saintReal }).longBulletCount, 3);
+  assert.equal(auditChapterStyle(anCh7, { sectionId: "horizon_5y", chapterMode: "horizon", chart: anReal }).longBulletSentenceCount, 4);
+
+  // longBulletSentenceCount > 0 không chặn passed khi mọi cổng khác sạch
+  const cleanBullet65 = `- Điểm đáng chú ý: Thái Âm tại Mệnh Cung năm 2026 ${Array(56).fill("từ").join(" ")}.`;
+  const cleanCh7 = [
+    "Thái Âm mang lại cơ hội ổn định.",
+    "",
+    "### 1. Tổng quan xu hướng 5 năm",
+    "Xu hướng chung ổn định.",
+    "### 2. Phân tích từng năm",
+    "Các năm tiến triển đều.",
+    "### 3. Điểm rơi cơ hội và rủi ro",
+    cleanBullet65,
+    "### 4. Chiến lược hành động",
+    "Thái Âm tại Mệnh Cung trong năm 2027 cần giữ nhịp ổn định.",
+  ].join("\n");
+  const cleanAudit = auditChapterStyle(cleanCh7, { sectionId: "horizon_5y", chapterMode: "horizon" });
+  assert.equal(cleanAudit.longBulletCount, 0);
+  assert.equal(cleanAudit.longBulletSentenceCount, 1);
+  assert.equal(cleanAudit.passed, true);
+
+  // Tách xác định 3 gạch Saint ch.7 -> 0 gạch > 100, R-04 giữ 4
+  const splitCh7 = splitLongBulletsR02(saintCh7);
+  assert.equal(splitLongBulletsR02(splitCh7), splitCh7);
+  const splitAudit = auditChapterStyle(splitCh7, { sectionId: "horizon_5y", chapterMode: "horizon", chart: saintReal });
+  assert.equal(splitAudit.longBulletCount, 0);
+  assert.equal(measureCh7R04(splitCh7), 4);
+
+  // Mock U4b cho gạch 1 câu > 100 từ
+  loadKnowledgeBase();
+  const entries = retrieveKnowledgeForDossierSection(saintReal, 'horizon_5y').entries.slice(0, 1);
+  const eid = entries[0].id;
+  const oneSentLongBullet = `- **Điểm đáng chú ý:** Thái Âm mở ra nhiều cơ hội phát triển sự nghiệp bền vững ${Array(46).fill("ổn định").join(" ")} [Nguồn: ${eid}].`;
+  const docWithLongBullet = `Thái Âm dẫn dắt chu kỳ này [Nguồn: ${eid}].\n\n${oneSentLongBullet}`;
+  const resU4bBullet = await generateWithRetry({
+    basePrompt: "base",
+    citationRetryAddendum: "",
+    allowedEntries: entries,
+    verifyOptions: { chart: saintReal, sectionId: "horizon_5y", chapterMode: "horizon" },
+    chapterMode: "horizon",
+    maxRetries: 0,
+    initialAttempt: { rawText: docWithLongBullet, wasInterrupted: false },
+    executeAttempt: async () => ({
+      rawText: `[1] - **Điểm đáng chú ý:** Thái Âm mở ra nhiều cơ hội phát triển sự nghiệp bền vững [Nguồn: ${eid}].\n- Nhờ vậy đương số giữ được nhịp ${Array(20).fill("ổn định").join(" ")}. Đồng thời duy trì ${Array(20).fill("ổn định").join(" ")}.`,
+      wasInterrupted: false,
+    }),
+  });
+  assert.equal(resU4bBullet.retryCount, 1);
+  assert.equal(resU4bBullet.chosenStyleAudit?.longBulletCount, 0);
+
+  // Mock U4b đẩy sao khỏi gạch đầu tiên -> từ chối
+  const resRejectStarDrop = await generateWithRetry({
+    basePrompt: "base",
+    citationRetryAddendum: "",
+    allowedEntries: entries,
+    verifyOptions: { chart: saintReal, sectionId: "horizon_5y", chapterMode: "horizon" },
+    chapterMode: "horizon",
+    maxRetries: 0,
+    initialAttempt: { rawText: docWithLongBullet, wasInterrupted: false },
+    executeAttempt: async () => ({
+      rawText: `[1] - **Điểm đáng chú ý:** Chu kỳ này mở ra nhiều cơ hội phát triển sự nghiệp bền vững [Nguồn: ${eid}].\n- Sao Thái Âm giúp đương số giữ được nhịp ${Array(40).fill("ổn định").join(" ")}.`,
+      wasInterrupted: false,
+    }),
+  });
+  assert.equal(resRejectStarDrop.retryCount, 0);
+});
+
+runTest("[1.10.4 · TEST-44] W5 sửa xác định khẳng định tự hóa sai theo can kỳ hạn (An ch.4, 10 ca đúng, horizon_5y, Đại Hạn/Lưu Niên)", () => {
+  const saintLive1103 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.10.3-live-20261202.md"), "utf8");
+  const anLive1103 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.10.3-live-20261202.md"), "utf8");
+  const saintReal = buildSaintReal1977ChartForTest();
+  const anReal = buildNguyenVanAn1995Chart();
+
+  // An ch.4 sửa đúng + lũy đẳng
+  const anCh4 = extractChapterFromLiveMd(anLive1103, 4);
+  const repAnCh4 = repairTuHoaWrongClaims(anCh4, { chart: anReal, sectionId: "palaces_social_health" });
+  assert.equal(repAnCh4.repairedCount, 1);
+  assert.ok(repAnCh4.text.includes("Tham Lang Bình Hóa Quyền theo can Đại Hạn."));
+  assert.equal(measureTuHoaViolations(repAnCh4.text, anReal).length, 0);
+  assert.equal(repairTuHoaWrongClaims(repAnCh4.text, { chart: anReal, sectionId: "palaces_social_health" }).repairedCount, 0);
+
+  // 10 ca đúng trên toàn bộ Saint + phần còn lại của An giữ nguyên vẹn
+  for (let ch = 1; ch <= 8; ch += 1) {
+    const sCh = extractChapterFromLiveMd(saintLive1103, ch);
+    assert.equal(repairTuHoaWrongClaims(sCh, { chart: saintReal }).repairedCount, 0, `Saint ch.${ch} must not be touched`);
+    if (ch !== 4) {
+      const aCh = extractChapterFromLiveMd(anLive1103, ch);
+      assert.equal(repairTuHoaWrongClaims(aCh, { chart: anReal }).repairedCount, 0, `An ch.${ch} must not be touched`);
+    }
+  }
+
+  // Bỏ qua trong khối năm horizon_5y
+  const h5 = "#### Năm 2026\nTham Lang tự hóa Quyền tại Giao Hữu.";
+  assert.equal(repairTuHoaWrongClaims(h5, { chart: anReal, sectionId: "horizon_5y" }).repairedCount, 0);
+
+  // Bỏ qua khi cả 2 can cùng khớp mà không có ngữ cảnh
+  const bothMatch = "Thiên Lương tự hóa Quyền tại Mệnh.";
+  // Can Bính (2026) -> Thiên Đồng Lộc, Thiên Cơ Quyền; Can Kỷ (An DaXian 25-34) -> Vũ Khúc Lộc, Tham Lang Quyền, Thiên Lương Khoa, Văn Khúc Kỵ.
+  // Dùng periodContext liunian can Bính (2) + câu không có ngữ cảnh, nhưng với Thiên Cơ Hóa Quyền (Bính) vs nếu Đại Hạn cũng can Bính:
+  const ambigChart = { ...anReal, palaces: anReal.palaces.map((p) => p.branch === anReal.daXians[anReal.currentDaXianIndex].palaceBranch ? { ...p, stem: 2 } : p) };
+  const ambig = repairTuHoaWrongClaims("Thiên Cơ tự hóa Quyền tại Mệnh.", {
+    chart: ambigChart,
+    periodContext: { mode: "liunian", stemIndex: 2 },
+  });
+  assert.equal(ambig.repairedCount, 0, "Both stems match without context must be skipped");
+
+  // Ca khoảng tuổi Đại Hạn kế tiếp (35-44 tuổi) sửa theo can Đại Hạn đó
+  const nextDx = anReal.daXians[anReal.currentDaXianIndex + 1];
+  const nextDxPal = anReal.palaces.find((pl) => pl.branch === nextDx.palaceBranch);
+  assert.ok(nextDx && nextDxPal);
+  // Can của cung Đại Hạn kế tiếp của An (35-44): gán stem=7 (Tân -> Cự Môn Hóa Lộc)
+  const nextDxChart = { ...anReal, palaces: anReal.palaces.map((pl) => pl.branch === nextDx.palaceBranch ? { ...pl, stem: 7 } : pl) };
+  const dxNextFix = repairTuHoaWrongClaims(`Giai đoạn ${nextDx.startAge}–${nextDx.endAge} tuổi, Cự Môn tự hóa Lộc tại Quan Lộc.`, {
+    chart: nextDxChart,
+    sectionId: "palaces_core",
+  });
+  assert.equal(dxNextFix.repairedCount, 1);
+  assert.ok(dxNextFix.text.includes("Cự Môn Hóa Lộc theo can Đại Hạn"));
+
+  // Lưu Niên ch.5/6 (năm 2026 can Bính -> Thiên Cơ Hóa Quyền)
+  const lnFix = repairTuHoaWrongClaims("Thiên Cơ tự hóa Quyền tại Mệnh.", {
+    chart: anReal,
+    sectionId: "year_2026",
+    periodContext: { mode: "liunian", stemIndex: 2 },
+  });
+  assert.equal(lnFix.repairedCount, 1);
+  assert.ok(lnFix.text.includes("Thiên Cơ Hóa Quyền theo can Lưu Niên"));
 });
 
 console.log(`\nKết quả verify-dossier-chat-ui: ${passed}/${total} bài kiểm chứng ĐẠT.`);
