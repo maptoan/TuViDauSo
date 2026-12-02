@@ -6,7 +6,7 @@ import { CN_TO_VI_STEM, VI_STEMS, translatePalaceName, translateStarName } from 
 
 
 const U4A_PREDICATE_VERBS =
-  "(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa thủ|tọa|đóng tại|đóng|hội tụ|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|kết hợp|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra|vô chính diệu|an tại|mượn|cảnh báo|quy tụ)";
+  "(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa thủ|tọa|đóng tại|đóng|hội tụ|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|kết hợp|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra|vô chính diệu|an tại|mượn|cảnh báo|quy tụ|cho thấy|cư|quyết định|ưu tiên|hướng tới|đặt|giúp ích|hạn chế|tránh)";
 const U4A_PREDICATE_VERB_RE = new RegExp(`(?<!\\p{L})${U4A_PREDICATE_VERBS}(?!\\p{L})`, "iu");
 const U4A_SUBORD_START_RE = /^(?:Tuy nhiên,\s*)?(?:do|vì|bởi vì|nếu|dù|mặc dù)(?!\p{L})/iu;
 const U4A_RIGHT_SUBORD_START_RE = /^(?:dù|mặc dù|vì|do|bởi vì|nếu)(?!\p{L})/iu;
@@ -68,7 +68,10 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
     } else if (U4A_SUBORD_START_RE.test(left)) {
       return;
     }
-    if (countVisibleWordsWithoutTags(left) < 5 || countVisibleWordsWithoutTags(right) < 8) return;
+    const leftWc = countVisibleWordsWithoutTags(left);
+    const rightWc = countVisibleWordsWithoutTags(right);
+    if (leftWc < 5 || rightWc < 8) return;
+    if (leftWc >= totalWords || rightWc >= totalWords) return;
     if (!U4A_PREDICATE_VERB_RE.test(left)) return;
     candidates.push({
       tier,
@@ -146,12 +149,55 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
     }
   }
 
+  // Tầng B mở rộng: tách tại " cho thấy " (không cần dấu phẩy) khi vế trái đã có vị ngữ
+  const noCommaChoThayRe = /\s+cho\s+thấy\s+/giu;
+  let mct: RegExpExecArray | null;
+  while ((mct = noCommaChoThayRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mct.index);
+    const afterChoThay = sent.slice(mct.index + mct[0].length).trimStart();
+    if (!afterChoThay) continue;
+    const rawRight = `Điều này cho thấy ${afterChoThay}`;
+    pushIfValid(2, mct.index, rawLeft, rawRight, false);
+  }
+
+  // Tầng B/C mở rộng: chèn chủ ngữ mang theo hoặc biến đổi ", nơi"
+  const noiCommaRe = /,\s+nơi(?:\s+mà)?\s+/giu;
+  let mNoi: RegExpExecArray | null;
+  while ((mNoi = noiCommaRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mNoi.index);
+    const afterNoi = sent.slice(mNoi.index + mNoi[0].length).trimStart();
+    if (!afterNoi || !canTransformNoiClause(rawLeft, afterNoi)) continue;
+    pushIfValid(2, mNoi.index, rawLeft, `Tại cung này, ${afterNoi}`, false);
+  }
+
+  const carriedTriggerRe =
+    /,\s+(?=(?:kết hợp|lắng nghe|phòng ngừa|lại thêm|lại gặp|thể hiện|báo hiệu|chịu|đóng vai trò|để\s+\p{L}+)(?!\p{L}))/giu;
+  let mCarry: RegExpExecArray | null;
+  while ((mCarry = carriedTriggerRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mCarry.index);
+    const rawRight = sent.slice(mCarry.index + 1).trimStart();
+    if (!rawRight) continue;
+    const carried = resolveU4aCarriedSubject(rawLeft, rawRight);
+    if (!carried) continue;
+    const nextRight = `${carried.subject} ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+    if (
+      countVisibleWordsWithoutTags(rawLeft) > 60 ||
+      countVisibleWordsWithoutTags(nextRight) > 60
+    ) {
+      continue;
+    }
+    pushIfValid(2, mCarry.index, rawLeft, nextRight, carried.stripSubord);
+  }
+
   // Tầng C: chủ ngữ mới (, <NP> của đương số | , đương số) khi vế phải có động từ chính
+  const tierCTruncatedObjRe =
+    /(?<!\p{L})(?:cho thấy|thể hiện|báo hiệu|phản ánh)(?:\s+(?:rằng\s+)?(?:trong|khi|với|ở|tại|qua|nhờ|do|về|dưới|trên|giữa|sau|trước)\s+[^,.!?]{1,100})?$/iu;
   const tierCRe = /,\s+((?:[\p{L}]+\s+){0,4}(?:của\s+)?đương số)(?!\p{L})/giu;
   let mc: RegExpExecArray | null;
   while ((mc = tierCRe.exec(sent)) !== null) {
     const rawLeft = sent.slice(0, mc.index);
     const rawRight = sent.slice(mc.index + 1).trimStart();
+    if (tierCTruncatedObjRe.test(rawLeft.trim())) continue;
     if (!U4A_PREDICATE_VERB_RE.test(rawRight)) continue;
     pushIfValid(3, mc.index, rawLeft, capitalizeFirstVi(rawRight), true);
   }
@@ -198,14 +244,70 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
   return candidates[0];
 }
 
+function resolveU4aCarriedSubject(
+  rawLeft: string,
+  rawRight: string,
+): { subject: string; stripSubord: boolean } | null {
+  const trimmedLeft = rawLeft.trim();
+  const isLaiNhom = /^(?:lại\s+thêm|lại\s+gặp)(?!\p{L})/iu.test(rawRight);
+  const palaceSubjectRe = new RegExp(
+    `(?:^|[,\\s])cung\\s+(?:${ALL_PALACE_NAMES.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|lưu\\s+[\\p{L}\\s]{1,20})(?!\\p{L})`,
+    "iu",
+  );
+  const starOrPalaceCauseRe = new RegExp(
+    `^(?:vì|do|bởi\s+vì)\\s+(?:cung\\s+|sao\\s+|${CH8_STAR_SOURCE})(?!\\p{L})`,
+    "iu",
+  );
+  if (/(?<!\p{L})đương số(?!\p{L})/iu.test(trimmedLeft) && !isLaiNhom) {
+    return { subject: "Đương số", stripSubord: true };
+  }
+  if (palaceSubjectRe.test(trimmedLeft) || (isLaiNhom && starOrPalaceCauseRe.test(trimmedLeft))) {
+    return { subject: "Cung này", stripSubord: true };
+  }
+  if (!isLaiNhom && !/^(?:khi|nếu|để|nhằm|vì|do|bởi\s+vì|dù|mặc\s+dù)(?!\p{L})/iu.test(trimmedLeft)) {
+    return { subject: "Điều này", stripSubord: false };
+  }
+  return null;
+}
+
+
+const NOI_RIGHT_VERB_START_RE =
+  /^(?:hội tụ|quy tụ|tập trung|tọa thủ|tọa lạc|chứa|có|là|mang|đóng|nằm|diễn ra|xảy ra|gặp|tạo|hình thành|ảnh hưởng|tác động|mở ra|đem lại|dẫn đến|giúp|khiến|kết hợp|bao gồm|gồm|chiếu|xung|an|đặt)(?!\p{L})/iu;
+const NOI_PREDICATE_RE =
+  /(?<!\p{L})(?:ngự trị|tọa lạc|tọa thủ|tọa|an tại|an|đóng tại|đóng|nằm|diễn ra|xảy ra|là|có|mang|giúp|tạo|khiến|gặp|chứa|hội tụ|hội|xung|chiếu|nhập|gánh|chịu|xuất hiện|hình thành|đòi hỏi|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|tác động|ảnh hưởng|biến|trở thành|quyết định|chi phối)(?!\p{L})/iu;
+
+export function canTransformNoiClause(rawLeft: string, afterNoi: string): boolean {
+  const left = rawLeft.trim();
+  const right = afterNoi.trim();
+  if (!left || !right) return false;
+  const nonPalaceLeftSubjRe = new RegExp(
+    `^(?:năm\\s+\\d{4}|(?:sao\\s+)?(?:${CH8_STAR_SOURCE}))(?!\\p{L})`,
+    "iu",
+  );
+  if (nonPalaceLeftSubjRe.test(left)) return false;
+  if (NOI_RIGHT_VERB_START_RE.test(right)) return false;
+  if (!NOI_PREDICATE_RE.test(right)) return false;
+  const palaceAlt = ALL_PALACE_NAMES.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const palaceMatches = left.match(new RegExp(`(?<!\\p{L})cung\\s+(?:${palaceAlt})(?!\\p{L})`, "giu")) ?? [];
+  if (palaceMatches.length !== 1) return false;
+  const tailPalaceRe = new RegExp(
+    `(?:^|\\s)(?:tại|ở|vào|thuộc|của)?\\s*cung\\s+(?:${palaceAlt})(?:\\s*\\([^)]*\\))?(?:\\s*\\[[^\\]]*\\])?$`,
+    "iu",
+  );
+  return tailPalaceRe.test(left);
+}
+
 function splitSingleLongSentenceU4a(sent: string, depth = 0): string[] {
   if (depth >= 2 || countVisibleWordsWithoutTags(sent) <= 60) return [sent];
   const best = findBestU4aSplit(sent);
   if (!best) return [sent];
-  return [
-    ...splitSingleLongSentenceU4a(best.leftText, depth + 1),
-    ...splitSingleLongSentenceU4a(best.rightText, depth + 1),
-  ];
+  const leftParts = splitSingleLongSentenceU4a(best.leftText, depth + 1);
+  const rightParts = splitSingleLongSentenceU4a(best.rightText, depth + 1);
+  const combined = [...leftParts, ...rightParts];
+  if (combined.some((part) => countVisibleWordsWithoutTags(part) > 60) && depth === 1) {
+    return [sent];
+  }
+  return combined;
 }
 
 /**
@@ -1384,10 +1486,6 @@ export function splitLongBulletsR02(text: string): string {
       out.push(rawLine);
       continue;
     }
-    if (countVisibleWordsWithoutTags(trimmed) <= 100) {
-      out.push(rawLine);
-      continue;
-    }
     const markerMatch = trimmed.match(/^([-*]|\d+\.)\s+(.*)$/u);
     if (!markerMatch) {
       out.push(rawLine);
@@ -1396,7 +1494,26 @@ export function splitLongBulletsR02(text: string): string {
     const firstMarker = `${markerMatch[1]} `;
     const contMarker = markerMatch[1] === "*" ? "* " : "- ";
     const body = markerMatch[2];
-    const sents = splitProseIntoSentencesR02(body);
+    const rawSents = splitProseIntoSentencesR02(body);
+    const hasLongBulletSent = rawSents.some((sent) => countVisibleWordsWithoutTags(sent) > 60);
+    if (countVisibleWordsWithoutTags(trimmed) <= 100 && !hasLongBulletSent) {
+      out.push(rawLine);
+      continue;
+    }
+    const splitOriginFlags: boolean[] = [];
+    const sents: string[] = [];
+    for (const rawSent of rawSents) {
+      if (countVisibleWordsWithoutTags(rawSent) > 60) {
+        const parts = splitSingleLongSentenceU4a(rawSent, 0);
+        for (let pi = 0; pi < parts.length; pi += 1) {
+          sents.push(parts[pi]);
+          splitOriginFlags.push(pi > 0);
+        }
+      } else {
+        sents.push(rawSent);
+        splitOriginFlags.push(false);
+      }
+    }
     if (sents.length < 2) {
       out.push(rawLine);
       continue;
@@ -1404,12 +1521,17 @@ export function splitLongBulletsR02(text: string): string {
     const isDiemDangChuY = /^[-*]\s*(?:\*\*)?Điểm đáng chú ý/iu.test(trimmed);
     const groups: string[][] = [];
     let cur: string[] = [];
-    for (const sent of sents) {
+    for (let si = 0; si < sents.length; si += 1) {
+      const sent = sents[si];
       const mkr = groups.length === 0 ? firstMarker : contMarker;
       const cand = `${mkr}${[...cur, sent].join(" ")}`;
       const canBreakForDiemDangChuY =
         !isDiemDangChuY || groups.length > 0 || CH8_STAR_RE.test(cur.join(" "));
-      if (cur.length > 0 && countVisibleWordsWithoutTags(cand) > 100 && canBreakForDiemDangChuY) {
+      const shouldBreak =
+        cur.length > 0 &&
+        canBreakForDiemDangChuY &&
+        (countVisibleWordsWithoutTags(cand) > 100 || splitOriginFlags[si]);
+      if (shouldBreak) {
         groups.push(cur);
         cur = [sent];
       } else {

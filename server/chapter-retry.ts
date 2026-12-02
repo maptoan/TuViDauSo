@@ -29,6 +29,7 @@ import {
   extractLongBulletTargets,
   extractLongSentencesOver60,
   isBadOpeningSentenceText,
+  insertDeterministicR03MissingConclusions,
   insertDeterministicR04Reason,
   isGateBadOpeningPrefix,
   locateOpeningSentenceSpan,
@@ -1772,10 +1773,10 @@ export async function generateWithRetry<TMeta = unknown>(
 
     const u3ReserveFinalExp =
       typeof params.expectedMinWords === "number" &&
-      chosenStyleAudit.wordCount < params.expectedMinWords - 100
+      chosenStyleAudit.wordCount < params.expectedMinWords
         ? 1
         : 0;
-    const u3MaxTries = u3ReserveFinalExp ? 1 : 2;
+    const u3MaxTries = 2;
     for (let u3Try = 1; u3Try <= u3MaxTries; u3Try += 1) {
       if (
         llmCallCount >= MAX_CHAPTER_LLM_CALLS - u3ReserveFinalExp ||
@@ -1914,10 +1915,10 @@ export async function generateWithRetry<TMeta = unknown>(
 
     const u4bReserveFinalExp =
       typeof params.expectedMinWords === "number" &&
-      chosenStyleAudit.wordCount < params.expectedMinWords - 100
+      chosenStyleAudit.wordCount < params.expectedMinWords
         ? 1
         : 0;
-    const u4bMaxTries = u4bReserveFinalExp ? 1 : 2;
+    const u4bMaxTries = 2;
     for (let u4bTry = 1; u4bTry <= u4bMaxTries; u4bTry += 1) {
       if (
         currentTargets.length === 0 ||
@@ -2060,6 +2061,160 @@ export async function generateWithRetry<TMeta = unknown>(
     }
   }
 
+  // W3: Pha rút ngắn riêng (sau U4b, trước Y2/Y5) khi vượt trần * 1.25
+  if (
+    styleEnabled &&
+    chosenStyleAudit &&
+    typeof params.expectedMaxWords === "number" &&
+    chosenStyleAudit.wordCount > params.expectedMaxWords * 1.25 &&
+    llmCallCount < MAX_CHAPTER_LLM_CALLS &&
+    !(params.isAborted?.() ?? false)
+  ) {
+    const capLimit = Math.floor(params.expectedMaxWords * 1.25);
+    const minW = params.expectedMinWords ?? Math.max(300, Math.floor(params.expectedMaxWords * 0.7));
+    const maxW = params.expectedMaxWords;
+    const targetWords = Math.max(minW, Math.round((minW + maxW) / 2));
+    const sectionId = params.verifyOptions.sectionId;
+    const extraPreserveRules: string[] = [];
+    if (sectionId === "horizon_10y") {
+      extraPreserveRules.push(
+        "- Với Chương 7 (Vận hạn 10 năm): BẮT BUỘC giữ đủ 4 câu Tứ Hóa (Hóa Lộc, Hóa Quyền, Hóa Khoa, Hóa Kỵ) cho mỗi năm.",
+      );
+    }
+    if (sectionId === "appendix") {
+      extraPreserveRules.push(
+        "- Với Chương 8 (Phụ lục): BẮT BUỘC giữ đủ 5 mục `### 1.`..`### 5.` và các dòng `- Điểm đáng chú ý` kèm tên sao.",
+      );
+    }
+
+    interface W3ShortenCandidate {
+      bodyText: string;
+      meta: TMeta | undefined;
+      audit: ReturnType<typeof verifyAcademicCitationsAndClaims>;
+      styleAudit: ChapterStyleAuditResult;
+      wordCount: number;
+      normalizedChanged: boolean;
+    }
+
+    const validShortenedCandidates: W3ShortenCandidate[] = [];
+    const w3MaxTries = Math.min(2, MAX_CHAPTER_LLM_CALLS - llmCallCount);
+    let w3AcceptedDirect = false;
+
+    for (let w3Try = 1; w3Try <= w3MaxTries; w3Try += 1) {
+      if (llmCallCount >= MAX_CHAPTER_LLM_CALLS || (params.isAborted?.() ?? false)) {
+        break;
+      }
+      const w3PromptLines = [
+        `[RÚT NGẮN CHƯƠNG VƯỢT TRẦN — ${sectionId ?? params.chapterMode}]:`,
+        `Chương hiện có ${chosenStyleAudit.wordCount} từ, vượt xa ngưỡng trần cho phép (${maxW} từ, trần cứng rút ngắn <= ${capLimit} từ).`,
+        `Hãy viết lại cô đọng toàn bộ chương về trong khung [${minW}, ${maxW}] từ (mục tiêu khoảng ${targetWords} từ), giữ nguyên cấu trúc các tiêu đề mục và toàn bộ dữ kiện cứng.`,
+        "QUY TẮC BẮT BUỘC:",
+        "- Giữ nguyên toàn bộ thẻ `[Nguồn: ...]` hiện có và mọi can-chi, năm/tuổi, tên sao, tên cung, độ sáng, Tứ Hóa.",
+        "- Chỉ cắt bỏ diễn giải trùng lặp, rườm rà; mỗi câu <= 60 từ.",
+        ...extraPreserveRules,
+        "",
+        "--- BẢN THẢO CẦN RÚT NGẮN ---",
+        chosenBodyText,
+      ];
+
+      const w3AttemptIdx = llmCallCount;
+      llmCallCount += 1;
+      params.onRetrying?.({
+        attemptIndex: w3AttemptIdx,
+        reason: "style",
+        retryingForCitations: false,
+        retryingForFlags: false,
+        retryingForStyle: true,
+        message: `Đang rút ngắn chương vượt trần (${chosenStyleAudit.wordCount}/${capLimit} từ)...`,
+      });
+
+      let w3Attempt: ChapterAttemptResult<TMeta>;
+      try {
+        w3Attempt = await params.executeAttempt({
+          prompt: w3PromptLines.join("\n"),
+          attemptIndex: w3AttemptIdx,
+          reason: "style",
+        });
+      } catch (err) {
+        w3Attempt = { rawText: "", wasInterrupted: true, error: err };
+      }
+
+      if (params.isAborted?.() ?? false) break;
+      if (w3Attempt.wasInterrupted || w3Attempt.error !== undefined || !w3Attempt.rawText.trim()) {
+        continue;
+      }
+
+      const cleanedW3 = stripRewriteFences(w3Attempt.rawText);
+      const w3Transformed = transform(cleanedW3);
+      const w3Audit = verifyAcademicCitationsAndClaims(
+        w3Transformed.bodyText,
+        params.allowedEntries,
+        params.verifyOptions,
+      );
+      const w3WordCount = countAuditWords(w3Transformed.bodyText);
+      attemptWordCounts.push(w3WordCount);
+      const w3StyleAudit = auditChapterStyle(w3Transformed.bodyText, styleAuditOptions);
+
+      const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
+      const prevCritCodes = new Set(prevCrit.map((f) => f.code));
+      const newCrit = w3Audit.auditFlags.filter((f) => f.severity === "critical");
+      const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
+      const nextValidCiteSet = new Set(w3Audit.validCitationIds);
+      const citationsPreserved =
+        w3Audit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+        chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
+      const hardViolationsNotIncreased =
+        countHardStyleViolations(w3StyleAudit) <= countHardStyleViolations(chosenStyleAudit);
+
+      if (
+        !hasNewCritCode &&
+        newCrit.length <= prevCrit.length &&
+        hardViolationsNotIncreased &&
+        citationsPreserved &&
+        w3WordCount < chosenWordCount
+      ) {
+        const cand: W3ShortenCandidate = {
+          bodyText: w3Transformed.bodyText,
+          meta: w3Attempt.meta ?? chosenMeta,
+          audit: w3Audit,
+          styleAudit: w3StyleAudit,
+          wordCount: w3WordCount,
+          normalizedChanged: Boolean(w3Transformed.bodyChangedByNormalization),
+        };
+        validShortenedCandidates.push(cand);
+        if (w3WordCount <= capLimit) {
+          chosenBodyText = cand.bodyText;
+          chosenMeta = cand.meta;
+          chosenAudit = cand.audit;
+          chosenStyleAudit = cand.styleAudit;
+          chosenWordCount = cand.wordCount;
+          chosenNormalizedChanged = cand.normalizedChanged;
+          replacedFromInitial = true;
+          pendingAddendumToStream = "";
+          retryCount += 1;
+          retryReasons.push("style");
+          w3AcceptedDirect = true;
+          break;
+        }
+      }
+    }
+
+    if (!w3AcceptedDirect && validShortenedCandidates.length > 0) {
+      validShortenedCandidates.sort((a, b) => a.wordCount - b.wordCount);
+      const best = validShortenedCandidates[0];
+      chosenBodyText = best.bodyText;
+      chosenMeta = best.meta;
+      chosenAudit = best.audit;
+      chosenStyleAudit = best.styleAudit;
+      chosenWordCount = best.wordCount;
+      chosenNormalizedChanged = best.normalizedChanged;
+      replacedFromInitial = true;
+      pendingAddendumToStream = "";
+      retryCount += 1;
+      retryReasons.push("style");
+    }
+  }
+
   // Y2: Chèn câu "vì sao" xác định cho cung/năm ch.5-6 còn thiếu (sau U4b, trước Y5)
   if (
     styleEnabled &&
@@ -2104,6 +2259,52 @@ export async function generateWithRetry<TMeta = unknown>(
         chosenAudit = y2Audit;
         chosenStyleAudit = y2StyleAudit;
         chosenWordCount = countAuditWords(y2Res.text);
+        replacedFromInitial = true;
+        pendingAddendumToStream = "";
+      }
+    }
+  }
+
+  // W4: Chèn kết luận cung còn thiếu ngay dưới ### Cung ... (sau Y2, trước Z2)
+  if (
+    styleEnabled &&
+    chosenStyleAudit &&
+    chosenStyleAudit.r03Violations > 0 &&
+    chosenStyleAudit.r03ViolationDetails.some((d) =>
+      d.reason.startsWith("thiếu dòng kết luận in đậm"),
+    )
+  ) {
+    const w4Res = insertDeterministicR03MissingConclusions(chosenBodyText, {
+      sectionId: params.verifyOptions.sectionId,
+      chapterMode: params.chapterMode,
+      chart: params.verifyOptions.chart,
+    });
+    if (w4Res.insertedCount > 0 && w4Res.text !== chosenBodyText) {
+      const w4Audit = verifyAcademicCitationsAndClaims(
+        w4Res.text,
+        params.allowedEntries,
+        params.verifyOptions,
+      );
+      const w4StyleAudit = auditChapterStyle(w4Res.text, styleAuditOptions);
+      const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
+      const prevCritCodes = new Set(prevCrit.map((f) => f.code));
+      const newCrit = w4Audit.auditFlags.filter((f) => f.severity === "critical");
+      const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
+      const nextValidCiteSet = new Set(w4Audit.validCitationIds);
+      const citationsPreserved =
+        w4Audit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+        chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
+      const w4Accepted =
+        w4StyleAudit.r03Violations < chosenStyleAudit.r03Violations &&
+        !hasNewCritCode &&
+        newCrit.length <= prevCrit.length &&
+        w4StyleAudit.tuHoaViolations <= chosenStyleAudit.tuHoaViolations &&
+        citationsPreserved;
+      if (w4Accepted) {
+        chosenBodyText = w4Res.text;
+        chosenAudit = w4Audit;
+        chosenStyleAudit = w4StyleAudit;
+        chosenWordCount = countAuditWords(w4Res.text);
         replacedFromInitial = true;
         pendingAddendumToStream = "";
       }
@@ -2218,14 +2419,17 @@ export async function generateWithRetry<TMeta = unknown>(
           expansionRejections.push("Y5:appliedCount=0");
         } else {
           const y5Transformed = transform(appliedY5.candidateRaw);
+          const y5NormalizedText = splitLongBulletsR02(
+            splitLongSentencesR02(y5Transformed.bodyText),
+          );
           const y5Audit = verifyAcademicCitationsAndClaims(
-            y5Transformed.bodyText,
+            y5NormalizedText,
             params.allowedEntries,
             params.verifyOptions,
           );
-          const y5WordCount = countAuditWords(y5Transformed.bodyText);
+          const y5WordCount = countAuditWords(y5NormalizedText);
           attemptWordCounts.push(y5WordCount);
-          const y5StyleAudit = auditChapterStyle(y5Transformed.bodyText, styleAuditOptions);
+          const y5StyleAudit = auditChapterStyle(y5NormalizedText, styleAuditOptions);
 
           const prevTargetDeficit = Math.max(0, targetWords - chosenStyleAudit.wordCount);
           const nextTargetDeficit = Math.max(0, targetWords - y5StyleAudit.wordCount);
@@ -2244,9 +2448,12 @@ export async function generateWithRetry<TMeta = unknown>(
           if (hasNewCritCode || newCrit.length > prevCrit.length) y5Reasons.push("critical");
           if (!citationsPreserved) y5Reasons.push("citation");
           if (y5StyleAudit.r01Violations > chosenStyleAudit.r01Violations) y5Reasons.push("r01");
+          if (y5StyleAudit.longSentenceCount > chosenStyleAudit.longSentenceCount) y5Reasons.push("longSentence");
+          if (y5StyleAudit.longBulletCount > chosenStyleAudit.longBulletCount) y5Reasons.push("longBullet");
+          if (y5StyleAudit.longBulletSentenceCount > chosenStyleAudit.longBulletSentenceCount) y5Reasons.push("longBulletSentence");
 
           if (y5Reasons.length === 0) {
-            chosenBodyText = y5Transformed.bodyText;
+            chosenBodyText = y5NormalizedText;
             chosenMeta = y5Attempt.meta ?? chosenMeta;
             chosenAudit = y5Audit;
             chosenStyleAudit = y5StyleAudit;
