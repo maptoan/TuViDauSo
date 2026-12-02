@@ -2000,7 +2000,7 @@ function buildYearY2Sentence(
   const phrase =
     Y2_SIHUA_YEAR_PHRASES[picked.mutagenKey] ??
     "tạo nên chuyển biến rõ nét cần theo dõi sát sao";
-  return `Vì ${picked.starNameVi} ${picked.mutagenVi}${stemPart} nhập cung Lưu ${picked.periodPalaceRoleVi} trùng ${picked.natalPalaceNameVi}, năm ${yearLabel} ${phrase}.`;
+  return `Vì ${picked.starNameVi} ${picked.mutagenVi}${stemPart} nhập ${picked.periodPalaceRoleVi} trùng ${picked.natalPalaceNameVi}, năm ${yearLabel} ${phrase}.`;
 }
 
 function appendSentenceToFirstProseParagraph(
