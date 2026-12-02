@@ -14,6 +14,8 @@ import {
 export { resolveDaXianKyTargets };
 import { countAuditWords } from "./verifier.ts";
 
+export const PROJECTED_TOTAL_WORDS_THRESHOLD = 10700;
+
 export interface ChapterStyleAuditOptions {
   sectionId?: string;
   chapterMode?: string;
@@ -1344,8 +1346,8 @@ export function auditChapterStyle(
     overExcess === 0 ? 0 : Math.min(3, Math.ceil(overExcess / 150));
   const isProjectedOver =
     typeof options?.projectedTotalWords === "number" &&
-    options.projectedTotalWords > 11800;
-  const softCapFactor = isProjectedOver ? 1.05 : 1.25;
+    options.projectedTotalWords > PROJECTED_TOTAL_WORDS_THRESHOLD;
+  const softCapFactor = isProjectedOver ? 1.0 : 1.25;
   const isHeavyOverSoftValve =
     typeof options?.expectedMaxWords === "number" &&
     wordCount > options.expectedMaxWords * softCapFactor;

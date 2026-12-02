@@ -24,6 +24,7 @@ import {
 } from "../src/lib/ziwei/chapter-normalize.ts";
 import { CN_TO_VI_STAR } from "../src/lib/ziwei/vi-i18n.ts";
 import {
+  PROJECTED_TOTAL_WORDS_THRESHOLD,
   auditChapterStyle,
   buildStyleRetryAddendum,
   extractLongBulletTargets,
@@ -1633,8 +1634,12 @@ export async function generateWithRetry<TMeta = unknown>(
   ) {
     const minW = params.expectedMinWords;
     const maxW = params.expectedMaxWords;
-    const targetWords =
-      typeof maxW === "number" && maxW > minW
+    const isProjectedOverX5 =
+      typeof params.projectedTotalWords === "number" &&
+      params.projectedTotalWords > PROJECTED_TOTAL_WORDS_THRESHOLD;
+    const targetWords = isProjectedOverX5
+      ? minW + 50
+      : typeof maxW === "number" && maxW > minW
         ? Math.min(maxW - 20, Math.round(minW + 0.55 * (maxW - minW)))
         : minW + 50;
 
@@ -2094,11 +2099,11 @@ export async function generateWithRetry<TMeta = unknown>(
     }
   }
 
-  // W3: Pha rút ngắn riêng (sau U4b, trước Y2/Y5) khi vượt trần * 1.25 (hoặc * 1.05 nếu chiếu tổng > 11.800)
+  // W3: Pha rút ngắn riêng (sau U4b, trước Y2/Y5) khi vượt trần * 1.25 (hoặc * 1.0 nếu chiếu tổng > 10.700)
   const isProjectedOver =
     typeof params.projectedTotalWords === "number" &&
-    params.projectedTotalWords > 11800;
-  const w3CapFactor = isProjectedOver ? 1.05 : 1.25;
+    params.projectedTotalWords > PROJECTED_TOTAL_WORDS_THRESHOLD;
+  const w3CapFactor = isProjectedOver ? 1.0 : 1.25;
   if (
     styleEnabled &&
     chosenStyleAudit &&
@@ -2111,7 +2116,7 @@ export async function generateWithRetry<TMeta = unknown>(
     const minW = params.expectedMinWords ?? Math.max(300, Math.floor(params.expectedMaxWords * 0.7));
     const maxW = params.expectedMaxWords;
     const targetWords = isProjectedOver
-      ? Math.min(maxW, Math.max(minW + 50, Math.round((minW + maxW) / 2)))
+      ? maxW
       : Math.max(minW, Math.round((minW + maxW) / 2));
     const sectionId = params.verifyOptions.sectionId;
     const extraPreserveRules: string[] = [];
@@ -2401,8 +2406,12 @@ export async function generateWithRetry<TMeta = unknown>(
   ) {
     const minW = params.expectedMinWords;
     const maxW = params.expectedMaxWords;
-    const targetWords =
-      typeof maxW === "number" && maxW > minW
+    const isProjectedOverY5 =
+      typeof params.projectedTotalWords === "number" &&
+      params.projectedTotalWords > PROJECTED_TOTAL_WORDS_THRESHOLD;
+    const targetWords = isProjectedOverY5
+      ? minW + 50
+      : typeof maxW === "number" && maxW > minW
         ? Math.min(maxW - 20, Math.round(minW + 0.55 * (maxW - minW)))
         : minW + 50;
     const thinSections = collectThinH3Sections(chosenBodyText, 4);

@@ -61,6 +61,7 @@ import {
   registerApiRoutes,
   validateChatQuestionSuggestionsInput,
   verifyQuestionSuggestionsGate,
+  applyProjectedLengthGuidance,
   computeProjectedTotalWords,
 } from '../server';
 import {
@@ -6550,24 +6551,53 @@ runTest("[1.10.9 · TEST-65] V3 U4a ca Saint ch.6 63w + ràng buộc chủ thể
   assert.ok(!outNoDs.includes("Cung này hạn chế") && !outNoDs.includes("Điều này hạn chế"), "Human action verb must not fallback to Cung này/Điều này");
 });
 
-await runAsyncTest("[1.10.9 · TEST-66] V4 projectedTotalWords > 11.800 siết ngưỡng ×1,05 & W3 giữ cấu trúc; không chiếu giữ ×1,25", async () => {
-  const projectedAn = computeProjectedTotalWords(
+await runAsyncTest("[1.10.9 · TEST-66] V4 hiệu chuẩn: trần còn lại & ngưỡng 10.700; vượt ngưỡng siết ×1,0 & minW+50; <=10.700 giữ ×1,25", async () => {
+  // Ca quỹ đạo An 1.10.8 trước ch2: 1296 + 9600 (tổng expectedMaxWords ch2..ch8) = 10896 > 10700
+  const projectedAnBeforeCh2 = computeProjectedTotalWords(
+    1296,
+    ["chapter_overview"],
+    "palaces_core",
+  );
+  assert.equal(projectedAnBeforeCh2, 10896, "An trajectory before ch2 must equal 1296 + 9600 = 10896");
+
+  // Ca ch7 sau 6 chương: 9800 + 1900 (horizon_5y) + 1800 (horizon_10y) = 13500 > 10700
+  const projectedAnBeforeCh7 = computeProjectedTotalWords(
     9800,
     ["chapter_overview", "palaces_core", "palaces_family", "palaces_social_health", "period_current", "period_next"],
     "horizon_5y",
   );
-  // 9800 + 1800 (horizon_5y) + 1700 (horizon_10y) = 13300 > 11800
-  assert.equal(projectedAn, 13300, "Projected total must add remaining midpoints including current");
+  assert.equal(projectedAnBeforeCh7, 13500, "Projected total must add remaining expectedMaxWords including current");
+
+  // Ca chiếu <= 10700: 1000 + 9600 = 10600 <= 10700 (không siết)
+  const projectedBelowCap = computeProjectedTotalWords(
+    1000,
+    ["chapter_overview"],
+    "palaces_core",
+  );
+  assert.equal(projectedBelowCap, 10600, "Projected total <= 10700 must be computed cleanly");
   assert.equal(computeProjectedTotalWords(9800, undefined, "horizon_5y"), undefined, "Backward compat when completedSectionIds omitted");
 
-  // Audit: ch.7 với 2050 từ (1.079x > 1.05x nhưng < 1.25x của 1900)
-  const fillerPara = "Năm 2026 ghi nhận sự dịch chuyển rõ nét tại cung Lưu Mệnh. ".repeat(170);
+  // Prompt mục tiêu sinh chương còn lại = minW + 50 khi > 10700; giữ nguyên khi <= 10700
+  const promptTight = applyProjectedLengthGuidance("BASE", 10896, 1000, 1100);
+  assert.ok(promptTight.includes("1050"), "Tightened generation target must be minW + 50 (1050)");
+  const promptNormal = applyProjectedLengthGuidance("BASE", 10700, 1000, 1100);
+  assert.equal(promptNormal, "BASE", "Projected <= 10700 must keep base prompt unchanged");
+
+  // Audit: ch.7 với 1950 từ (1.026x > 1.0x nhưng < 1.25x của 1900)
+  const fillerPara = "Năm 2026 ghi nhận sự dịch chuyển rõ nét tại cung Lưu Mệnh. ".repeat(162);
   const stWithProj = auditChapterStyle(fillerPara, {
     sectionId: "horizon_5y",
     chapterMode: "horizon",
     expectedMinWords: 1700,
     expectedMaxWords: 1900,
-    projectedTotalWords: 13300,
+    projectedTotalWords: 10896,
+  });
+  const stBelowProj = auditChapterStyle(fillerPara, {
+    sectionId: "horizon_5y",
+    chapterMode: "horizon",
+    expectedMinWords: 1700,
+    expectedMaxWords: 1900,
+    projectedTotalWords: 10700,
   });
   const stNoProj = auditChapterStyle(fillerPara, {
     sectionId: "horizon_5y",
@@ -6575,11 +6605,12 @@ await runAsyncTest("[1.10.9 · TEST-66] V4 projectedTotalWords > 11.800 siết n
     expectedMinWords: 1700,
     expectedMaxWords: 1900,
   });
-  assert.ok(stWithProj.styleScore > stNoProj.styleScore, "Projected > 11800 must tighten soft cap to 1.05x");
+  assert.ok(stWithProj.styleScore > stNoProj.styleScore, "Projected > 10700 must tighten soft cap to 1.0x");
+  assert.equal(stBelowProj.styleScore, stNoProj.styleScore, "Projected <= 10700 must keep 1.25x soft cap");
 
-  // generateWithRetry W3: kích hoạt ở 1.05x khi projectedTotalWords > 11800, và từ chối bản rút làm hỏng cấu trúc ch.8
+  // generateWithRetry W3: kích hoạt ở 1.0x khi projectedTotalWords > 10700, mục tiêu rút về trần 1800, và từ chối bản rút làm hỏng cấu trúc ch.8
   const ch8Chart = generateChart({ name: "Test", gender: "male", year: 1990, month: 5, day: 15, hour: 9 });
-  const ch8Long = [
+  const ch8OverCap = [
     "### 1. Tổng quan chuyển dịch",
     "Bản mệnh bước vào giai đoạn mới với nhiều chuyển biến rõ rệt trong thập kỷ tới.",
     "### 2. Nửa đầu thập kỷ — xem ch.7",
@@ -6599,14 +6630,14 @@ await runAsyncTest("[1.10.9 · TEST-66] V4 projectedTotalWords > 11.800 siết n
     "Cơ hội tập trung ở nửa cuối chu kỳ khi các cát tinh hội tụ.",
     "### 5. Chiến lược hành động cho đương số",
     "Đương số nên tập trung củng cố nền tảng chuyên môn.",
-    "Phân tích bổ sung về cục diện tổng thể. ".repeat(260),
+    ("Phân tích bổ sung về cục diện tổng thể. ".repeat(10) + "\n\n").repeat(22).trim(),
   ].join("\n\n");
   const brokenShort = "### 1. Tổng quan chuyển dịch\n\nTóm tắt ngắn gọn.\n\n" + "Nội dung rút ngắn. ".repeat(140);
   const validShort = [
     "### 1. Tổng quan chuyển dịch",
     "Bản mệnh bước vào giai đoạn mới với nhiều chuyển biến rõ rệt.",
     "### 2. Nửa đầu thập kỷ — xem ch.7",
-    "Giai đoạn đầu đã được phân tích ở chương trước.",
+    "Giai đoạn đầu đã được phân tích chi tiết ở chương trước.",
     "### 3. Nửa sau thập kỷ — nhịp từng năm",
     "#### Năm 2031 (42 tuổi)",
     "- **Điểm đáng chú ý:** Tử Vi tại cung Mệnh giúp giữ vững định hướng.",
@@ -6622,10 +6653,11 @@ await runAsyncTest("[1.10.9 · TEST-66] V4 projectedTotalWords > 11.800 siết n
     "Cơ hội tập trung ở nửa cuối chu kỳ khi các cát tinh hội tụ.",
     "### 5. Chiến lược hành động cho đương số",
     "Đương số nên tập trung củng cố nền tảng chuyên môn.",
-    "Phân tích cô đọng về cục diện tổng thể. ".repeat(205),
+    ("Phân tích cô đọng về cục diện tổng thể. ".repeat(10) + "\n\n").repeat(21).trim(),
   ].join("\n\n");
 
   let callIdx = 0;
+  const capturedPrompts: string[] = [];
   const w3Res = await generateWithRetry({
     basePrompt: "test",
     citationRetryAddendum: "cite",
@@ -6634,15 +6666,42 @@ await runAsyncTest("[1.10.9 · TEST-66] V4 projectedTotalWords > 11.800 siết n
     chapterMode: "horizon",
     expectedMinWords: 1600,
     expectedMaxWords: 1800,
-    projectedTotalWords: 12500,
+    projectedTotalWords: 10896,
     maxRetries: 1,
-    initialAttempt: { rawText: ch8Long, wasInterrupted: false },
-    executeAttempt: async () => {
+    initialAttempt: { rawText: ch8OverCap, wasInterrupted: false },
+    executeAttempt: async ({ prompt }) => {
       callIdx += 1;
+      capturedPrompts.push(prompt);
       return { rawText: callIdx === 1 ? brokenShort : validShort, wasInterrupted: false };
     },
   });
+  const w3Prompt = capturedPrompts.find((pr) => pr.includes("[RÚT NGẮN CHƯƠNG VƯỢT TRẦN"));
+  assert.ok(w3Prompt && w3Prompt.includes("mục tiêu khoảng 1800 từ"), `W3 prompt when > 10700 must target expectedMaxWords (1800), got: ${capturedPrompts.map((x) => x.slice(0, 80)).join(" | ")}`);
   assert.ok(w3Res.chosenBodyText.includes("### 5. Chiến lược hành động"), "W3 must reject brokenShort and accept validShort preserving ch.8 sections");
+
+  // Ca chiếu <= 10700 trên cùng ch8OverCap (~1850 từ < 1800 * 1.25 = 2250): KHÔNG kích hoạt W3
+  const noTightPrompts: string[] = [];
+  await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "cite",
+    allowedEntries: [],
+    verifyOptions: { chart: ch8Chart, sectionId: "horizon_10y", chapterMode: "horizon" },
+    chapterMode: "horizon",
+    expectedMinWords: 1600,
+    expectedMaxWords: 1800,
+    projectedTotalWords: 10700,
+    maxRetries: 1,
+    initialAttempt: { rawText: ch8OverCap, wasInterrupted: false },
+    executeAttempt: async ({ prompt }) => {
+      noTightPrompts.push(prompt);
+      return { rawText: validShort, wasInterrupted: false };
+    },
+  });
+  assert.equal(
+    noTightPrompts.some((pr) => pr.includes("[RÚT NGẮN CHƯƠNG VƯỢT TRẦN")),
+    false,
+    "Projected <= 10700 must keep 1.25x cap and not trigger W3 on 1.03x chapter",
+  );
 });
 
 runTest("[1.10.9 · TEST-67] V2 tách vào năm giữ 100% fact tokens & word delta hợp lệ", () => {

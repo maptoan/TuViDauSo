@@ -32,6 +32,7 @@ import {
   sanitizeLayer3AOnly,
   verifyAndEnsureCompletePeriodSiHua,
 } from './src/lib/ziwei/text-sanitizer.ts';
+import { PROJECTED_TOTAL_WORDS_THRESHOLD } from './server/knowledge-base/style-audit.ts';
 import { keyPoolManager } from './server/key-pool/index.ts';
 import {
   PoolExhaustedError,
@@ -442,15 +443,15 @@ export interface InterpretDossierSectionBody {
   completedSectionIds?: string[];
 }
 
-const DOSSIER_SECTION_MIDPOINTS: Record<string, number> = {
-  chapter_overview: 1075,
-  palaces_core: 1050,
-  palaces_family: 1050,
-  palaces_social_health: 1050,
-  period_current: 1150,
-  period_next: 1150,
-  horizon_5y: 1800,
-  horizon_10y: 1700,
+const DOSSIER_SECTION_MAX_WORDS: Record<string, number> = {
+  chapter_overview: 1150,
+  palaces_core: 1100,
+  palaces_family: 1100,
+  palaces_social_health: 1100,
+  period_current: 1300,
+  period_next: 1300,
+  horizon_5y: 1900,
+  horizon_10y: 1800,
 };
 
 export function computeProjectedTotalWords(
@@ -471,13 +472,31 @@ export function computeProjectedTotalWords(
       (id): id is string => typeof id === "string" && id !== currentSectionId,
     ),
   );
-  let remainingMidpoints = 0;
-  for (const [secId, mid] of Object.entries(DOSSIER_SECTION_MIDPOINTS)) {
+  let remainingMaxWords = 0;
+  for (const [secId, maxW] of Object.entries(DOSSIER_SECTION_MAX_WORDS)) {
     if (!doneSet.has(secId)) {
-      remainingMidpoints += mid;
+      remainingMaxWords += maxW;
     }
   }
-  return Math.round(completedChapterWords + remainingMidpoints);
+  return Math.round(completedChapterWords + remainingMaxWords);
+}
+
+export function applyProjectedLengthGuidance(
+  basePrompt: string,
+  projectedTotalWords: number | undefined,
+  expectedMinWords: number,
+  expectedMaxWords: number,
+): string {
+  if (
+    typeof projectedTotalWords !== "number" ||
+    projectedTotalWords <= PROJECTED_TOTAL_WORDS_THRESHOLD
+  ) {
+    return basePrompt;
+  }
+  const tightenedTarget = expectedMinWords + 50;
+  return `${basePrompt}
+
+[ĐIỀU CHỈNH ĐỘ DÀI THEO QUỸ ĐẠO TỔNG]: Tổng dự kiến toàn hồ sơ vượt ngưỡng (${projectedTotalWords} > ${PROJECTED_TOTAL_WORDS_THRESHOLD} từ). Chương này ưu tiên viết súc tích với mục tiêu khoảng ${tightenedTarget} từ (không vượt trần ${expectedMaxWords} từ), giữ đủ dữ kiện cứng và thẻ [Nguồn: ...].`;
 }
 
 export interface InterpretChatBody {
@@ -1048,11 +1067,25 @@ export function registerApiRoutes(app: express.Express) {
       return;
     }
 
+    const periodSectionId = resolvePeriodSectionId(periodContext);
+    const periodExpectedMinWords = 1000;
+    const periodExpectedMaxWords = 1300;
+    const projectedTotalWords = computeProjectedTotalWords(
+      completedChapterWords,
+      completedSectionIds,
+      periodSectionId ?? 'period_current',
+    );
     const chartSummary = formatChartSummaryVi(chart);
-    const { systemInstruction, prompt, knowledgeResult } = buildStrictPeriodAiPrompt(
+    const { systemInstruction, prompt: basePrompt, knowledgeResult } = buildStrictPeriodAiPrompt(
       periodContext,
       chartSummary,
       chart,
+    );
+    const prompt = applyProjectedLengthGuidance(
+      basePrompt,
+      projectedTotalWords,
+      periodExpectedMinWords,
+      periodExpectedMaxWords,
     );
 
     const abortController = new AbortController();
@@ -1110,7 +1143,6 @@ export function registerApiRoutes(app: express.Express) {
       let chosenMeta = finalMeta;
       if (!wasInterrupted && accumulatedText.trim() && sseStarted && !res.writableEnded) {
         const palaceGanZhiMap = buildPalaceGanZhiMap(chart);
-        const periodSectionId = resolvePeriodSectionId(periodContext);
         const sectionLogLabel = periodSectionId ?? periodContext.periodId ?? 'period';
 
         const retryResult = await generateWithRetry({
@@ -1125,13 +1157,9 @@ export function registerApiRoutes(app: express.Express) {
             palaceGanZhiMap,
           },
           chapterMode: 'period',
-          expectedMinWords: 1000,
-          expectedMaxWords: 1300,
-          projectedTotalWords: computeProjectedTotalWords(
-            completedChapterWords,
-            completedSectionIds,
-            periodSectionId ?? 'period_current',
-          ),
+          expectedMinWords: periodExpectedMinWords,
+          expectedMaxWords: periodExpectedMaxWords,
+          projectedTotalWords,
           maxRetries: 2,
           initialAttempt: {
             rawText: accumulatedText,
@@ -1348,9 +1376,21 @@ export function registerApiRoutes(app: express.Express) {
       return;
     }
 
-    const { systemInstruction, prompt, knowledgeResult, expectedMinWords, expectedMaxWords } = buildStrictDossierSectionPrompt(
+    const reqBody = req.body as InterpretDossierSectionBody | undefined;
+    const projectedTotalWords = computeProjectedTotalWords(
+      reqBody?.completedChapterWords,
+      reqBody?.completedSectionIds,
+      validated.sectionId,
+    );
+    const { systemInstruction, prompt: basePrompt, knowledgeResult, expectedMinWords, expectedMaxWords } = buildStrictDossierSectionPrompt(
       validated.chart,
       validated.sectionId,
+    );
+    const prompt = applyProjectedLengthGuidance(
+      basePrompt,
+      projectedTotalWords,
+      expectedMinWords,
+      expectedMaxWords,
     );
 
     const abortController = new AbortController();
@@ -1431,11 +1471,7 @@ export function registerApiRoutes(app: express.Express) {
           chapterMode,
           expectedMinWords,
           expectedMaxWords,
-          projectedTotalWords: computeProjectedTotalWords(
-            (req.body as InterpretDossierSectionBody | undefined)?.completedChapterWords,
-            (req.body as InterpretDossierSectionBody | undefined)?.completedSectionIds,
-            validated.sectionId,
-          ),
+          projectedTotalWords,
           maxRetries: 2,
           initialAttempt: {
             rawText: accumulatedText,
