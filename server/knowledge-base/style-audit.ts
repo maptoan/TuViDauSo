@@ -1,6 +1,7 @@
 import type { SiHua, ZiweiChart } from "../../src/lib/ziwei/types.ts";
 import { getSiHuaByStem, getYearStemIndex } from "../../src/lib/ziwei/sihua.ts";
-import { translatePalaceName, translateStarName } from "../../src/lib/ziwei/vi-i18n.ts";
+import { translateBrightness, translatePalaceName, translateStarName } from "../../src/lib/ziwei/vi-i18n.ts";
+import type { PeriodSiHuaImpact } from "../../src/lib/ziwei/yunxian-context.ts";
 import {
   ALL_PALACE_NAMES,
   CH8_STAR_RE,
@@ -15,6 +16,7 @@ export interface ChapterStyleAuditOptions {
   chapterMode?: string;
   expectedMinWords?: number;
   expectedMaxWords?: number;
+  projectedTotalWords?: number;
   chart?: ZiweiChart;
   /** 5 năm kỳ vọng ở §3 ch.8 (mặc định suy từ chart: [2031..2035] tương ứng nửa sau thập kỷ 2026–2035). */
   expectedHorizon10yYears?: number[];
@@ -84,6 +86,7 @@ export interface ChapterStyleAuditResult {
   ch8R04MissingYears: number[];
   palaceR04MissingCount: number;
   palaceR04MissingPalaces: string[];
+  ch56R04Missing: boolean;
   styleScore: number;
   passed: boolean;
 }
@@ -452,6 +455,12 @@ export function isBadOpeningSentenceText(sentence: string): boolean {
   );
 }
 
+export function isGateBadOpeningPrefix(sentence: string): boolean {
+  const first40 = sentence.trim().slice(0, 40);
+  if (!first40) return false;
+  return /(?:Xét về|Về mặt|Nhìn chung)/u.test(first40);
+}
+
 export function replaceOpeningSentenceSpan(text: string, replacement: string): string {
   const span = locateOpeningSentenceSpan(text);
   if (!span) return text;
@@ -463,7 +472,7 @@ export function replaceOpeningSentenceSpan(text: string, replacement: string): s
 }
 
 const X1_PREDICATE_RE =
-  /(?<!\p{L})(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa|đóng|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra|mở|khởi|định hình|quyết định|chi phối|tăng|giảm|đẩy|kích hoạt|phát huy|bộc lộ|nhấn mạnh)(?!\p{L})/iu;
+  /(?<!\p{L})(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa thủ|tọa|đóng tại|đóng|hội tụ|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra|mở|khởi|định hình|quyết định|chi phối|tăng|giảm|đẩy|kích hoạt|phát huy|bộc lộ|nhấn mạnh|vô chính diệu|an tại|mượn sao|mượn)(?!\p{L})/iu;
 
 const X1_TIER_C_EXCLUDE_RE =
   /^(?:kết hợp|cùng với|cùng|bao gồm|gồm|tức là|tức|như|qua đó|từ đó|trong đó|nhằm|để)(?!\p{L})/iu;
@@ -473,11 +482,16 @@ const X1_TIER_A_STAR_RE = new RegExp(
   "iu",
 );
 
+const X1_LEFT_END_STAR_RE = new RegExp(
+  `(?<!\\p{L})(?:${CH8_STAR_SOURCE})(?:\\s*\\[[^\\]]+\\])?$`,
+  "iu",
+);
+
 const X1_TIER_A_SUBJECT_RE =
-  /^(?:cung\s+[\p{L}\s]{1,20}|đương số|bản mệnh|mệnh chủ|vận hạn|đại hạn|lưu niên|giai đoạn|năm\s+\d{4}|chương này|tình hình|sự kết hợp|cấu trúc|bố cục|trọng tâm|xu hướng|nền tảng|trục)(?!\p{L})/iu;
+  /^(?:cung\s+[\p{L}\s]{1,20}|bản cung|đương số|bản mệnh|mệnh chủ|vận hạn|đại hạn|lưu niên|giai đoạn|năm\s+\d{4}|chương này|tình hình|sự kết hợp|cấu trúc|bố cục|trọng tâm|xu hướng|nền tảng|trục)(?!\p{L})/iu;
 
 const X1_TIER_B_VERB_RE =
-  /^(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa|đóng|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|tác động|ảnh hưởng|hỗ trợ|yêu cầu|tập trung|gây ra|mở|khởi|định hình|quyết định|chi phối|tăng|giảm|đẩy|kích hoạt|phát huy|bộc lộ|nhấn mạnh)(?!\p{L})/iu;
+  /^(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa|đóng|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|tác động|ảnh hưởng|hỗ trợ|yêu cầu|tập trung|gây ra|mở|khởi|định hình|quyết định|chi phối|tăng|giảm|đẩy|kích hoạt|phát huy|bộc lộ|nhấn mạnh|mượn)(?!\p{L})/iu;
 
 const X1_TIER_B_PREP_RE = /^(?:tại|ở)(?!\p{L})/iu;
 
@@ -485,6 +499,7 @@ export interface DeterministicOpeningSplitResult {
   text: string;
   changed: boolean;
   insertedDieuNay: boolean;
+  droppedConjunctionWords: number;
   leftWords: number;
   rightWords: number;
 }
@@ -494,7 +509,7 @@ export function trySplitOpeningSentenceDeterministic(
 ): DeterministicOpeningSplitResult {
   const span = locateOpeningSentenceSpan(text);
   if (!span || span.words <= 30) {
-    return { text, changed: false, insertedDieuNay: false, leftWords: span?.words ?? 0, rightWords: 0 };
+    return { text, changed: false, insertedDieuNay: false, droppedConjunctionWords: 0, leftWords: span?.words ?? 0, rightWords: 0 };
   }
 
   const rawSent = span.sentence.trim();
@@ -511,6 +526,7 @@ export function trySplitOpeningSentenceDeterministic(
     newLeft: string;
     newRight: string;
     insertedDieuNay: boolean;
+    droppedConjunctionWords: number;
     leftWords: number;
     rightWords: number;
   }> = [];
@@ -546,12 +562,25 @@ export function trySplitOpeningSentenceDeterministic(
     const rawRight = sentNoPunct.slice(i + 1).trim();
     if (!rawLeft || !rawRight) continue;
 
-    const leftWords = countAuditWords(rawLeft);
-    if (leftWords < 8 || leftWords > 30) continue;
-    if (/^(?:Tuy nhiên,\s*)?(?:do|vì|bởi vì|nếu|dù|mặc dù)(?!\p{L})/iu.test(rawLeft)) {
+    if (/^(?:Tuy nhiên,\s*)?(?:nếu|dù|mặc dù|tuy(?!\s+nhiên))(?!\p{L})/iu.test(rawLeft)) {
       continue;
     }
-    if (!X1_PREDICATE_RE.test(rawLeft)) continue;
+    let effectiveLeft = rawLeft;
+    let droppedConjunctionWords = 0;
+    const causalMatch = effectiveLeft.match(/^(?:Vì|Do|Bởi vì)\s+/iu);
+    if (causalMatch) {
+      const stripped = effectiveLeft.slice(causalMatch[0].length).trimStart();
+      if (stripped) {
+        effectiveLeft = stripped.charAt(0).toUpperCase() + stripped.slice(1);
+        droppedConjunctionWords = countAuditWords(causalMatch[0]);
+      }
+    }
+    const leftWords = countAuditWords(effectiveLeft);
+    if (leftWords < 8 || leftWords > 30) continue;
+    if (!X1_PREDICATE_RE.test(effectiveLeft)) continue;
+    if (X1_LEFT_END_STAR_RE.test(effectiveLeft) && X1_TIER_A_STAR_RE.test(rawRight)) {
+      continue;
+    }
 
     if (X1_TIER_C_EXCLUDE_RE.test(rawRight)) continue;
 
@@ -580,8 +609,10 @@ export function trySplitOpeningSentenceDeterministic(
     const rightWords = countAuditWords(formattedRight);
     if (rightWords < 5 || rightWords > 60) continue;
 
-    const newLeft = `${rawLeft.replace(/[,;:\s]+$/u, "")}.`;
-    if (!origBad && isBadOpeningSentenceText(newLeft)) {
+    const newLeft = `${effectiveLeft.replace(/[,;:\s]+$/u, "")}.`;
+    const effectiveOrigBad =
+      origBad || (droppedConjunctionWords > 0 && isBadOpeningSentenceText(effectiveLeft));
+    if (!effectiveOrigBad && isBadOpeningSentenceText(newLeft)) {
       continue;
     }
 
@@ -592,13 +623,14 @@ export function trySplitOpeningSentenceDeterministic(
       newLeft,
       newRight,
       insertedDieuNay,
+      droppedConjunctionWords,
       leftWords,
       rightWords,
     });
   }
 
   if (candidates.length === 0) {
-    return { text, changed: false, insertedDieuNay: false, leftWords: span.words, rightWords: 0 };
+    return { text, changed: false, insertedDieuNay: false, droppedConjunctionWords: 0, leftWords: span.words, rightWords: 0 };
   }
 
   candidates.sort((a, b) => b.score - a.score || a.leftDist - b.leftDist);
@@ -608,6 +640,7 @@ export function trySplitOpeningSentenceDeterministic(
     text: nextText,
     changed: nextText !== text,
     insertedDieuNay: best.insertedDieuNay,
+    droppedConjunctionWords: best.droppedConjunctionWords,
     leftWords: best.leftWords,
     rightWords: best.rightWords,
   };
@@ -910,6 +943,7 @@ const GATE_R04_STAR_SOURCE =
 
 const GATE_R04_CAUSE_SOURCE = "(?<!\\p{L})(?:vì|nhờ|do|nên|khiến)(?!\\p{L})";
 const GATE_R04_STAR_BOUNDED = `(?<!\\p{L})(?:${GATE_R04_STAR_SOURCE})(?!\\p{L})`;
+const GATE_R04_STAR_RE = new RegExp(GATE_R04_STAR_BOUNDED, "iu");
 const GATE_R04_CAUSE_THEN_STAR_RE = new RegExp(
   `${GATE_R04_CAUSE_SOURCE}[^.!?]*${GATE_R04_STAR_BOUNDED}`,
   "iu",
@@ -999,7 +1033,7 @@ export function auditChapterStyle(
       if (s) pendingAnchorOffset = 0;
       continue;
     }
-    proseLines.push(s);
+    proseLines.push(s.endsWith(":") && !s.endsWith(":]") ? `${s.slice(0, -1)}.` : s);
     currentPara.push(s);
   }
   if (currentPara.length > 0) {
@@ -1095,6 +1129,11 @@ export function auditChapterStyle(
     options?.sectionId === "palaces_social_health";
   const palaceR04MissingPalaces = isPalaceGroup ? measurePalaceR04Missing(normalized) : [];
   const palaceR04MissingCount = palaceR04MissingPalaces.length;
+  const isCh56Year =
+    options?.sectionId === "year_2026" || options?.sectionId === "year_2027";
+  const ch56R04Missing = isCh56Year
+    ? !(GATE_R04_CAUSE_THEN_STAR_RE.test(normalized) || GATE_R04_STAR_THEN_CAUSE_RE.test(normalized))
+    : false;
 
   const shortDeficit =
     isTooShort && typeof options?.expectedMinWords === "number"
@@ -1102,6 +1141,17 @@ export function auditChapterStyle(
       : 0;
   const shortPenalty =
     shortDeficit === 0 ? 0 : Math.min(10, Math.ceil(shortDeficit / 50));
+  const overExcess =
+    isTooLong && typeof options?.expectedMaxWords === "number"
+      ? wordCount - options.expectedMaxWords
+      : 0;
+  const overPenaltyBase =
+    overExcess === 0 ? 0 : Math.min(3, Math.ceil(overExcess / 150));
+  const isHeavyOverSoftValve =
+    typeof options?.expectedMaxWords === "number" &&
+    wordCount > options.expectedMaxWords * 1.25 &&
+    (options?.projectedTotalWords ?? 0) > 11500;
+  const overPenalty = isHeavyOverSoftValve ? Math.min(6, overPenaltyBase * 2) : overPenaltyBase;
 
   const r05Penalty = Math.min(12, r05Violations * 3);
   const ch7R04Penalty = ch7R04Failed ? 3 : 0;
@@ -1112,6 +1162,7 @@ export function auditChapterStyle(
     kyLabelViolations.length * 5 +
     tuHoaViolations * 3 +
     shortPenalty +
+    overPenalty +
     r05Penalty +
     ch7HuaViolations * 3 +
     ch7Hua.tableYears.length * 3 +
@@ -1119,6 +1170,7 @@ export function auditChapterStyle(
     repeatedSentenceViolations.length * 3 +
     ch8R04Violations * 3 +
     palaceR04MissingCount * 4 +
+    (ch56R04Missing ? 4 : 0) +
     (longSentenceCount + longBulletCount + longParagraphCount) * 3 +
     (r01Violations + r03Violations) * 2;
 
@@ -1138,6 +1190,7 @@ export function auditChapterStyle(
     repeatedSentenceViolations.length === 0 &&
     !ch8R04Failed &&
     palaceR04MissingCount === 0 &&
+    !ch56R04Missing &&
     styleScore <= 3;
 
   return {
@@ -1177,6 +1230,7 @@ export function auditChapterStyle(
     ch8R04MissingYears: ch8R04.missingYears,
     palaceR04MissingCount,
     palaceR04MissingPalaces,
+    ch56R04Missing,
     styleScore,
     passed,
   };
@@ -1229,6 +1283,11 @@ export function buildStyleRetryAddendum(
         : "";
     issues.push(
       `- Có ${audit.r03Violations} cung vi phạm R-03${detailStr}: mỗi cung phải có tiêu đề \`### Cung <Tên Cung> (<Can Chi>)\` và đúng 1 dòng kết luận in đậm ≤ 40 từ ngay dưới tiêu đề.`,
+    );
+  }
+  if (audit.ch56R04Missing) {
+    issues.push(
+      `- Chương thiếu câu "vì sao" nêu tên sao + từ nguyên nhân (vì/nhờ/do/nên/khiến) trong cùng một câu.`,
     );
   }
   if (audit.palaceR04MissingCount > 0) {
@@ -1841,4 +1900,219 @@ export function extractLongBulletTargets(text: string): LongBulletTarget[] {
     }
   }
   return targets;
+}
+
+
+const Y2_BRIGHTNESS_RANK: Record<string, number> = {
+  "Miếu": 9,
+  "Vượng": 8,
+  "Đắc": 7,
+  "Lợi": 6,
+  "Bình": 5,
+  "Bất": 4,
+  "Nhàn": 3,
+  "Hãm": 2,
+  "Địa": 1,
+};
+
+const Y2_BRIGHTNESS_PHRASES: Record<string, string> = {
+  "Miếu": "phát huy mạnh mẽ năng lực cốt lõi",
+  "Vượng": "được trợ lực dồi dào để phát triển ổn định",
+  "Đắc": "có thế đứng thuận lợi để triển khai công việc",
+  "Lợi": "dễ nắm bắt cơ hội khi giữ được nhịp độ đều đặn",
+  "Bình": "vận hành ở mức trung hòa, cần chủ động tạo đà và giữ cân bằng",
+  "Bất": "dễ gặp trở ngại nhỏ nếu thiếu sự chuẩn bị kỹ lưỡng",
+  "Nhàn": "thiên về trạng thái ổn định chậm rãi, cần thêm động lực thúc đẩy",
+  "Hãm": "dễ chịu áp lực và biến động nên cần thận trọng khi hành động",
+  "Địa": "đòi hỏi sự kiên trì và kiểm soát rủi ro chặt chẽ",
+};
+
+const Y2_SIHUA_YEAR_PHRASES: Record<string, string> = {
+  "禄": "tạo động lực mở rộng cơ hội và nguồn lực phát triển",
+  "权": "thúc đẩy quyền chủ động và năng lực xoay xở trong công việc",
+  "科": "giúp giữ nhịp ổn định nhờ uy tín, học hỏi và sự hỗ trợ đúng lúc",
+  "忌": "đòi hỏi sự thận trọng, kiểm soát rủi ro và giữ kỷ luật hành động",
+};
+
+function findPalaceInChartForY2(chart: ZiweiChart, headingLabel: string) {
+  const cleanName = headingLabel.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])/g, "").trim();
+  const norm = (v: string) => {
+    const t = v.trim();
+    if (t === "Mệnh" || t === "Mệnh Cung") return "mệnh cung";
+    if (t === "Nô Bộc" || t === "Giao Hữu") return "giao hữu";
+    return t.toLowerCase();
+  };
+  const target = norm(cleanName);
+  return chart.palaces.find((p) => norm(translatePalaceName(p.name)) === target);
+}
+
+function buildPalaceY2Sentence(chart: ZiweiChart, headingLabel: string): string | null {
+  const palace = findPalaceInChartForY2(chart, headingLabel);
+  if (!palace) return null;
+  const palaceDisplay = headingLabel.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])/g, "").trim() || translatePalaceName(palace.name);
+  const majors = palace.stars.filter((st) => st.type === "major");
+  if (majors.length > 0) {
+    const sorted = [...majors].sort((a, b) => {
+      const ba = translateBrightness(a.brightnessRaw) || "Bình";
+      const bb = translateBrightness(b.brightnessRaw) || "Bình";
+      return (Y2_BRIGHTNESS_RANK[bb] ?? 0) - (Y2_BRIGHTNESS_RANK[ba] ?? 0);
+    });
+    const best = sorted[0];
+    const starVi = translateStarName(best.name);
+    const brightVi = translateBrightness(best.brightnessRaw) || "Bình";
+    const phrase =
+      Y2_BRIGHTNESS_PHRASES[brightVi] ?? "tạo nên sắc thái vận hành đặc trưng cần lưu tâm";
+    return `Vì ${starVi} tọa thủ tại cung ${palaceDisplay} ở thế ${brightVi}, cung này ${phrase}.`;
+  }
+  const borrowedVi = (palace.borrowedStars ?? [])
+    .map((s) => translateStarName(s))
+    .filter((s) => GATE_R04_STAR_RE.test(s));
+  if (borrowedVi.length > 0) {
+    const oppRaw = palace.borrowedFromName ? translatePalaceName(palace.borrowedFromName) : "đối cung";
+    const oppVi = oppRaw === "Mệnh Cung" ? "Mệnh" : oppRaw;
+    return `Vì cung ${palaceDisplay} vô chính diệu nên mượn ${borrowedVi.join(" và ")} từ cung ${oppVi}, cung này tiếp nhận ảnh hưởng từ đối cung để định hình cục diện.`;
+  }
+  const fallbackStar = palace.stars
+    .map((st) => translateStarName(st.name))
+    .find((name) => GATE_R04_STAR_RE.test(name));
+  if (fallbackStar) {
+    return `Vì ${fallbackStar} hiện diện tại cung ${palaceDisplay}, cung này vận hành ở mức trung hòa, cần chủ động tạo đà và giữ cân bằng.`;
+  }
+  return null;
+}
+
+function buildYearY2Sentence(
+  sectionId: string,
+  periodSiHua?: readonly PeriodSiHuaImpact[],
+): string | null {
+  if (!periodSiHua || periodSiHua.length === 0) return null;
+  const yearLabel = sectionId === "year_2026" ? "2026" : "2027";
+  const preferredOrder = ["禄", "权", "科", "忌"];
+  let picked: PeriodSiHuaImpact | undefined;
+  for (const key of preferredOrder) {
+    picked = periodSiHua.find(
+      (sh) => sh.mutagenKey === key && GATE_R04_STAR_RE.test(sh.starNameVi),
+    );
+    if (picked) break;
+  }
+  if (!picked) return null;
+  const stemPart = picked.periodStemVi ? ` can ${picked.periodStemVi}` : "";
+  const phrase =
+    Y2_SIHUA_YEAR_PHRASES[picked.mutagenKey] ??
+    "tạo nên chuyển biến rõ nét cần theo dõi sát sao";
+  return `Vì ${picked.starNameVi} ${picked.mutagenVi}${stemPart} nhập cung Lưu ${picked.periodPalaceRoleVi} trùng ${picked.natalPalaceNameVi}, năm ${yearLabel} ${phrase}.`;
+}
+
+function appendSentenceToFirstProseParagraph(
+  lines: string[],
+  startIdx: number,
+  endExclusive: number,
+  sentence: string,
+): string[] {
+  const out = [...lines];
+  let firstProseStart = -1;
+  let firstProseEnd = -1;
+  let lastBoldOrHeadingIdx = startIdx;
+
+  for (let i = startIdx; i < endExclusive; i += 1) {
+    const t = out[i].trim();
+    if (!t) {
+      if (firstProseStart !== -1) break;
+      continue;
+    }
+    if (/^\*\*.*\*\*$/u.test(t) || t.startsWith("#") || t === "---") {
+      if (firstProseStart === -1) {
+        lastBoldOrHeadingIdx = i;
+        continue;
+      }
+      break;
+    }
+    if (isNonProseLine(t) || isBulletLine(t) || isStandaloneAnchorLine(t)) {
+      if (firstProseStart !== -1) break;
+      continue;
+    }
+    if (firstProseStart === -1) firstProseStart = i;
+    firstProseEnd = i;
+  }
+
+  if (firstProseEnd !== -1) {
+    const paraText = out.slice(firstProseStart, firstProseEnd + 1).join(" ");
+    const combinedWords = countAuditWords(`${paraText} ${sentence}`);
+    if (combinedWords <= 120) {
+      out[firstProseEnd] = `${out[firstProseEnd].trimEnd()} ${sentence}`;
+    } else {
+      out.splice(firstProseEnd + 1, 0, "", sentence);
+    }
+    return out;
+  }
+
+  out.splice(lastBoldOrHeadingIdx + 1, 0, "", sentence);
+  return out;
+}
+
+export function insertDeterministicR04Reason(
+  text: string,
+  options: {
+    sectionId?: string;
+    chapterMode?: string;
+    chart?: ZiweiChart;
+    periodSiHua?: readonly PeriodSiHuaImpact[];
+  },
+): { text: string; insertedCount: number; insertedSentences: string[] } {
+  const normalized = (text || "").normalize("NFC");
+  const isPalaceGroup =
+    options.chapterMode === "palace_group" ||
+    options.sectionId === "palaces_core" ||
+    options.sectionId === "palaces_family" ||
+    options.sectionId === "palaces_social_health";
+  const isCh56Year =
+    options.sectionId === "year_2026" || options.sectionId === "year_2027";
+
+  let current = normalized;
+  let insertedCount = 0;
+  const insertedSentences: string[] = [];
+
+  if (isPalaceGroup && options.chart) {
+    const missing = measurePalaceR04Missing(current);
+    for (const label of missing) {
+      const sentence = buildPalaceY2Sentence(options.chart, label);
+      if (!sentence) continue;
+      const lines = current.split(/\r?\n/);
+      const headingIdx = lines.findIndex((l) => l.trim().startsWith(`### Cung ${label}`));
+      if (headingIdx === -1) continue;
+      let endIdx = lines.length;
+      for (let j = headingIdx + 1; j < lines.length; j += 1) {
+        if (/^#{2,3}\s/.test(lines[j].trim())) {
+          endIdx = j;
+          break;
+        }
+      }
+      const nextLines = appendSentenceToFirstProseParagraph(
+        lines,
+        headingIdx + 1,
+        endIdx,
+        sentence,
+      );
+      current = nextLines.join("\n");
+      insertedCount += 1;
+      insertedSentences.push(sentence);
+    }
+  }
+
+  if (isCh56Year && options.sectionId) {
+    const has =
+      GATE_R04_CAUSE_THEN_STAR_RE.test(current) || GATE_R04_STAR_THEN_CAUSE_RE.test(current);
+    if (!has) {
+      const sentence = buildYearY2Sentence(options.sectionId, options.periodSiHua);
+      if (sentence) {
+        const lines = current.split(/\r?\n/);
+        const nextLines = appendSentenceToFirstProseParagraph(lines, 0, lines.length, sentence);
+        current = nextLines.join("\n");
+        insertedCount += 1;
+        insertedSentences.push(sentence);
+      }
+    }
+  }
+
+  return { text: current, insertedCount, insertedSentences };
 }

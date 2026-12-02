@@ -6,7 +6,7 @@ import { translatePalaceName, translateStarName } from "./vi-i18n.ts";
 
 
 const U4A_PREDICATE_VERBS =
-  "(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa|đóng|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|kết hợp|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra)";
+  "(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa thủ|tọa|đóng tại|đóng|hội tụ|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|kết hợp|thường|sẽ|đã|được|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|bảo|sinh|khắc|vướng|trải|bước|chuyển|hóa|tác động|ảnh hưởng|hỗ trợ|nhắc nhở|yêu cầu|tập trung|gây ra|vô chính diệu|an tại|mượn|cảnh báo|quy tụ)";
 const U4A_PREDICATE_VERB_RE = new RegExp(`(?<!\\p{L})${U4A_PREDICATE_VERBS}(?!\\p{L})`, "iu");
 const U4A_SUBORD_START_RE = /^(?:Tuy nhiên,\s*)?(?:do|vì|bởi vì|nếu|dù|mặc dù)(?!\p{L})/iu;
 const U4A_RIGHT_SUBORD_START_RE = /^(?:dù|mặc dù|vì|do|bởi vì|nếu)(?!\p{L})/iu;
@@ -92,6 +92,7 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
     ", ngược lại ",
     ", trái lại ",
     ", nhưng ",
+    ", nên ",
   ];
   for (const marker of tierAPatterns) {
     const re = new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
@@ -100,7 +101,7 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
       const rawLeft = sent.slice(0, m.index);
       const rawRight = sent.slice(m.index + m[0].length);
       if (U4A_RIGHT_SUBORD_START_RE.test(rawRight.trim())) continue;
-      pushIfValid(1, m.index, rawLeft, capitalizeFirstVi(rawRight), false);
+      pushIfValid(1, m.index, rawLeft, capitalizeFirstVi(rawRight), marker === ", nên ");
     }
   }
 
@@ -125,6 +126,15 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
     ", tạo ra ",
     ", mang lại ",
     ", khiến ",
+    ", xung chiếu ",
+    ", hội chiếu ",
+    ", nhập cung ",
+    ", tọa thủ ",
+    ", đồng cung ",
+    ", tam hợp ",
+    ", giáp cung ",
+    ", chiếu thẳng ",
+    ", cảnh báo ",
   ];
   for (const marker of tierBSubject) {
     const re = new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
@@ -144,6 +154,31 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
     const rawRight = sent.slice(mc.index + 1).trimStart();
     if (!U4A_PREDICATE_VERB_RE.test(rawRight)) continue;
     pushIfValid(3, mc.index, rawLeft, capitalizeFirstVi(rawRight), true);
+  }
+
+  // B3: tách tại " và " với guard tên sao / giới từ / chủ ngữ vế phải
+  const b3LeftStarRe = new RegExp(
+    `(?<!\\p{L})(?:${CH8_STAR_SOURCE})(?:\\s*\\[[^\\]]+\\])?$`,
+    "iu",
+  );
+  const b3LeftPrepRe = /(?<!\p{L})(?:của|với|giữa|từ|tại|trong)$/iu;
+  const b3RightSubjRe = new RegExp(
+    `(?<!\\p{L})(?:cung|bản cung|đương số|bản mệnh|mệnh|mệnh chủ|tài bạch|quan lộc|thiên di|phu thê|tử nữ|điền trạch|phúc đức|phụ mẫu|huynh đệ|giao hữu|tật ách|lưu|đại hạn|tiểu hạn|hệ thống|khả năng|xu hướng|yếu tố|sự|nền tảng|cấu trúc|trục|sao|bộ|cặp|${CH8_STAR_SOURCE})(?!\\p{L})`,
+    "iu",
+  );
+  const vaRe = /\s+và\s+/giu;
+  let mVa: RegExpExecArray | null;
+  while ((mVa = vaRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mVa.index);
+    const rawRight = sent.slice(mVa.index + mVa[0].length);
+    const trimmedLeft = rawLeft.trim();
+    const trimmedRight = rawRight.trim();
+    if (!trimmedLeft || !trimmedRight) continue;
+    if (b3LeftStarRe.test(trimmedLeft) || b3LeftPrepRe.test(trimmedLeft)) continue;
+    const first5Right = trimmedRight.split(/\s+/u).slice(0, 5).join(" ");
+    if (!b3RightSubjRe.test(first5Right)) continue;
+    if (!U4A_PREDICATE_VERB_RE.test(trimmedRight)) continue;
+    pushIfValid(3, mVa.index, rawLeft, capitalizeFirstVi(trimmedRight), true);
   }
 
   // Tầng D: hai chấm dự phòng
@@ -507,6 +542,16 @@ const PHI_TINH_CAN_RE = new RegExp(
   "giu",
 );
 
+const PHI_TINH_TU_CUNG_RE = new RegExp(
+  `(?<!thị\\s+)(?<!\\p{L})phi tinh\\s+từ\\s+cung\\s+(${PHI_TINH_TARGETS_ALT})(?!\\p{L})`,
+  "giu",
+);
+
+const PHI_TINH_TU_RE = new RegExp(
+  `(?<!thị\\s+)(?<!\\p{L})phi tinh\\s+từ\\s+(${PHI_TINH_TARGETS_ALT})(?!\\p{L})`,
+  "giu",
+);
+
 const PHI_TINH_BARE_VERB_RE =
   /(?<!\p{L})phi tinh\s+(khiến|tác động|đưa|nhập|chiếu)(?!\p{L})/giu;
 
@@ -582,6 +627,22 @@ export function normalizeTerminologyR05(text: string): string {
       return match;
     }
     return isAtSentenceStart(beforePhiTinh, offset) ? `Can ${target}` : `can ${target}`;
+  });
+  const beforePhiTinhTuCung = out;
+  out = beforePhiTinhTuCung.replace(PHI_TINH_TU_CUNG_RE, (match, target: string, offset: number) => {
+    if (isOffsetInsideBrackets(beforePhiTinhTuCung, offset)) {
+      return match;
+    }
+    return isAtSentenceStart(beforePhiTinhTuCung, offset)
+      ? `Từ cung ${target}`
+      : `từ cung ${target}`;
+  });
+  const beforePhiTinhTu = out;
+  out = beforePhiTinhTu.replace(PHI_TINH_TU_RE, (match, target: string, offset: number) => {
+    if (isOffsetInsideBrackets(beforePhiTinhTu, offset)) {
+      return match;
+    }
+    return isAtSentenceStart(beforePhiTinhTu, offset) ? `Từ ${target}` : `từ ${target}`;
   });
   const beforeBarePhiTinh = out;
   out = beforeBarePhiTinh.replace(PHI_TINH_BARE_VERB_RE, (match, verb: string, offset: number) => {
@@ -943,7 +1004,7 @@ function isStandaloneAnchorLine(trimmed: string): boolean {
 function splitProseIntoSentencesR02(paragraph: string): string[] {
   const sentences: string[] = [];
   let start = 0;
-  const re = /[.!?…]+/g;
+  const re = /[.!?…]+|(?<!\d):(?=\s|$)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(paragraph)) !== null) {
     const endIdx = m.index + m[0].length;
@@ -951,6 +1012,9 @@ function splitProseIntoSentencesR02(paragraph: string): string[] {
     const nextChar = endIdx < paragraph.length ? paragraph[endIdx] : "";
     // Chặn số: không ngắt giữa chữ số + "." + chữ số (vd 1.100)
     if (m[0] === "." && /\d/.test(prevChar) && /\d/.test(nextChar)) {
+      continue;
+    }
+    if (m[0] === ":" && /\d/.test(prevChar) && /\d/.test(nextChar)) {
       continue;
     }
     if (isInsideBracketsOrParens(paragraph, m.index)) {

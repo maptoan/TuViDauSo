@@ -1189,13 +1189,14 @@ export function registerApiRoutes(app: express.Express) {
           }
         }
 
-        if (retryResult.retryCount > 0 || retryResult.deterministicRepairs.length > 0) {
+        if (retryResult.retryCount > 0 || retryResult.deterministicRepairs.length > 0 || (retryResult.expansionRejections?.length ?? 0) > 0) {
           console.log(
             `[interpret-period] Retry summary (${sectionLogLabel}):`,
             JSON.stringify({
               retryCount: retryResult.retryCount,
               retryReasons: retryResult.retryReasons,
               wordCounts: retryResult.wordCounts,
+              ...(retryResult.expansionRejections?.length ? { expansionRejections: retryResult.expansionRejections } : {}),
               deterministicRepairsCount: retryResult.deterministicRepairs.length,
             }),
           );
@@ -1487,7 +1488,7 @@ export function registerApiRoutes(app: express.Express) {
           .map((f) => f.code);
         const finalCriticalCodes = criticalFlags.map((f) => f.code);
 
-        if (retryResult.retryCount > 0 || retryResult.deterministicRepairs.length > 0) {
+        if (retryResult.retryCount > 0 || retryResult.deterministicRepairs.length > 0 || (retryResult.expansionRejections?.length ?? 0) > 0) {
           console.log(
             `[interpret-dossier-section] Retry summary (${validated.sectionId}):`,
             JSON.stringify({
@@ -1498,6 +1499,7 @@ export function registerApiRoutes(app: express.Express) {
               initialCriticalCodes,
               finalCriticalCodes,
               wordCounts: retryResult.wordCounts,
+              ...(retryResult.expansionRejections?.length ? { expansionRejections: retryResult.expansionRejections } : {}),
               deterministicRepairsCount: retryResult.deterministicRepairs.length,
               at: new Date().toISOString(),
             }),

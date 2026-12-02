@@ -33,7 +33,7 @@ import {
   shouldRetryForZeroCitations,
 } from '../server/knowledge-base/verifier';
 import { MAX_CHAPTER_LLM_CALLS, compareFactTokenMultisets, generateWithRetry } from '../server/chapter-retry';
-import { auditChapterStyle, buildStyleRetryAddendum, extractKyLinesS3, extractLongSentencesOver60, findTuHoaClaims, measureCh7R04, measurePalaceR04Missing, measureTuHoaViolations, repairTuHoaWrongClaims, trySplitOpeningSentenceDeterministic } from '../server/knowledge-base/style-audit';
+import { auditChapterStyle, buildStyleRetryAddendum, extractKyLinesS3, extractLongSentencesOver60, findTuHoaClaims, insertDeterministicR04Reason, isGateBadOpeningPrefix, measureCh7R04, measurePalaceR04Missing, measureTuHoaViolations, repairTuHoaWrongClaims, trySplitOpeningSentenceDeterministic } from '../server/knowledge-base/style-audit';
 import { normalizeChapterBody, normalizeTerminologyR05, splitLongBulletsR02, splitLongSentencesR02, stripSelfHuaGlossOutsideBrackets } from '../src/lib/ziwei/chapter-normalize';
 import { countAuditWords } from '../server/knowledge-base/verifier';
 import {
@@ -145,7 +145,7 @@ import {
   upsertLruSessionEntry,
 } from '../src/lib/dossier-chat-ui';
 
-const EXPECTED_VERSION = '1.10.5';
+const EXPECTED_VERSION = '1.10.6';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
@@ -1989,7 +1989,7 @@ await runAsyncTest('[BRIEF 1.5.7 · ĐK-157-P02/P03] Luồng SSE A2: thắng ở
     opts.onMeta?.(fakeMeta);
     const menhPal = chart.palaces.find((pl) => translatePalaceName(pl.name) === 'Mệnh Cung')!;
     const pad1000 = Array.from({ length: 26 }, () => Array.from({ length: 50 }, () => 'luận').join(' ') + '.').join('\n\n');
-    let text = `${formatCanonicalPalaceHeading(menhPal, { chart, onlyCurrentAndNextDaXian: true })}\nNội dung lần 1 không có trích dẫn nguồn.\n\n${pad1000}`;
+    let text = `${formatCanonicalPalaceHeading(menhPal, { chart, onlyCurrentAndNextDaXian: true })}\nNhờ Tử Vi nên cung vững. Nội dung lần 1 không có trích dẫn nguồn.\n\n${pad1000}`;
     if (scenario === 'win_dossier' && isPass2) {
       text = `### Cung Mệnh\n**Mệnh vững.**\n\nNhờ Tử Vi tọa thủ nên bản mệnh vững, luận giải có ${dossierEntityHint} kèm trích dẫn chuẩn [Nguồn: ${sampleDossierEntry.id}].\n\n${pad1000}\n\n### Cung Quan Lộc\n**Quan vững.**\nNhờ Thiên Cơ nên công việc thuận.\n\n### Cung Tài Bạch\n**Tài vững.**\nNhờ Vũ Khúc nên tài lộc ổn.\n\n### Cung Thiên Di\n**Thiên di vững.**\nNhờ Thái Dương nên ra ngoài thuận.`;
     } else if (scenario === 'win_period') {
@@ -2779,7 +2779,7 @@ await runAsyncTest('[BRIEF 1.5.9 · TEST-20] generateWithRetry (mock 0 token AI)
         if (attemptIndex === 0) {
           return {
             rawText:
-              '### Cung Quan Lộc (Bính Ngọ)\nTại đây có Địa Không và Thiên Không đồng cung nhưng chưa có trích dẫn.',
+              '### Cung Quan Lộc (Bính Ngọ)\nNhờ Địa Không và Thiên Không đồng cung nên cần thận trọng, nhưng chưa có trích dẫn.',
             wasInterrupted: false,
           };
         }
@@ -4804,6 +4804,50 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
     const glossCount = withGloss.join("\n").match(/do can của chính cung này gây ra/g)?.length ?? 0;
     assert.ok(glossCount <= 1, `${label} gloss count must be <= 1, got ${glossCount}`);
   }
+
+  // Bổ sung 1.10.6: toàn chuỗi trên 16 chương live 1.10.5
+  const saintLive1105 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.10.5-live-20261202.md"), "utf8");
+  const anLive1105 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.10.5-live-20261202.md"), "utf8");
+  let totalLongSents1106 = 0;
+  for (const [label, md, chart] of [
+    ["Saint-1105", saintLive1105, saintReal] as const,
+    ["An-1105", anLive1105, anReal] as const,
+  ]) {
+    const pCtx2026 = buildYunxianPeriodContext(chart, { mode: "liunian", year: 2026 });
+    const pCtx2027 = buildYunxianPeriodContext(chart, { mode: "liunian", year: 2027 });
+    for (const sp of specs) {
+      const raw = extractChapterFromLiveMd(md, sp.ch);
+      assert.ok(raw.length > 0, `${label} ch.${sp.ch} missing`);
+      const periodSiHua =
+        sp.sectionId === "year_2026"
+          ? pCtx2026?.periodSiHua
+          : sp.sectionId === "year_2027"
+            ? pCtx2027?.periodSiHua
+            : undefined;
+      const runChain1106 = (txt: string) => {
+        const x1 = trySplitOpeningSentenceDeterministic(txt).text;
+        const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+        const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
+        const gloss = stripSelfHuaGlossOutsideBrackets(rep);
+        return insertDeterministicR04Reason(gloss, {
+          sectionId: sp.sectionId,
+          chapterMode: sp.mode,
+          chart,
+          periodSiHua,
+        }).text;
+      };
+      const once = runChain1106(raw);
+      const twice = runChain1106(once);
+      assert.equal(twice, once, `${label} ch.${sp.ch} 1.10.6 chain not idempotent`);
+      const stAudit = auditChapterStyle(once, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+      assert.equal(stAudit.r05Violations, 0, `${label} ch.${sp.ch} R-05 must be 0`);
+      assert.equal(stAudit.palaceR04MissingCount, 0, `${label} ch.${sp.ch} palaceR04MissingCount must be 0`);
+      assert.equal(stAudit.ch56R04Missing, false, `${label} ch.${sp.ch} ch56R04Missing must be false`);
+      totalLongSents1106 += stAudit.longSentenceCount;
+      console.log(`  [${label} ch.${sp.ch}] r01=${stAudit.r01Violations} longSent=${stAudit.longSentenceCount} r05=${stAudit.r05Violations} palR04Miss=${stAudit.palaceR04MissingCount} ch56R04Miss=${stAudit.ch56R04Missing}`);
+    }
+  }
+  assert.ok(totalLongSents1106 <= 1, `Expected <= 1 remaining long sentence (An ch.6 U4b), got ${totalLongSents1106}`);
 });
 
 // 1.10.3: TEST-36..TEST-40
@@ -4943,7 +4987,7 @@ await runAsyncTest("[1.10.3 · TEST-38] U3 lượt viết lại câu mở chươ
   assert.equal(resAccept.chosenStyleAudit?.r01Violations, 0);
 
   // 4) Mở đầu xấu dạng định nghĩa <= 25 từ vẫn kích hoạt U3
-  const badDefOpening = `Cung Mệnh Vô Chính Diệu là thế cục đặc biệt tại Kỷ Mão năm 2026 tuổi 32 [Nguồn: ${entry.id}].`;
+  const badDefOpening = `Xét về tổng thể, Cung Mệnh Vô Chính Diệu tại Kỷ Mão năm 2026 tuổi 32 [Nguồn: ${entry.id}].`;
   let u3Triggered = false;
   await generateWithRetry({
     basePrompt: "Prompt",
@@ -5188,7 +5232,7 @@ await runAsyncTest("[1.10.4 · TEST-41] W1+W2 token cứng/mềm, phản hồi t
   assert.equal(resFloorReject.chosenBodyText.includes("suốt cả giai đoạn trưởng thành"), true);
 
   // Ca mở đầu xấu <= 30 từ (r01 === 0) được chấp nhận khi hết mở đầu xấu
-  const badShortBody = `Thiên Cơ tại Mệnh là thế cục mang lại sự linh hoạt [Nguồn: ${entryId}].\n\nĐoạn hai bổ sung [Nguồn: ${entryId}].`;
+  const badShortBody = `Xét về tổng thể, Thiên Cơ tại Mệnh mang lại sự linh hoạt [Nguồn: ${entryId}].\n\nĐoạn hai bổ sung [Nguồn: ${entryId}].`;
   const resBadShort = await generateWithRetry({
     basePrompt: "base",
     citationRetryAddendum: "",
@@ -5579,6 +5623,293 @@ await runAsyncTest("[1.10.5 · TEST-48] X5 mở rộng sàn-trần, ngân sách 
   assert.equal(pAudit.passed, false, "palaceR04MissingCount > 0 must fail passed");
   const addendum = buildStyleRetryAddendum(pAudit, { sectionId: "palaces_core", chart: saintReal });
   assert.ok(addendum.includes("Tài Bạch (Canh Tuất) (sao thật tại cung:"), "Addendum must list real stars of missing palace");
+});
+
+
+// 1.10.6: TEST-49..TEST-52
+await runAsyncTest("[1.10.6 · TEST-49] Y1 tách vế nhân quả, guard liệt kê sao & căn kích hoạt U3", async () => {
+  const saintReal = buildSaintReal1977ChartForTest();
+  const entry = retrieveKnowledgeForDossierSection(saintReal, "chapter_overview").entries[0];
+
+  // 1) Bỏ liên từ nhân quả khẳng định "Vì/Do/Bởi vì"
+  const causalOpen =
+    "Vì bản cung vô chính diệu tại Tý đóng vai trò then chốt trong cục diện, đương số cần phát huy năng lực thích ứng linh hoạt để nắm bắt cơ hội lớn.";
+  const causalSplit = trySplitOpeningSentenceDeterministic(causalOpen);
+  assert.equal(causalSplit.changed, true, "Causal opening must split");
+  assert.equal(causalSplit.droppedConjunctionWords, 1);
+  assert.ok(causalSplit.text.startsWith("Bản cung vô chính diệu"), "Dropped Vì and capitalized Bản cung");
+
+  // 2) Ca phủ định giữ nguyên cực tính
+  const negOpen =
+    "Vì không có sao tốt tọa thủ trực tiếp tại bản cung nên mọi bước đi đều gian nan, đương số cần tự lực cánh sinh để vượt qua thử thách ban đầu trong sự nghiệp.";
+  const negSplit = trySplitOpeningSentenceDeterministic(negOpen);
+  assert.equal(negSplit.changed, true, "Negative causal opening must split");
+  assert.ok(negSplit.text.startsWith("Không có sao tốt"), "Negative polarity preserved");
+
+  // 3) Guard liệt kê sao: không chém giữa Thiên Cơ, Cự Môn
+  const starListOpen =
+    "Mệnh cục đương số vô chính diệu tại Mão, mượn bộ sao Thiên Cơ, Cự Môn từ đối cung Thiên Di để định hình trí tuệ, mưu lược và cách ứng xử linh hoạt.";
+  const starListSplit = trySplitOpeningSentenceDeterministic(starListOpen);
+  if (starListSplit.changed) {
+    assert.ok(!/Thiên Cơ\.\s+Cự Môn/.test(starListSplit.text), "Must NOT split between Thiên Cơ and Cự Môn");
+  }
+
+  // 4) Không bỏ Nếu/Dù/Mặc dù
+  const condOpen =
+    "Nếu đương số giữ được kỷ luật tài chính chặt chẽ trong giai đoạn chuyển giao này, vận trình năm nay sẽ ổn định và vững vàng hơn rất nhiều.";
+  const condSplit = trySplitOpeningSentenceDeterministic(condOpen);
+  assert.equal(condSplit.changed, false, "Conditional Nếu must not be dropped");
+
+  // 5) Căn kích hoạt U3 theo cổng: câu định nghĩa ngắn không tốn U3, mẫu xấu "Xét về..." kích hoạt U3
+  const makeWords = (n: number) => Array.from({ length: n }, (_, i) => `từ${i}`).join(" ");
+  const shortDefBody = `### 1. Tổng quan\nCung Phu Thê tại Sửu là cung Thân cư [Nguồn: ${entry.id}]. ${makeWords(480)}.\n\n### 2. Trục chính\n${makeWords(480)}.`;
+  let u3CallsShort = 0;
+  await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "chapter_overview", chart: saintReal },
+    chapterMode: "overview",
+    expectedMinWords: 900,
+    expectedMaxWords: 1400,
+    maxRetries: 2,
+    initialAttempt: { rawText: shortDefBody, wasInterrupted: false },
+    executeAttempt: async ({ prompt }) => {
+      if (prompt.includes("[VIẾT LẠI CÂU MỞ")) u3CallsShort += 1;
+      return { rawText: "Bản mệnh vững vàng.", wasInterrupted: false };
+    },
+  });
+  assert.equal(u3CallsShort, 0, "Short definition opening must not trigger U3");
+
+  assert.equal(isGateBadOpeningPrefix("Xét về tổng thể, cung Mệnh có Tử Vi vững vàng."), true);
+  assert.equal(isGateBadOpeningPrefix("Cung Phu Thê tại Sửu là cung Thân cư."), false);
+});
+
+runTest("[1.10.6 · TEST-50] Y2 chèn câu vì-sao xác định cung/năm & lũy đẳng", () => {
+  const saintReal = buildSaintReal1977ChartForTest();
+  const anReal = buildNguyenVanAn1995Chart();
+
+  // 1) Saint Thiên Di (vô chính diệu mượn sao từ Mệnh)
+  const saintPalaceMissing = [
+    "### Cung Mệnh (Nhâm Tý)",
+    "**Mệnh vững vàng nhờ chính tinh sáng.**",
+    "Vì Tử Vi tọa thủ tại cung Mệnh nên bản mệnh kiên định.",
+    "",
+    "### Cung Quan Lộc (Giáp Thìn)",
+    "**Quan Lộc ổn định từng bước.**",
+    "Vì Thái Dương tọa thủ tại Quan Lộc nên công danh sáng rõ.",
+    "",
+    "### Cung Tài Bạch (Canh Tuất)",
+    "**Tài Bạch giữ nhịp đều đặn.**",
+    "Nhờ Vũ Khúc tại Tài Bạch nên nguồn thu ổn định.",
+    "",
+    "### Cung Thiên Di (Bính Ngọ)",
+    "**Thiên Di biến động theo môi trường bên ngoài.**",
+    "Hoạt động di chuyển và giao tiếp đối ngoại đòi hỏi sự linh hoạt cao.",
+  ].join("\n");
+  const y2SaintOnce = insertDeterministicR04Reason(saintPalaceMissing, {
+    sectionId: "palaces_core",
+    chapterMode: "palace_group",
+    chart: saintReal,
+  });
+  assert.equal(y2SaintOnce.insertedCount, 1);
+  assert.ok(/vô chính diệu nên mượn/i.test(y2SaintOnce.insertedSentences[0]), "VCD must use borrowedStars");
+  const saintAuditAfter = auditChapterStyle(y2SaintOnce.text, {
+    sectionId: "palaces_core",
+    chapterMode: "palace_group",
+    chart: saintReal,
+  });
+  assert.equal(saintAuditAfter.palaceR04MissingCount, 0);
+  assert.equal(saintAuditAfter.r03Violations, 0);
+  assert.equal(saintAuditAfter.longSentenceCount, 0);
+  const y2SaintTwice = insertDeterministicR04Reason(y2SaintOnce.text, {
+    sectionId: "palaces_core",
+    chapterMode: "palace_group",
+    chart: saintReal,
+  });
+  assert.equal(y2SaintTwice.insertedCount, 0, "Y2 palace insertion must be idempotent");
+  assert.equal(y2SaintTwice.text, y2SaintOnce.text);
+
+  // 2) An Giao Hữu (Tham Lang [Bình] -> cụm trung tính)
+  const anPalaceMissing = [
+    "### Cung Giao Hữu (Giáp Thân)",
+    "**Giao Hữu cần chọn bạn mà chơi.**",
+    "Các mối quan hệ xã hội đòi hỏi sự tỉnh táo và chừng mực.",
+  ].join("\n");
+  const y2An = insertDeterministicR04Reason(anPalaceMissing, {
+    sectionId: "palaces_social_health",
+    chapterMode: "palace_group",
+    chart: anReal,
+  });
+  assert.equal(y2An.insertedCount, 1);
+  assert.ok(/Tham Lang/.test(y2An.insertedSentences[0]));
+  assert.ok(/trung hòa/.test(y2An.insertedSentences[0]), "[Bình] must use neutral phrase");
+  assert.ok(!/Hóa\s+(?:Lộc|Quyền|Khoa|Kỵ)/i.test(y2An.insertedSentences[0]), "Palace Y2 must not assert Hóa");
+
+  // 3) Saint ch.6 năm 2027 (ch56R04Missing)
+  const pCtx2027 = buildYunxianPeriodContext(saintReal, { mode: "liunian", year: 2027 })!;
+  const ch6Missing = [
+    "## Chương 6 — Năm 2027",
+    "### 1. Tổng quan năm 2027",
+    "Năm Đinh Mùi mang lại nhiều chuyển biến đáng chú ý trong công việc và tài chính.",
+  ].join("\n");
+  const ch6AuditBefore = auditChapterStyle(ch6Missing, { sectionId: "year_2027", chart: saintReal });
+  assert.equal(ch6AuditBefore.ch56R04Missing, true);
+  const y2Ch6 = insertDeterministicR04Reason(ch6Missing, {
+    sectionId: "year_2027",
+    periodSiHua: pCtx2027.periodSiHua,
+  });
+  assert.equal(y2Ch6.insertedCount, 1);
+  const ch6AuditAfter = auditChapterStyle(y2Ch6.text, { sectionId: "year_2027", chart: saintReal });
+  assert.equal(ch6AuditAfter.ch56R04Missing, false);
+  const y2Ch6Twice = insertDeterministicR04Reason(y2Ch6.text, {
+    sectionId: "year_2027",
+    periodSiHua: pCtx2027.periodSiHua,
+  });
+  assert.equal(y2Ch6Twice.insertedCount, 0, "Y2 year insertion must be idempotent");
+});
+
+await runAsyncTest("[1.10.6 · TEST-51] Y3 tách câu 3 tầng B1/B2/B3, sửa giả tạo dòng dẫn ':' & nới U4b", async () => {
+  const saintReal = buildSaintReal1977ChartForTest();
+  const entry = retrieveKnowledgeForDossierSection(saintReal, "chapter_overview").entries[0];
+
+  // B1: , nên + bỏ Vì + guard không chém "tạo dựng và gìn giữ"
+  const anCh3Sent =
+    "Vì cung Điền Trạch (Nhâm Ngọ) [Đại hạn 95–104 tuổi] quy tụ cặp đôi chính tinh Vũ Khúc, Thiên Phủ cùng Tam Đài, lại có sự can thiệp của Địa Không và Phó Triệt, nên khả năng tạo dựng và gìn giữ cơ ngơi của đương số phải trải qua nhiều biến động thăng trầm trước khi đạt sự ổn định.";
+  const anCh3Split = splitLongSentencesR02(anCh3Sent);
+  assert.equal(auditChapterStyle(anCh3Split).longSentenceCount, 0, "An ch.3 62w must split <= 60w");
+  assert.ok(!anCh3Split.includes("tạo dựng. Và gìn giữ"), "Must not split verb pair tạo dựng và gìn giữ");
+
+  // B2: , xung chiếu
+  const saintCh5Sent =
+    "Tại cung Lưu Phụ Mẫu (trùng cung Bản Mệnh gốc Giao Hữu (Đinh Mùi)), Lưu Hóa Kỵ chiếu thẳng vào sao Liêm Trinh [Lợi], xung chiếu sang cung Lưu Tật Ách (trùng cung Bản Mệnh gốc Huynh Đệ (Quý Sửu)), cảnh báo nguy cơ tranh chấp, thị phi trong các mối quan hệ xã giao hoặc vấn đề sức khỏe cần lưu ý.";
+  const saintCh5Split = splitLongSentencesR02(saintCh5Sent);
+  assert.equal(auditChapterStyle(saintCh5Split).longSentenceCount, 0, "Saint ch.5 63w must split <= 60w");
+
+  // B3: và với guard tên sao vs mệnh đề có chủ ngữ
+  const anCh2Sent =
+    "Xét theo cấu trúc tam phương, cung Quan Lộc phối hợp chặt chẽ với Tài Bạch có Thiên Lương (Bản Mệnh Hóa Quyền) và Mệnh vô chính diệu mượn sao từ Thiên Di, tạo nên mẫu người lao tâm khổ tứ, thích hợp làm công chức, làm công tác chuyên môn hoặc hành chính để mưu cầu sự ổn định lâu dài.";
+  const anCh2Split = splitLongSentencesR02(anCh2Sent);
+  assert.equal(auditChapterStyle(anCh2Split).longSentenceCount, 0, "An ch.2 62w must split <= 60w");
+
+  // Giả tạo dòng dẫn ':'
+  const colonLeadIn = [
+    "Tứ Hóa Lưu Niên của năm Đinh Mùi tác động rõ rệt lên các trục cung vị như sau:",
+    "Sự hiện diện của Thái Dương [Đắc] và Thái Âm [Bất] tại Cung Lưu Mệnh Cung cùng Lưu Hóa Lộc mang lại tiềm năng tài lộc, cơ hội đổi mới trong công việc, khả năng mở rộng quan hệ đối tác bền vững và nền tảng ổn định cho cả giai đoạn cuối năm nay.",
+  ].join("\n");
+  assert.equal(auditChapterStyle(colonLeadIn).longSentenceCount, 0, "Colon lead-in must not merge with next sentence");
+
+  // Nới U4b: chấp nhận khi longParagraphCount tăng nhưng longSentenceCount giảm về 0
+  const makePlain = (n: number) => Array.from({ length: n }, () => "chữ").join(" ");
+  const okPadSents = Array.from({ length: 46 }, (_, i) => `${makePlain(20)}.${(i + 1) % 4 === 0 ? "\n\n" : " "}`).join("").trim();
+  const longParaU4b = `### 1. Tổng quan\n${makePlain(65)} [Nguồn: ${entry.id}].\n\n### 2. Trục chính\n${okPadSents}`;
+  const u4bAcc = await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "year_2026", chart: saintReal },
+    chapterMode: "period",
+    expectedMinWords: 900,
+    expectedMaxWords: 1400,
+    maxRetries: 0,
+    initialAttempt: { rawText: longParaU4b, wasInterrupted: false },
+    executeAttempt: async () => ({
+      rawText: `[1] ${makePlain(32)}. ${makePlain(33)} [Nguồn: ${entry.id}].`,
+      wasInterrupted: false,
+    }),
+  });
+  assert.equal(u4bAcc.chosenStyleAudit?.longSentenceCount, 0, "U4b mock accept must close >60w sentence");
+});
+
+await runAsyncTest("[1.10.6 · TEST-52] Y4 phi tinh từ, Y5 dự trữ ngân sách/nối đoạn/mã lý do & Y6 overPenalty", async () => {
+  const saintReal = buildSaintReal1977ChartForTest();
+  const entry = retrieveKnowledgeForDossierSection(saintReal, "chapter_overview").entries[0];
+
+  // 1) Y4: phi tinh từ cung X / phi tinh từ X, không đụng thị phi tinh thần
+  const y4In = "Sao Lưu Hóa Lộc phi tinh từ cung Tài Bạch và phi tinh từ Quan Lộc giúp giữ tâm thế vững vàng, tránh thị phi tinh thần.";
+  const y4Out = normalizeTerminologyR05(y4In);
+  assert.ok(y4Out.includes("từ cung Tài Bạch") && y4Out.includes("từ Quan Lộc"));
+  assert.ok(y4Out.includes("thị phi tinh thần"), "Must preserve thị phi tinh thần");
+  assert.equal(auditChapterStyle(y4Out).r05Violations, 0);
+
+  // 2) Y5: dự trữ ngân sách khi thiếu sàn > 100 + fallback nối đoạn khi model không trả [[MỤC]]
+  const makeWords = (n: number) => Array.from({ length: n }, (_, i) => `từ${i}`).join(" ");
+  const thinWithBadOpenAndLong = [
+    "### 1. Tổng quan",
+    `Xét về tổng thể, ${makeWords(35)} [Nguồn: ${entry.id}].`,
+    "",
+    "### 2. Trục chính",
+    `${makeWords(62)}.`,
+    `${makeWords(640)}.`,
+  ].join("\n");
+  let y5Calls = 0;
+  const y5BudgetRes = await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "chapter_overview", chart: saintReal },
+    chapterMode: "overview",
+    expectedMinWords: 900,
+    expectedMaxWords: 1400,
+    maxRetries: 2,
+    initialAttempt: { rawText: thinWithBadOpenAndLong, wasInterrupted: false },
+    executeAttempt: async ({ prompt }) => {
+      y5Calls += 1;
+      if (prompt.includes("[VIẾT LẠI CÂU MỞ")) {
+        return { rawText: "Bản mệnh vững vàng nhờ chính tinh sáng.", wasInterrupted: false };
+      }
+      if (prompt.includes("[TÁCH CÂU DÀI")) {
+        return { rawText: `[1] ${makeWords(30)}. ${makeWords(32)}.`, wasInterrupted: false };
+      }
+      if (prompt.includes("[MỞ RỘNG")) {
+        // Không trả [[MỤC]] -> kiểm chứng dự phòng nối đoạn vào mục mỏng nhất
+        return { rawText: `${makeWords(180)}.`, wasInterrupted: false };
+      }
+      return { rawText: "", wasInterrupted: false };
+    },
+  });
+  assert.ok(y5BudgetRes.llmCallCount <= MAX_CHAPTER_LLM_CALLS, "Must stay within 8 LLM calls");
+  assert.ok(y5Calls >= 3, "U3 + U4b + Y5 should execute");
+  assert.ok(countAuditWords(y5BudgetRes.chosenBodyText) >= 900, "Y5 fallback append must reach floor");
+
+  // 3) Y5: ghi mã lý do từ chối khi sinh cờ critical
+  const thinBody = `### 1. Tổng quan\nĐương số có Tử Vi tại Mệnh [Nguồn: ${entry.id}]. ${makeWords(400)}.\n\n### 2. Trục chính\n${makeWords(400)}.`;
+  const y5RejectRes = await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "chapter_overview", chart: saintReal },
+    chapterMode: "overview",
+    expectedMinWords: 900,
+    expectedMaxWords: 1400,
+    maxRetries: 0,
+    initialAttempt: { rawText: thinBody, wasInterrupted: false },
+    executeAttempt: async () => ({
+      rawText: `[[MỤC 1]]\nSao Tử Vi ở Cung Mệnh (Bính Dần) là sai can chi ${makeWords(160)}.\n[[/MỤC 1]]`,
+      wasInterrupted: false,
+    }),
+  });
+  assert.ok(
+    (y5RejectRes.expansionRejections ?? []).some((r) => r.includes("critical")),
+    "Rejection must record critical reason code",
+  );
+
+  // 4) Y6: overPenalty trong styleScore khi vượt trần + van mềm
+  const mkSents = (n: number) => Array.from({ length: n }, (_, i) => `${makeWords(20)}.${(i + 1) % 4 === 0 ? "\n\n" : " "}`).join("").trim();
+  const overNormal = auditChapterStyle(mkSents(58), {
+    expectedMinWords: 900,
+    expectedMaxWords: 1000,
+  });
+  assert.equal(overNormal.isTooLong, true);
+  assert.equal(overNormal.passed, true, "Over cap is warning, not hard fail");
+  assert.ok(overNormal.styleScore >= 1, "overPenalty must contribute to styleScore");
+
+  const overHeavy = auditChapterStyle(mkSents(65), {
+    expectedMinWords: 900,
+    expectedMaxWords: 1000,
+    projectedTotalWords: 12000,
+  });
+  assert.ok(overHeavy.styleScore > overNormal.styleScore, "Soft valve must penalize heavy over-cap more");
 });
 
 console.log(`\nKết quả verify-dossier-chat-ui: ${passed}/${total} bài kiểm chứng ĐẠT.`);

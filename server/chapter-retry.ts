@@ -29,6 +29,8 @@ import {
   extractLongBulletTargets,
   extractLongSentencesOver60,
   isBadOpeningSentenceText,
+  insertDeterministicR04Reason,
+  isGateBadOpeningPrefix,
   locateOpeningSentenceSpan,
   repairTuHoaWrongClaims,
   replaceOpeningSentenceSpan,
@@ -109,6 +111,7 @@ export interface GenerateWithRetryResult<TMeta = unknown> {
   retryReasons: ChapterRetryReason[];
   deterministicRepairs: DeterministicRepairRecord[];
   unrepairableCases: UnrepairableCriticalCase[];
+  expansionRejections?: string[];
   wordCounts: {
     initial: number;
     chosen: number;
@@ -175,7 +178,8 @@ export function countHardStyleViolations(
     style.tuHoaViolations +
     style.missingCh8Sections.length +
     style.ch8R04MissingYears.length +
-    style.palaceR04MissingCount
+    style.palaceR04MissingCount +
+    (style.ch56R04Missing ? 1 : 0)
   );
 }
 
@@ -388,6 +392,7 @@ function stripRewriteFences(raw: string): string {
 function getAuditVectorRegressions(
   prev: ChapterStyleAuditResult,
   next: ChapterStyleAuditResult,
+  options?: { allowLongParagraphAndRepeated?: boolean },
 ): string[] {
   const reg: string[] = [];
   if (countHardStyleViolations(next) > countHardStyleViolations(prev)) {
@@ -408,7 +413,7 @@ function getAuditVectorRegressions(
   if (next.tuHoaViolations > prev.tuHoaViolations) {
     reg.push(`tuHoaViolations (${prev.tuHoaViolations} -> ${next.tuHoaViolations})`);
   }
-  if (next.longParagraphCount > prev.longParagraphCount) {
+  if (!options?.allowLongParagraphAndRepeated && next.longParagraphCount > prev.longParagraphCount) {
     reg.push(`longParagraphCount (${prev.longParagraphCount} -> ${next.longParagraphCount})`);
   }
   if (next.longBulletCount > prev.longBulletCount) {
@@ -417,7 +422,7 @@ function getAuditVectorRegressions(
   if (next.longBulletSentenceCount > prev.longBulletSentenceCount) {
     reg.push(`longBulletSentenceCount (${prev.longBulletSentenceCount} -> ${next.longBulletSentenceCount})`);
   }
-  if (next.repeatedSentenceViolations.length > prev.repeatedSentenceViolations.length) {
+  if (!options?.allowLongParagraphAndRepeated && next.repeatedSentenceViolations.length > prev.repeatedSentenceViolations.length) {
     reg.push(`repeatedSentenceViolations (${prev.repeatedSentenceViolations.length} -> ${next.repeatedSentenceViolations.length})`);
   }
   if (next.ch7R04Count < prev.ch7R04Count) {
@@ -425,6 +430,9 @@ function getAuditVectorRegressions(
   }
   if (next.ch8R04PassedCount < prev.ch8R04PassedCount) {
     reg.push(`ch8R04PassedCount (${prev.ch8R04PassedCount} -> ${next.ch8R04PassedCount})`);
+  }
+  if (next.ch56R04Missing && !prev.ch56R04Missing) {
+    reg.push("ch56R04Missing (false -> true)");
   }
   if (prev.passed && !next.passed) {
     reg.push("passed (true -> false)");
@@ -777,7 +785,16 @@ function applyX5ExpansionBlocks(
 ): { candidateRaw: string; appliedCount: number } {
   const replacements = parseX5Blocks(rawOutput, targets.length);
   if (replacements.size === 0) {
-    return { candidateRaw: bodyText, appliedCount: 0 };
+    const trimmedFallback = rawOutput.trim();
+    if (!trimmedFallback || targets.length === 0) {
+      return { candidateRaw: bodyText, appliedCount: 0 };
+    }
+    const thinnest = targets.reduce((minSec, curSec) =>
+      curSec.wordCount < minSec.wordCount ? curSec : minSec,
+    );
+    const lines = bodyText.split(/\r?\n/);
+    lines.splice(thinnest.insertAtLine, 0, "", trimmedFallback);
+    return { candidateRaw: lines.join("\n"), appliedCount: 1 };
   }
   const lines = bodyText.split(/\r?\n/);
   const edits: Array<{ insertAtLine: number; block: string }> = [];
@@ -1023,7 +1040,9 @@ function evaluateU4bPhase(args: {
       message: `Bộ đếm dài không giảm đúng chuẩn (câu > 60: ${prevStyle.longSentenceCount}->${nextStyle.longSentenceCount}, gạch > 100: ${prevStyle.longBulletCount}->${nextStyle.longBulletCount}, câu gạch > 60: ${prevStyle.longBulletSentenceCount}->${nextStyle.longBulletSentenceCount}).`,
     });
   }
-  const vecReg = getAuditVectorRegressions(prevStyle, nextStyle);
+  const vecReg = getAuditVectorRegressions(prevStyle, nextStyle, {
+    allowLongParagraphAndRepeated: true,
+  });
   if (vecReg.length > 0) {
     reasons.push({
       code: "AUDIT_VECTOR_REGRESSED",
@@ -1213,11 +1232,27 @@ export async function generateWithRetry<TMeta = unknown>(
       wasInterrupted: false,
       alreadyRetried: usedCriticalFlagRetry,
     });
+    const onlyDeterministicR04Missing = Boolean(
+      styleEnabled &&
+        chosenStyleAudit &&
+        !chosenStyleAudit.passed &&
+        (chosenStyleAudit.ch56R04Missing || chosenStyleAudit.palaceR04MissingCount > 0) &&
+        auditChapterStyle(
+          insertDeterministicR04Reason(chosenBodyText, {
+            sectionId: params.verifyOptions.sectionId,
+            chapterMode: params.chapterMode,
+            chart: params.verifyOptions.chart,
+            periodSiHua: params.verifyOptions.periodContext?.periodSiHua,
+          }).text,
+          styleAuditOptions,
+        ).passed,
+    );
     const needStyleRetry = Boolean(
       styleEnabled &&
         styleRetryCount < maxRetries &&
         chosenStyleAudit &&
-        !chosenStyleAudit.passed,
+        !chosenStyleAudit.passed &&
+        !onlyDeterministicR04Missing,
     );
 
     if (!needCitationRetry && !needFlagRetry && !needStyleRetry) {
@@ -1470,6 +1505,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
   let deterministicRepairs: DeterministicRepairRecord[] = [];
   let unrepairableCases: UnrepairableCriticalCase[] = [];
+  const expansionRejections: string[] = [];
 
   if (
     params.verifyOptions.chart &&
@@ -1520,9 +1556,10 @@ export async function generateWithRetry<TMeta = unknown>(
       const x1TokensOk = compareFactTokenMultisets(chosenBodyText, x1Transformed.bodyText).ok;
       const x1WordCount = countAuditWords(x1Transformed.bodyText);
       const x1WordDelta = x1WordCount - chosenWordCount;
-      const x1WordDeltaOk = x1Res.insertedDieuNay
-        ? x1WordDelta >= 0 && x1WordDelta <= 2
-        : x1WordDelta === 0;
+      const dropped = x1Res.droppedConjunctionWords ?? 0;
+      const x1WordDeltaOk =
+        x1WordDelta >= -dropped &&
+        x1WordDelta <= -dropped + (x1Res.insertedDieuNay ? 2 : 0);
       if (x1TokensOk && x1WordDeltaOk) {
         const x1StyleAudit = auditChapterStyle(x1Transformed.bodyText, styleAuditOptions);
         const x1Audit = verifyAcademicCitationsAndClaims(
@@ -1570,7 +1607,7 @@ export async function generateWithRetry<TMeta = unknown>(
       const postX1Span = locateOpeningSentenceSpan(chosenBodyText);
       const needsU3AfterX1 = Boolean(
         postX1Span &&
-          (chosenStyleAudit.r01Violations > 0 || isBadOpeningSentenceText(postX1Span.sentence)),
+          (chosenStyleAudit.r01Violations > 0 || isGateBadOpeningPrefix(postX1Span.sentence)),
       );
       const reservedForU3 = needsU3AfterX1 ? 1 : 0;
 
@@ -1633,12 +1670,14 @@ export async function generateWithRetry<TMeta = unknown>(
           !expAttempt.rawText.trim() ||
           (params.isAborted?.() ?? false)
         ) {
+          expansionRejections.push("X5:ngắt");
           break;
         }
 
         const cleanedExp = stripRewriteFences(expAttempt.rawText);
         const appliedExp = applyX5ExpansionBlocks(chosenBodyText, thinSections, cleanedExp);
         if (appliedExp.appliedCount === 0) {
+          expansionRejections.push("X5:appliedCount=0");
           continue;
         }
 
@@ -1663,14 +1702,14 @@ export async function generateWithRetry<TMeta = unknown>(
           expAudit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
           chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
 
-        const expAccepted =
-          nextTargetDeficit < prevTargetDeficit &&
-          expStyleAudit.tuHoaViolations <= chosenStyleAudit.tuHoaViolations &&
-          !hasNewCritCode &&
-          newCrit.length <= prevCrit.length &&
-          citationsPreserved &&
-          expStyleAudit.r01Violations <= chosenStyleAudit.r01Violations;
+        const expReasons: string[] = [];
+        if (nextTargetDeficit >= prevTargetDeficit) expReasons.push("deficit không giảm");
+        if (expStyleAudit.tuHoaViolations > chosenStyleAudit.tuHoaViolations) expReasons.push("tuHoa");
+        if (hasNewCritCode || newCrit.length > prevCrit.length) expReasons.push("critical");
+        if (!citationsPreserved) expReasons.push("citation");
+        if (expStyleAudit.r01Violations > chosenStyleAudit.r01Violations) expReasons.push("r01");
 
+        const expAccepted = expReasons.length === 0;
         if (expAccepted) {
           chosenBodyText = expTransformed.bodyText;
           chosenMeta = expAttempt.meta ?? chosenMeta;
@@ -1682,6 +1721,8 @@ export async function generateWithRetry<TMeta = unknown>(
           pendingAddendumToStream = "";
           retryCount += 1;
           retryReasons.push("style");
+        } else {
+          expansionRejections.push(`X5:${expReasons.join("+")}`);
         }
       }
     }
@@ -1695,7 +1736,7 @@ export async function generateWithRetry<TMeta = unknown>(
       !(params.isAborted?.() ?? false) &&
       chosenStyleAudit &&
       openingSpanForU3 &&
-      (chosenStyleAudit.r01Violations > 0 || isBadOpeningSentenceText(openingSpanForU3.sentence)),
+      (chosenStyleAudit.r01Violations > 0 || isGateBadOpeningPrefix(openingSpanForU3.sentence)),
   );
 
   if (needsU3OpeningRewrite && chosenStyleAudit && openingSpanForU3) {
@@ -1728,8 +1769,19 @@ export async function generateWithRetry<TMeta = unknown>(
     let u3LastReasons: RewriteRejectionReason[] = [];
     let u3Accepted = false;
 
-    for (let u3Try = 1; u3Try <= 2; u3Try += 1) {
-      if (llmCallCount >= MAX_CHAPTER_LLM_CALLS || (params.isAborted?.() ?? false)) break;
+    const u3ReserveFinalExp =
+      typeof params.expectedMinWords === "number" &&
+      chosenStyleAudit.wordCount < params.expectedMinWords - 100
+        ? 1
+        : 0;
+    const u3MaxTries = u3ReserveFinalExp ? 1 : 2;
+    for (let u3Try = 1; u3Try <= u3MaxTries; u3Try += 1) {
+      if (
+        llmCallCount >= MAX_CHAPTER_LLM_CALLS - u3ReserveFinalExp ||
+        (params.isAborted?.() ?? false)
+      ) {
+        break;
+      }
 
       let u3Prompt: string;
       if (u3Try === 1) {
@@ -1808,7 +1860,7 @@ export async function generateWithRetry<TMeta = unknown>(
       const postSpan = locateOpeningSentenceSpan(u3Transformed.bodyText);
 
       const postReasons = evaluateU3PostTransform({
-        prevBadOpening: isBadOpeningSentenceText(openingSpanForU3.sentence),
+        prevBadOpening: isGateBadOpeningPrefix(openingSpanForU3.sentence),
         postSpanSentence: postSpan ? postSpan.sentence : null,
         prevStyle: chosenStyleAudit,
         nextStyle: u3StyleAudit,
@@ -1859,10 +1911,16 @@ export async function generateWithRetry<TMeta = unknown>(
     let lastAttemptRaw = "";
     let lastPhaseReasons: RewriteRejectionReason[] = [];
 
-    for (let u4bTry = 1; u4bTry <= 2; u4bTry += 1) {
+    const u4bReserveFinalExp =
+      typeof params.expectedMinWords === "number" &&
+      chosenStyleAudit.wordCount < params.expectedMinWords - 100
+        ? 1
+        : 0;
+    const u4bMaxTries = u4bReserveFinalExp ? 1 : 2;
+    for (let u4bTry = 1; u4bTry <= u4bMaxTries; u4bTry += 1) {
       if (
         currentTargets.length === 0 ||
-        llmCallCount >= MAX_CHAPTER_LLM_CALLS ||
+        llmCallCount >= MAX_CHAPTER_LLM_CALLS - u4bReserveFinalExp ||
         (params.isAborted?.() ?? false)
       ) {
         break;
@@ -2000,6 +2058,175 @@ export async function generateWithRetry<TMeta = unknown>(
     }
   }
 
+  // Y2: Chèn câu "vì sao" xác định cho cung/năm ch.5-6 còn thiếu (sau U4b, trước Y5)
+  if (
+    styleEnabled &&
+    chosenStyleAudit &&
+    (chosenStyleAudit.palaceR04MissingCount > 0 || chosenStyleAudit.ch56R04Missing)
+  ) {
+    const y2Res = insertDeterministicR04Reason(chosenBodyText, {
+      sectionId: params.verifyOptions.sectionId,
+      chapterMode: params.chapterMode,
+      chart: params.verifyOptions.chart,
+      periodSiHua: params.verifyOptions.periodContext?.periodSiHua,
+    });
+    if (y2Res.insertedCount > 0 && y2Res.text !== chosenBodyText) {
+      const y2Audit = verifyAcademicCitationsAndClaims(
+        y2Res.text,
+        params.allowedEntries,
+        params.verifyOptions,
+      );
+      const y2StyleAudit = auditChapterStyle(y2Res.text, styleAuditOptions);
+      const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
+      const prevCritCodes = new Set(prevCrit.map((f) => f.code));
+      const newCrit = y2Audit.auditFlags.filter((f) => f.severity === "critical");
+      const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
+      const nextValidCiteSet = new Set(y2Audit.validCitationIds);
+      const citationsPreserved =
+        y2Audit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+        chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
+      const prevMissingTotal =
+        chosenStyleAudit.palaceR04MissingCount + (chosenStyleAudit.ch56R04Missing ? 1 : 0);
+      const nextMissingTotal =
+        y2StyleAudit.palaceR04MissingCount + (y2StyleAudit.ch56R04Missing ? 1 : 0);
+      const y2Accepted =
+        nextMissingTotal < prevMissingTotal &&
+        !hasNewCritCode &&
+        newCrit.length <= prevCrit.length &&
+        y2StyleAudit.longSentenceCount <= chosenStyleAudit.longSentenceCount &&
+        y2StyleAudit.r03Violations <= chosenStyleAudit.r03Violations &&
+        y2StyleAudit.tuHoaViolations <= chosenStyleAudit.tuHoaViolations &&
+        citationsPreserved;
+      if (y2Accepted) {
+        chosenBodyText = y2Res.text;
+        chosenAudit = y2Audit;
+        chosenStyleAudit = y2StyleAudit;
+        chosenWordCount = countAuditWords(y2Res.text);
+        replacedFromInitial = true;
+        pendingAddendumToStream = "";
+      }
+    }
+  }
+
+  // Y5: Mở rộng cuối (sau Y2) khi vẫn thiếu sàn, chỉ chạy chuẩn hoá xác định X4+U4a (0 lượt LLM)
+  if (
+    styleEnabled &&
+    chosenStyleAudit &&
+    typeof params.expectedMinWords === "number" &&
+    chosenStyleAudit.wordCount < params.expectedMinWords &&
+    llmCallCount < MAX_CHAPTER_LLM_CALLS &&
+    !(params.isAborted?.() ?? false)
+  ) {
+    const minW = params.expectedMinWords;
+    const maxW = params.expectedMaxWords;
+    const targetWords =
+      typeof maxW === "number" && maxW > minW
+        ? Math.min(maxW - 20, Math.round(minW + 0.55 * (maxW - minW)))
+        : minW + 50;
+    const thinSections = collectThinH3Sections(chosenBodyText, 4);
+    if (thinSections.length > 0) {
+      const neededWords = Math.max(40, targetWords - chosenStyleAudit.wordCount);
+      const perBlockHint = Math.max(40, Math.ceil(neededWords / thinSections.length));
+      const y5PromptLines = [
+        `[MỞ RỘNG NỘI DUNG CHƯƠNG — ${params.verifyOptions.sectionId ?? params.chapterMode}]:`,
+        `Chương hiện có ${chosenStyleAudit.wordCount} từ, cần bổ sung khoảng ${neededWords} từ để đạt sàn tối thiểu ${minW} từ (mục tiêu ${targetWords} từ).`,
+        `Hãy viết thêm đoạn bổ sung (khoảng ${perBlockHint} từ/mục) để chèn vào cuối các mục đang mỏng dưới đây.`,
+        "QUY TẮC BẮT BUỘC:",
+        "- CHỈ trả về các khối [[MỤC i]]...[[/MỤC i]] với nội dung bổ sung mới; KHÔNG lặp lại văn bản cũ, KHÔNG sửa câu mở đầu.",
+        "- KHÔNG thêm khẳng định tự hóa mới ngoài dữ kiện lá số; giữ nguyên mọi thẻ [Nguồn: ...] hiện có.",
+        "- Mỗi câu <= 60 từ, dùng tiếng Việt rõ ràng.",
+        "",
+        "Các mục cần bổ sung:",
+        ...thinSections.map(
+          (sec, idx) => `[[MỤC ${idx + 1}]] (${sec.heading}, hiện ${sec.wordCount} từ)`,
+        ),
+        "",
+        "--- BẢN THẢO HIỆN TẠI ---",
+        chosenBodyText,
+      ];
+
+      const y5AttemptIdx = llmCallCount;
+      llmCallCount += 1;
+      params.onRetrying?.({
+        attemptIndex: y5AttemptIdx,
+        reason: "style",
+        retryingForCitations: false,
+        retryingForFlags: false,
+        retryingForStyle: true,
+        message: `Đang mở rộng bổ sung cuối chương đạt sàn (${chosenStyleAudit.wordCount}/${minW} từ)...`,
+      });
+
+      let y5Attempt: ChapterAttemptResult<TMeta>;
+      try {
+        y5Attempt = await params.executeAttempt({
+          prompt: y5PromptLines.join("\n"),
+          attemptIndex: y5AttemptIdx,
+          reason: "style",
+        });
+      } catch (err) {
+        y5Attempt = { rawText: "", wasInterrupted: true, error: err };
+      }
+
+      if (
+        y5Attempt.wasInterrupted ||
+        y5Attempt.error !== undefined ||
+        !y5Attempt.rawText.trim() ||
+        (params.isAborted?.() ?? false)
+      ) {
+        expansionRejections.push("Y5:ngắt");
+      } else {
+        const cleanedY5 = stripRewriteFences(y5Attempt.rawText);
+        const appliedY5 = applyX5ExpansionBlocks(chosenBodyText, thinSections, cleanedY5);
+        if (appliedY5.appliedCount === 0) {
+          expansionRejections.push("Y5:appliedCount=0");
+        } else {
+          const y5Transformed = transform(appliedY5.candidateRaw);
+          const y5Audit = verifyAcademicCitationsAndClaims(
+            y5Transformed.bodyText,
+            params.allowedEntries,
+            params.verifyOptions,
+          );
+          const y5WordCount = countAuditWords(y5Transformed.bodyText);
+          attemptWordCounts.push(y5WordCount);
+          const y5StyleAudit = auditChapterStyle(y5Transformed.bodyText, styleAuditOptions);
+
+          const prevTargetDeficit = Math.max(0, targetWords - chosenStyleAudit.wordCount);
+          const nextTargetDeficit = Math.max(0, targetWords - y5StyleAudit.wordCount);
+          const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
+          const prevCritCodes = new Set(prevCrit.map((f) => f.code));
+          const newCrit = y5Audit.auditFlags.filter((f) => f.severity === "critical");
+          const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
+          const nextValidCiteSet = new Set(y5Audit.validCitationIds);
+          const citationsPreserved =
+            y5Audit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+            chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
+
+          const y5Reasons: string[] = [];
+          if (nextTargetDeficit >= prevTargetDeficit) y5Reasons.push("deficit không giảm");
+          if (y5StyleAudit.tuHoaViolations > chosenStyleAudit.tuHoaViolations) y5Reasons.push("tuHoa");
+          if (hasNewCritCode || newCrit.length > prevCrit.length) y5Reasons.push("critical");
+          if (!citationsPreserved) y5Reasons.push("citation");
+          if (y5StyleAudit.r01Violations > chosenStyleAudit.r01Violations) y5Reasons.push("r01");
+
+          if (y5Reasons.length === 0) {
+            chosenBodyText = y5Transformed.bodyText;
+            chosenMeta = y5Attempt.meta ?? chosenMeta;
+            chosenAudit = y5Audit;
+            chosenStyleAudit = y5StyleAudit;
+            chosenWordCount = y5WordCount;
+            chosenNormalizedChanged = Boolean(y5Transformed.bodyChangedByNormalization);
+            replacedFromInitial = true;
+            pendingAddendumToStream = "";
+            retryCount += 1;
+            retryReasons.push("style");
+          } else {
+            expansionRejections.push(`Y5:${y5Reasons.join("+")}`);
+          }
+        }
+      }
+    }
+  }
+
   if (chosenNormalizedChanged) {
     replacedFromInitial = true;
     pendingAddendumToStream = "";
@@ -2020,6 +2247,7 @@ export async function generateWithRetry<TMeta = unknown>(
     retryReasons,
     deterministicRepairs,
     unrepairableCases,
+    ...(expansionRejections.length > 0 ? { expansionRejections } : {}),
     wordCounts: {
       initial: initialWordCount,
       chosen: chosenWordCount,
