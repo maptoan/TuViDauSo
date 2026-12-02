@@ -1619,6 +1619,7 @@ export function normalizeChapterBody(
   }
 
   result = splitLongParagraphsR02(result);
+  result = splitInlineBulletListR02(result);
   result = splitLongSentencesR02(result);
   result = splitLongBulletsR02(result);
 
@@ -1629,6 +1630,78 @@ export function normalizeChapterBody(
  * W4: Tách xác định gạch đầu dòng > 100 từ có >= 2 câu tại ranh giới câu.
  * Không tách gạch chứa [Nguồn:] hoặc "- **Bản mệnh Hóa của sao năm**".
  */
+
+export function splitInlineBulletListR02(text: string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (
+      isR02ParagraphBreakLine(trimmed, rawLine) ||
+      trimmed.startsWith(">") ||
+      trimmed.startsWith("* ") ||
+      !trimmed.includes("•")
+    ) {
+      out.push(rawLine);
+      continue;
+    }
+
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    const splitIndices: number[] = [];
+    for (let i = 0; i < trimmed.length; i += 1) {
+      const ch = trimmed[i];
+      if (ch === "(") {
+        parenDepth += 1;
+        continue;
+      }
+      if (ch === ")") {
+        if (parenDepth > 0) parenDepth -= 1;
+        continue;
+      }
+      if (ch === "[") {
+        bracketDepth += 1;
+        continue;
+      }
+      if (ch === "]") {
+        if (bracketDepth > 0) bracketDepth -= 1;
+        continue;
+      }
+      if (ch === "•" && parenDepth === 0 && bracketDepth === 0) {
+        if (!/\s/u.test(trimmed[i + 1] ?? "")) continue;
+        if (i === 0) {
+          splitIndices.push(i);
+          continue;
+        }
+        const beforeTrimmed = trimmed.slice(0, i).trimEnd();
+        const prevChar = beforeTrimmed.slice(-1);
+        if (prevChar === ":" || prevChar === "." || prevChar === "!" || prevChar === "?" || prevChar === "…" || prevChar === ";") {
+          splitIndices.push(i);
+        }
+      }
+    }
+
+    if (splitIndices.length === 0) {
+      out.push(rawLine);
+      continue;
+    }
+
+    const lead = trimmed.slice(0, splitIndices[0]).trim();
+    if (lead) {
+      out.push(lead);
+    }
+    for (let k = 0; k < splitIndices.length; k += 1) {
+      const start = splitIndices[k] + 1;
+      const end = k + 1 < splitIndices.length ? splitIndices[k + 1] : trimmed.length;
+      const item = trimmed.slice(start, end).trim();
+      if (item) {
+        out.push(`- ${item}`);
+      }
+    }
+  }
+  return out.join("\n");
+}
+
 export function splitLongBulletsR02(text: string): string {
   const lines = text.split("\n");
   const out: string[] = [];

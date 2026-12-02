@@ -7,6 +7,7 @@ import React, {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { ZiweiChart } from '../lib/ziwei/types';
+import { triggerFileDownload, slugifyName } from '../lib/file-download';
 import {
   APP_VERSION,
   AiExecutionMeta,
@@ -114,33 +115,6 @@ function isPeriodChapter(
   spec: DossierChapterSpec,
 ): spec is DossierChapterSpec & { year: number } {
   return spec.mode === 'period' && typeof spec.year === 'number';
-}
-
-function triggerFileDownload(
-  filename: string,
-  content: string,
-  mimeType: string,
-): void {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function slugifyName(name: string): string {
-  return (
-    name
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-zA-Z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .toLowerCase() || 'la-so'
-  );
 }
 
 export default function DetailedDossierModal({

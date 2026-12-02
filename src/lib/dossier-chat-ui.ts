@@ -1893,7 +1893,7 @@ export function resolveDossierChapterFromCaches(
 
 // ─── 7. XUẤT BẢN HỒ SƠ THEO F1 (.HTML GIẤY CỔ / .MD / PLAIN TEXT) ────────────
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

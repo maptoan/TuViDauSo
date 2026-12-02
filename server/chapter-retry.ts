@@ -169,6 +169,28 @@ function buildRetryNoticeMessage(
   return "Đang sinh lại để chuẩn hóa văn phong và cấu trúc chương...";
 }
 
+export function applyPostX1OpeningSplitGuard(
+  bodyText: string,
+  normalizeFn: (raw: string) => { bodyText: string; bodyChangedByNormalization?: boolean },
+): { bodyText: string; bodyChangedByNormalization?: boolean; splitApplied: boolean } {
+  const splitRes = trySplitOpeningSentenceDeterministic(bodyText);
+  if (!splitRes.changed) {
+    return { bodyText, splitApplied: false };
+  }
+  if (!compareFactTokenMultisets(bodyText, splitRes.text).ok) {
+    return { bodyText, splitApplied: false };
+  }
+  const normalized = normalizeFn(splitRes.text);
+  if (!compareFactTokenMultisets(bodyText, normalized.bodyText).ok) {
+    return { bodyText, splitApplied: false };
+  }
+  return {
+    bodyText: normalized.bodyText,
+    bodyChangedByNormalization: normalized.bodyChangedByNormalization,
+    splitApplied: true,
+  };
+}
+
 export function countHardStyleViolations(
   style?: ChapterStyleAuditResult | null,
 ): number {
@@ -2189,7 +2211,23 @@ export async function generateWithRetry<TMeta = unknown>(
       }
 
       const cleanedW3 = stripRewriteFences(w3Attempt.rawText);
-      const w3Transformed = transform(cleanedW3);
+      const w3RawTransformed = transform(cleanedW3);
+      const w3SplitGuard = styleEnabled
+        ? applyPostX1OpeningSplitGuard(w3RawTransformed.bodyText, transform)
+        : {
+            bodyText: w3RawTransformed.bodyText,
+            bodyChangedByNormalization: w3RawTransformed.bodyChangedByNormalization,
+            splitApplied: false,
+          };
+      const w3Transformed = w3SplitGuard.splitApplied
+        ? {
+            ...w3RawTransformed,
+            bodyText: w3SplitGuard.bodyText,
+            bodyChangedByNormalization: Boolean(
+              w3RawTransformed.bodyChangedByNormalization || w3SplitGuard.bodyChangedByNormalization,
+            ),
+          }
+        : w3RawTransformed;
       const w3Audit = verifyAcademicCitationsAndClaims(
         w3Transformed.bodyText,
         params.allowedEntries,
@@ -2209,6 +2247,8 @@ export async function generateWithRetry<TMeta = unknown>(
         chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
       const hardViolationsNotIncreased =
         countHardStyleViolations(w3StyleAudit) <= countHardStyleViolations(chosenStyleAudit);
+      const r01NotIncreased =
+        w3StyleAudit.r01Violations <= chosenStyleAudit.r01Violations;
       const structurePreserved =
         w3StyleAudit.ch7HuaViolations <= chosenStyleAudit.ch7HuaViolations &&
         w3StyleAudit.ch8R04MissingYears.length <= chosenStyleAudit.ch8R04MissingYears.length &&
@@ -2218,6 +2258,7 @@ export async function generateWithRetry<TMeta = unknown>(
         !hasNewCritCode &&
         newCrit.length <= prevCrit.length &&
         hardViolationsNotIncreased &&
+        r01NotIncreased &&
         structurePreserved &&
         citationsPreserved &&
         w3WordCount < chosenWordCount

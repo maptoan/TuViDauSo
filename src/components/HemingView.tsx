@@ -15,7 +15,14 @@ import {
 } from '../lib/dossier-chat-ui';
 import { sanitizeAiVietnameseOutput } from '../lib/ziwei/text-sanitizer';
 import MarkdownContent from './MarkdownContent';
-import { HeartHandshake, Sparkles, RefreshCw, Users, CheckCircle2, MessageSquareText, AlertTriangle } from 'lucide-react';
+import { HeartHandshake, Sparkles, RefreshCw, Users, CheckCircle2, MessageSquareText, AlertTriangle, Download, Copy, Check } from 'lucide-react';
+import {
+  buildHemingExportFilename,
+  buildHemingMarkdownExport,
+  buildHemingStandaloneHtmlExport,
+  type HemingResultSource,
+} from '../lib/heming-export';
+import { triggerFileDownload } from '../lib/file-download';
 
 interface HemingViewProps {
   onOpenContextualChat?: (context: ContextualChatContextPayload) => void;
@@ -97,7 +104,11 @@ export default function HemingView({ onOpenContextualChat }: HemingViewProps) {
   const [result, setResult] = useState('');
   const [loading, setLoading] = useState(false);
   const [streamNotice, setStreamNotice] = useState<string | null>(null);
+  const [resultSource, setResultSource] = useState<HemingResultSource | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const handleAnalyze = async () => {
     if (!chartA || !chartB || loading) return;
@@ -107,6 +118,9 @@ export default function HemingView({ onOpenContextualChat }: HemingViewProps) {
 
     setResult('');
     setStreamNotice(null);
+    setResultSource(null);
+    setCopied(false);
+    setCopyError(null);
     setLoading(true);
 
     try {
@@ -139,6 +153,7 @@ export default function HemingView({ onOpenContextualChat }: HemingViewProps) {
         setStreamNotice(
           `${failure.userMessageVi} Đang hiển thị bản phân tích xác định tại chỗ.`,
         );
+        setResultSource('fallback');
         setResult(buildLocalHemingFallback(chartA, chartB));
         return;
       }
@@ -147,6 +162,7 @@ export default function HemingView({ onOpenContextualChat }: HemingViewProps) {
         setStreamNotice(
           'Không kết nối được luồng AI Hợp Bàn — đang hiển thị bản phân tích xác định tại chỗ.',
         );
+        setResultSource('fallback');
         setResult(buildLocalHemingFallback(chartA, chartB));
         return;
       }
@@ -242,20 +258,26 @@ export default function HemingView({ onOpenContextualChat }: HemingViewProps) {
           setStreamNotice(
             `${failure.userMessageVi} Đang giữ phần nội dung đã nhận.`,
           );
+          setResultSource('partial');
         } else {
           setStreamNotice(
             `${failure.userMessageVi} Đang hiển thị bản phân tích xác định tại chỗ.`,
           );
+          setResultSource('fallback');
           setResult(buildLocalHemingFallback(chartA, chartB));
         }
       } else if (!acc.trim()) {
+        setResultSource('fallback');
         setResult(buildLocalHemingFallback(chartA, chartB));
+      } else {
+        setResultSource('ai');
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
         setStreamNotice(
           'Mất kết nối luồng AI Hợp Bàn — đang hiển thị bản phân tích xác định tại chỗ.',
         );
+        setResultSource('fallback');
         setResult(buildLocalHemingFallback(chartA, chartB));
       }
     } finally {
@@ -334,6 +356,9 @@ export default function HemingView({ onOpenContextualChat }: HemingViewProps) {
               setChartA(c);
               setResult('');
               setStreamNotice(null);
+              setResultSource(null);
+              setCopied(false);
+              setCopyError(null);
             }}
           />
           {chartA && renderMiniSummary(chartA, 'Lá Số A')}
@@ -353,6 +378,9 @@ export default function HemingView({ onOpenContextualChat }: HemingViewProps) {
               setChartB(c);
               setResult('');
               setStreamNotice(null);
+              setResultSource(null);
+              setCopied(false);
+              setCopyError(null);
             }}
           />
           {chartB && renderMiniSummary(chartB, 'Lá Số B')}
@@ -416,8 +444,88 @@ export default function HemingView({ onOpenContextualChat }: HemingViewProps) {
             <h3 className="text-sm font-bold text-[var(--t-gold)]">
               Bản Luận Giải Hợp Bàn ({chartA?.birthInfo.name || 'Bên A'} & {chartB?.birthInfo.name || 'Bên B'})
             </h3>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {loading && <RefreshCw className="w-4 h-4 text-[var(--t-gold)] animate-spin" />}
+              {result.trim() && !loading && chartA && chartB && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const html = buildHemingStandaloneHtmlExport({
+                        chartA,
+                        chartB,
+                        result,
+                        resultSource: resultSource ?? 'ai',
+                        streamNotice,
+                      });
+                      triggerFileDownload(
+                        buildHemingExportFilename(chartA, chartB, 'html'),
+                        html,
+                        'text/html;charset=utf-8',
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-[var(--t-border)] bg-[var(--t-bg2)] text-[var(--t-text)] hover:border-[var(--t-gold)]/50 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Tải .HTML</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const md = buildHemingMarkdownExport({
+                        chartA,
+                        chartB,
+                        result,
+                        resultSource: resultSource ?? 'ai',
+                        streamNotice,
+                      });
+                      triggerFileDownload(
+                        buildHemingExportFilename(chartA, chartB, 'md'),
+                        md,
+                        'text/markdown;charset=utf-8',
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-[var(--t-border)] bg-[var(--t-bg2)] text-[var(--t-text)] hover:border-[var(--t-gold)]/50 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Tải .MD</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setCopyError(null);
+                      const md = buildHemingMarkdownExport({
+                        chartA,
+                        chartB,
+                        result,
+                        resultSource: resultSource ?? 'ai',
+                        streamNotice,
+                      });
+                      try {
+                        if (!navigator?.clipboard?.writeText) {
+                          throw new Error('Clipboard unavailable');
+                        }
+                        await navigator.clipboard.writeText(md);
+                        setCopied(true);
+                        if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+                        copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
+                      } catch {
+                        setCopyError(
+                          'Không thể sao chép tự động — vui lòng dùng nút Tải .MD.',
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-[var(--t-border)] bg-[var(--t-bg2)] text-[var(--t-text)] hover:border-[var(--t-gold)]/50 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {copied ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copied ? 'Đã chép' : 'Sao chép'}</span>
+                  </button>
+                </>
+              )}
               {onOpenContextualChat && chartA && chartB && !loading && (
                 <button
                   type="button"
@@ -448,6 +556,12 @@ export default function HemingView({ onOpenContextualChat }: HemingViewProps) {
               )}
             </div>
           </div>
+          {copyError && (
+            <div className="rounded-lg px-3 py-2 border border-amber-500/40 bg-amber-500/10 text-amber-300 text-xs flex items-center gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>{copyError}</span>
+            </div>
+          )}
           {streamNotice && (
             <div className="rounded-lg px-3 py-2 border border-amber-500/40 bg-amber-500/10 text-amber-300 text-xs flex items-center gap-2">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />

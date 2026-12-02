@@ -81,6 +81,7 @@ export interface ChapterStyleAuditResult {
   kyLabelViolations: KyLabelViolationDetail[];
   tuHoaViolations: number;
   tuHoaViolationDetails: TuHoaViolationDetail[];
+  tuHoaEllipticalCount?: number;
   ch7HuaViolations: number;
   ch7HuaViolationDetails: Ch7HuaViolationDetail[];
   ch7TableYears: number[];
@@ -667,6 +668,18 @@ export function trySplitOpeningSentenceDeterministic(
       score = 2;
       insertedCungNay = true;
       formattedRight = `Cung này ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+    } else if (!isKhi && /^biểu\s+thị(?!\p{L})/iu.test(rawRight)) {
+      if (X1_LEFT_PALACE_SUBJECT_RE.test(effectiveLeft)) {
+        score = 2;
+        insertedCungNay = true;
+        formattedRight = `Cung này ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+      } else if (canInsertDieuNay) {
+        score = 2;
+        insertedDieuNay = true;
+        formattedRight = `Điều này ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+      } else {
+        continue;
+      }
     } else if (X1_TIER_B_VERB_RE.test(rawRight)) {
       score = 2;
       formattedRight = rawRight.charAt(0).toUpperCase() + rawRight.slice(1);
@@ -1355,6 +1368,8 @@ export function auditChapterStyle(
     ? measureKyLabelViolations(kyLabelUnion, options?.chart, kyS3Set)
     : [];
 
+  const tuHoaClaimsAll = options?.chart ? findTuHoaClaims(normalized, options.chart) : [];
+  const tuHoaEllipticalCount = tuHoaClaimsAll.filter((c) => c.isEllipticalOmittedStar).length;
   const tuHoaViolationDetails = measureTuHoaViolations(normalized, options?.chart);
   const tuHoaViolations = tuHoaViolationDetails.length;
 
@@ -1485,6 +1500,7 @@ export function auditChapterStyle(
     kyLabelViolations,
     tuHoaViolations,
     tuHoaViolationDetails,
+    tuHoaEllipticalCount,
     ch7HuaViolations,
     ch7HuaViolationDetails: ch7Hua.details,
     ch7TableYears: ch7Hua.tableYears,
@@ -1633,6 +1649,11 @@ export function buildStyleRetryAddendum(
       `- Phát hiện ${audit.tuHoaViolations} khẳng định "tự hóa" không khớp can cung chứa sao${hint}: chỉ dùng "tự hóa <Hóa>" khi chính can cung chứa sao hóa ra sao đó; nếu Hóa khớp can Đại Hạn/Lưu Niên thì ghi rõ "Hóa <Hóa> theo can Đại Hạn/Lưu Niên".`,
     );
   }
+  if ((audit.tuHoaEllipticalCount ?? 0) > 0) {
+    issues.push(
+      `- Có ${audit.tuHoaEllipticalCount} cụm lược sao ("việc/sự tự hóa ...") chưa nêu rõ tên sao đi kèm: luôn viết rõ tên sao ngay trước cụm "tự hóa <Hóa>" (ví dụ "Vũ Khúc tự hóa Kỵ").`,
+    );
+  }
   if (audit.kyLabelViolations.length > 0) {
     const targets = resolveDaXianKyTargets(options?.chart);
     const curInfo = `${targets.currentPalaceVi ?? "?"} (${targets.currentAgeRange ?? "?"} tuổi)`;
@@ -1744,6 +1765,7 @@ export interface TuHoaClaim {
   violationReason: string;
   inYearBlock: boolean;
   currentYearHeading: number | null;
+  isEllipticalOmittedStar?: boolean;
 }
 
 export function findTuHoaClaims(
@@ -1759,9 +1781,21 @@ export function findTuHoaClaims(
     /tự\s+(?:hóa|phát\s+động\s+Hóa|phát\s+động)\s+(Lộc|Quyền|Khoa|Kỵ)(?!\p{L})/giu;
   const ofStarRe = new RegExp(`^\\s+của\\s+(?:sao\\s+)?(${CH8_STAR_SOURCE})(?!\\p{L})`, "iu");
 
+  const immediateStarGroupRe = new RegExp(
+    `((?:sao\\s+)?(?:${CH8_STAR_SOURCE})(?:\\s*\\[[^\\]]+\\])?(?:\\s*(?:,|và|cùng|cùng\\s+với)\\s*(?:sao\\s+)?(?:${CH8_STAR_SOURCE})(?:\\s*\\[[^\\]]+\\])?)*)(?:\\s+(?:cùng|đồng\\s+thời|cũng|lại|có\\s+thể|dễ))?\\s*$`,
+    "iu",
+  );
+  const ellipticalRe =
+    /(?:^|[\s,;:(])(?:việc|sự|hiện\s+tượng|tình\s+trạng|xu\s+hướng|dấu\s+hiệu|nguy\s+cơ)(?:\s+(?:bị|dễ|lại|tiếp\s+tục))?\s*$/iu;
+  const ofStarClauseRe = new RegExp(
+    `của\\s+(?:sao\\s+)?(?:${CH8_STAR_SOURCE})(?!\\p{L})`,
+    "giu",
+  );
+
   const lines = text.split(/\r?\n/);
   let inYearBlock = false;
   let currentYearHeading: number | null = null;
+  let prevSentClaims: TuHoaClaim[] = [];
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const trimmed = lines[lineIndex].trim();
@@ -1769,11 +1803,13 @@ export function findTuHoaClaims(
     if (yearHeadingMatch) {
       inYearBlock = true;
       currentYearHeading = Number(yearHeadingMatch[1]);
+      prevSentClaims = [];
       continue;
     }
     if (/^#{1,3}\s+/.test(trimmed)) {
       inYearBlock = false;
       currentYearHeading = null;
+      prevSentClaims = [];
       continue;
     }
     if (
@@ -1786,6 +1822,9 @@ export function findTuHoaClaims(
       trimmed === "___" ||
       /^\d+\.\s+\*\*/.test(trimmed)
     ) {
+      if (trimmed.startsWith("#") || trimmed === "---" || trimmed === "***" || trimmed === "___") {
+        prevSentClaims = [];
+      }
       continue;
     }
     if (
@@ -1801,6 +1840,7 @@ export function findTuHoaClaims(
       : currentYearHeading;
     const sents = trimmed.split(/(?<=[.!?…])\s+/u).filter(Boolean);
     for (const sent of sents) {
+      const currentSentClaims: TuHoaClaim[] = [];
       tuHoaRe.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = tuHoaRe.exec(sent)) !== null) {
@@ -1811,28 +1851,43 @@ export function findTuHoaClaims(
             : huaRaw.charAt(0).toUpperCase() + huaRaw.slice(1).toLowerCase();
         const after = sent.slice(m.index + m[0].length);
         const ofMatch = after.match(ofStarRe);
+        const before = sent.slice(0, m.index);
+        const immediateMatch = before.match(immediateStarGroupRe);
         let candidates: string[] = [];
+        let isEllipticalOmittedStar = false;
         if (ofMatch) {
           candidates = [ofMatch[1]];
+        } else if (immediateMatch) {
+          const matches = Array.from(immediateMatch[1].matchAll(starRe), (sm) => sm[1]);
+          candidates = Array.from(new Set(matches.map((x) => x.trim())));
+        } else if (ellipticalRe.test(before)) {
+          const pool = [...currentSentClaims, ...prevSentClaims];
+          let resolved: string[] | null = null;
+          for (let k = pool.length - 1; k >= 0; k -= 1) {
+            if (pool[k].hua === hua && pool[k].candidates.length > 0) {
+              resolved = [...pool[k].candidates];
+              break;
+            }
+          }
+          if (resolved) {
+            candidates = resolved;
+          } else {
+            isEllipticalOmittedStar = true;
+          }
         } else {
-          const before = sent.slice(0, m.index);
           const clauseStart = Math.max(before.lastIndexOf(","), before.lastIndexOf(";"));
           const clauseBefore = clauseStart >= 0 ? before.slice(clauseStart + 1) : before;
-          const matches = Array.from(clauseBefore.matchAll(starRe), (sm) => sm[1]);
+          const clauseCleaned = clauseBefore.replace(ofStarClauseRe, "");
+          const matches = Array.from(clauseCleaned.matchAll(starRe), (sm) => sm[1]);
           if (matches.length > 0) {
             candidates = Array.from(new Set(matches.map((x) => x.trim())));
-          } else {
-            const sentMatches = Array.from(before.matchAll(starRe), (sm) => sm[1]);
-            if (sentMatches.length > 0) {
-              candidates = [sentMatches[sentMatches.length - 1].trim()];
-            }
           }
         }
 
         let isSelfHuaViolation = false;
         let violationReason = "";
         if (candidates.length === 0) {
-          claims.push({
+          const emptyClaim: TuHoaClaim = {
             lineIndex,
             sentence: sent,
             matchedText: m[0],
@@ -1844,7 +1899,10 @@ export function findTuHoaClaims(
             violationReason: "",
             inYearBlock,
             currentYearHeading: effectiveYearHeading,
-          });
+            isEllipticalOmittedStar,
+          };
+          claims.push(emptyClaim);
+          currentSentClaims.push(emptyClaim);
           continue;
         }
         if (candidates.length === 1) {
@@ -1866,7 +1924,7 @@ export function findTuHoaClaims(
           }
         }
 
-        claims.push({
+        const claimObj: TuHoaClaim = {
           lineIndex,
           sentence: sent,
           matchedText: m[0],
@@ -1878,8 +1936,11 @@ export function findTuHoaClaims(
           violationReason,
           inYearBlock,
           currentYearHeading: effectiveYearHeading,
-        });
+        };
+        claims.push(claimObj);
+        currentSentClaims.push(claimObj);
       }
+      prevSentClaims = currentSentClaims;
     }
   }
   return claims;
