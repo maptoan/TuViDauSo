@@ -122,6 +122,7 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
 
   const tierBSubject = [
     ", cho thấy ",
+    ", đánh dấu ",
     ", đòi hỏi ",
     ", giúp ",
     ", hình thành ",
@@ -184,11 +185,11 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
   }
 
   const carriedTriggerRe =
-    /,\s+(?=(?:kết hợp|lắng nghe|phòng ngừa|lại thêm|lại gặp|thể hiện|báo hiệu|chịu|đóng vai trò|định hình|hội tụ|phản ánh|hạn chế|tránh|ưu tiên|hướng tới|giúp ích|kích thích|chú trọng|để\s+\p{L}+)(?!\p{L}))/giu;
+    /,\s+(?:nhưng\s+(?=lại\s+chịu(?!\p{L})))?(?=(?:kết hợp|lắng nghe|phòng ngừa|lại thêm|lại gặp|lại chịu|thường\s+phải|thể hiện|báo hiệu|chịu|đóng vai trò|định hình|hội tụ|phản ánh|hạn chế|tránh|ưu tiên|hướng tới|giúp ích|kích thích|chú trọng|để\s+\p{L}+)(?!\p{L}))/giu;
   let mCarry: RegExpExecArray | null;
   while ((mCarry = carriedTriggerRe.exec(sent)) !== null) {
     const rawLeft = sent.slice(0, mCarry.index);
-    const rawRight = sent.slice(mCarry.index + 1).trimStart();
+    const rawRight = sent.slice(mCarry.index + mCarry[0].length).trimStart();
     if (!rawRight) continue;
     const carried = resolveU4aCarriedSubject(rawLeft, rawRight);
     if (!carried) continue;
@@ -240,6 +241,30 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
     pushIfValid(3, mVa.index, rawLeft, capitalizeFirstVi(trimmedRight), true);
   }
 
+  // N3 (Saint ch.7): tách " nhưng " không dấu phẩy thành ". Tuy nhiên, " khi vế phải là khuyến nghị vô nhân xưng hoặc có chủ ngữ tường minh
+  const noCommaNhungRe = /\s+nhưng\s+/giu;
+  const nhungRecommendRe =
+    /^cần\s+(?:lưu\s+ý|chú\s+ý|đề\s+phòng|thận\s+trọng|cẩn\s+trọng|kiểm\s+soát|tránh)(?!\p{L})/iu;
+  const nhungStarStartRe = new RegExp(`^(?:${CH8_STAR_SOURCE})(?!\\p{L})`, "iu");
+  let mNhung: RegExpExecArray | null;
+  while ((mNhung = noCommaNhungRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mNhung.index);
+    const trimmedLeft = rawLeft.trim();
+    if (!trimmedLeft || /[,;]$/.test(trimmedLeft)) continue;
+    const rawRight = sent.slice(mNhung.index + mNhung[0].length);
+    const trimmedRight = rawRight.trim();
+    if (!trimmedRight) continue;
+    const isRecommend = nhungRecommendRe.test(trimmedRight);
+    const first5Right = trimmedRight.split(/\s+/u).slice(0, 5).join(" ");
+    const hasExplicitSubj =
+      b3RightSubjRe.test(first5Right) && U4A_PREDICATE_VERB_RE.test(trimmedRight);
+    if (!isRecommend && !hasExplicitSubj) continue;
+    const rightBody = nhungStarStartRe.test(trimmedRight)
+      ? trimmedRight
+      : `${trimmedRight.charAt(0).toLowerCase()}${trimmedRight.slice(1)}`;
+    pushIfValid(1, mNhung.index, rawLeft, `Tuy nhiên, ${rightBody}`, false);
+  }
+
   // Tầng D: hai chấm dự phòng
   if (candidates.length === 0) {
     const colonRe = /:\s+/gu;
@@ -262,14 +287,22 @@ function resolveU4aCarriedSubject(
   rawRight: string,
 ): { subject: string; stripSubord: boolean } | null {
   const trimmedLeft = rawLeft.trim();
-  const isLaiNhom = /^(?:lại\s+thêm|lại\s+gặp)(?!\p{L})/iu.test(rawRight);
+  const isLaiNhom = /^(?:lại\s+thêm|lại\s+gặp|lại\s+chịu)(?!\p{L})/iu.test(rawRight);
+  const isThuongPhai = /^thường\s+phải(?!\p{L})/iu.test(rawRight);
+  if (isThuongPhai) {
+    const recentLeft = trimmedLeft.slice(Math.max(0, trimmedLeft.length - 80));
+    const hasOtherPersonNearComma =
+      /(?<!\p{L})(?:cha\s+mẹ|anh\s+em|bạn\s+bè|vợ\s+chồng|con\s+cái)(?!\p{L})/iu.test(recentLeft) &&
+      !/(?<!\p{L})đương số(?!\p{L})/iu.test(recentLeft);
+    return hasOtherPersonNearComma ? null : { subject: "Đương số", stripSubord: true };
+  }
   const isHumanActionVerb = /^(?:hạn\s+chế|tránh|ưu\s+tiên|hướng\s+tới|giúp\s+ích|chú\s+trọng)(?!\p{L})/iu.test(rawRight);
   const hasDuongSo = /(?<!\p{L})đương số(?!\p{L})/iu.test(trimmedLeft);
   if (isHumanActionVerb) {
     return hasDuongSo ? { subject: "Đương số", stripSubord: true } : null;
   }
   const palaceSubjectRe = new RegExp(
-    `(?:^|,\\s*)cung\\s+(?:${ALL_PALACE_NAMES.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|lưu\\s+[\\p{L}\\s]{1,20})(?!\\p{L})`,
+    `(?:^|,\\s*|^(?:vì|do|bởi\\s+vì)\\s+)cung\\s+(?:${ALL_PALACE_NAMES.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|lưu\\s+[\\p{L}\\s]{1,20})(?!\\p{L})`,
     "iu",
   );
   const starOrPalaceCauseRe = new RegExp(

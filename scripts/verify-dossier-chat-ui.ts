@@ -32,7 +32,7 @@ import {
   shouldRetryForCriticalFlags,
   shouldRetryForZeroCitations,
 } from '../server/knowledge-base/verifier';
-import { MAX_CHAPTER_LLM_CALLS, applyPostX1OpeningSplitGuard, compareFactTokenMultisets, generateWithRetry } from '../server/chapter-retry';
+import { MAX_CHAPTER_LLM_CALLS, applyPostX1OpeningSplitGuard, compareFactTokenMultisets, computeExpansionTargetWords, generateWithRetry } from '../server/chapter-retry';
 import { auditChapterStyle, buildStyleRetryAddendum, extractKyLinesS3, extractLongSentencesOver60, findTuHoaClaims, insertDeterministicR03MissingConclusions, insertDeterministicR04Reason, isGateBadOpeningPrefix, locateOpeningSentenceSpan, measureCh7R04, measurePalaceR04Missing, measureTuHoaViolations, repairTuHoaWrongClaims, resolveDaXianKyTargets, trimR03ConclusionsDeterministic, trySplitOpeningSentenceDeterministic } from '../server/knowledge-base/style-audit';
 import { normalizeChapterBody, normalizeTerminologyR05, splitInlineBulletListR02, splitLongBulletsR02, splitLongSentencesR02, repairDaXianKyLabels, stripSelfHuaGlossOutsideBrackets } from '../src/lib/ziwei/chapter-normalize';
 import { buildHemingExportFilename, buildHemingMarkdownExport, buildHemingStandaloneHtmlExport } from '../src/lib/heming-export';
@@ -64,6 +64,7 @@ import {
   validateChatQuestionSuggestionsInput,
   verifyQuestionSuggestionsGate,
   applyProjectedLengthGuidance,
+  computeProjectedMidTotalWords,
   computeProjectedTotalWords,
 } from '../server';
 import {
@@ -149,7 +150,7 @@ import {
   upsertLruSessionEntry,
 } from '../src/lib/dossier-chat-ui';
 
-const EXPECTED_VERSION = '1.11.0';
+const EXPECTED_VERSION = '1.11.1';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
@@ -5110,6 +5111,57 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
       assert.equal(stAudit.r05Violations, 0, `${label} ch.${sp.ch} R-05 must be 0`);
     }
   }
+
+  // Bổ sung 1.11.1: toàn chuỗi trên 16 chương live 1.11.0
+  const saintLive1111 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.11.0-live-20261203.md"), "utf8");
+  const anLive1111 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.11.0-live-20261203.md"), "utf8");
+  for (const [label, md, chart] of [
+    ["Saint-1111", saintLive1111, saintReal] as const,
+    ["An-1111", anLive1111, anReal] as const,
+  ]) {
+    const pCtx2026 = buildYunxianPeriodContext(chart, { mode: "liunian", year: 2026 });
+    const pCtx2027 = buildYunxianPeriodContext(chart, { mode: "liunian", year: 2027 });
+    for (const sp of specs) {
+      const raw = extractChapterFromLiveMd(md, sp.ch);
+      assert.ok(raw.length > 0, `${label} ch.${sp.ch} missing`);
+      const periodSiHua =
+        sp.sectionId === "year_2026"
+          ? pCtx2026?.periodSiHua
+          : sp.sectionId === "year_2027"
+            ? pCtx2027?.periodSiHua
+            : undefined;
+      const runChain1111 = (txt: string) => {
+        const x1 = trySplitOpeningSentenceDeterministic(txt).text;
+        const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+        const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
+        const gloss = stripSelfHuaGlossOutsideBrackets(rep);
+        const y2 = insertDeterministicR04Reason(gloss, {
+          sectionId: sp.sectionId,
+          chapterMode: sp.mode,
+          chart,
+          periodSiHua,
+        }).text;
+        const w4 = insertDeterministicR03MissingConclusions(y2, {
+          sectionId: sp.sectionId,
+          chapterMode: sp.mode,
+          chart,
+        }).text;
+        return trimR03ConclusionsDeterministic(w4).text;
+      };
+      const once = runChain1111(raw);
+      const normOnce = normalizeChapterBody(once, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+      assert.equal(normOnce, once, `${label} ch.${sp.ch} 1.11.1 normalize not idempotent`);
+      const stAudit = auditChapterStyle(once, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
+      assert.equal(stAudit.r01Violations, 0, `${label} ch.${sp.ch} R-01 must be 0, got ${stAudit.r01Violations}`);
+      assert.equal(stAudit.longSentenceCount, 0, `${label} ch.${sp.ch} longSentenceCount must be 0, got ${stAudit.longSentenceCount}`);
+      assert.equal(stAudit.longBulletSentenceCount, 0, `${label} ch.${sp.ch} longBulletSentenceCount must be 0, got ${stAudit.longBulletSentenceCount}`);
+      assert.equal(stAudit.r03Violations, 0, `${label} ch.${sp.ch} R-03 must be 0, got ${stAudit.r03Violations}`);
+      assert.equal(stAudit.kyLabelViolations.length, 0, `${label} ch.${sp.ch} kyLabelViolations must be 0`);
+      assert.equal(stAudit.tuHoaViolations, 0, `${label} ch.${sp.ch} tuHoaViolations must be 0, got ${stAudit.tuHoaViolations}`);
+      assert.equal(stAudit.ch7HuaViolations, 0, `${label} ch.${sp.ch} ch7HuaViolations must be 0`);
+      assert.equal(stAudit.r05Violations, 0, `${label} ch.${sp.ch} R-05 must be 0`);
+    }
+  }
 });
 
 // 1.10.3: TEST-36..TEST-40
@@ -7129,6 +7181,119 @@ runTest("[1.11.0 · TEST-80] Hợp Bàn: fallback âm thầm & partial ghi đún
     streamNotice: "Mất kết nối giữa chừng.",
   });
   assert.ok(partialHtml.includes("Bản luận giải AI chưa trọn vẹn (luồng bị gián đoạn): Mất kết nối giữa chừng."), "Partial HTML source mismatch");
+});
+
+runTest("[1.11.1 · TEST-81] N1 van sàn chiếu trung điểm (Saint kích hoạt từ ch.6, An không, không xung đột V4)", () => {
+  // Saint 1.11.0: ch.1..5 = 1118+1074+1037+987+1126 = 5342
+  const saintMidCh6 = computeProjectedMidTotalWords(
+    5342,
+    ["chapter_overview", "palaces_core", "palaces_family", "palaces_social_health", "period_current"],
+    "period_next",
+  );
+  assert.equal(saintMidCh6, 9992, `Expected Saint ch.6 mid projection 9992, got ${saintMidCh6}`);
+  assert.ok((saintMidCh6 ?? 99999) < 10000, "Saint ch.6 must trigger floor valve (< 10000)");
+
+  const saintMidCh5 = computeProjectedMidTotalWords(
+    4216,
+    ["chapter_overview", "palaces_core", "palaces_family", "palaces_social_health"],
+    "period_current",
+  );
+  assert.equal(saintMidCh5, 10016, `Expected Saint ch.5 mid projection 10016, got ${saintMidCh5}`);
+
+  // An 1.11.0 ch.4: 1054+1035+1370 = 3459 -> V4 upper > 10700, mid = 10309 (>= 10000)
+  const anMaxCh4 = computeProjectedTotalWords(
+    3459,
+    ["chapter_overview", "palaces_core", "palaces_family"],
+    "palaces_social_health",
+  );
+  const anMidCh4 = computeProjectedMidTotalWords(
+    3459,
+    ["chapter_overview", "palaces_core", "palaces_family"],
+    "palaces_social_health",
+  );
+  assert.equal(anMaxCh4, 10859);
+  assert.equal(anMidCh4, 10309);
+  assert.equal(computeExpansionTargetWords(1000, 1100, anMaxCh4, anMidCh4), 1050, "Upper valve V4 target");
+  // Conflict test: V4 upper > 10700 wins over floor < 10000
+  assert.equal(computeExpansionTargetWords(1000, 1100, 10859, 9800), 1050, "V4 must win on conflict");
+  // Floor active when V4 off and mid < 10000
+  assert.equal(computeExpansionTargetWords(1000, 1100, 10200, 9900), 1080, "Floor valve boosts target to minW+80 capped at maxW-20");
+});
+
+runTest("[1.11.1 · TEST-82] N2 tách câu mở An ch.5 (, đánh dấu) & Saint ch.7 (dưới sự chi phối của) + đòi hỏi", () => {
+  const anCh5Open =
+    "Năm 2026 mở trục bản mệnh điền trạch, đánh dấu một năm đương số (32 tuổi, Âm Nam) tập trung cao độ vào vấn đề tài sản cố định, gia đạo và kế hoạch tích lũy dài hạn.";
+  const resAn = trySplitOpeningSentenceDeterministic(anCh5Open);
+  assert.ok(resAn.changed, "An ch.5 opening must split");
+  assert.ok(resAn.insertedDieuNay, "An ch.5 must insert Dieu nay");
+  assert.ok(resAn.text.includes("Điều này đánh dấu một năm đương số"), `Unexpected An ch.5 split: ${resAn.text}`);
+  assert.equal(auditChapterStyle(resAn.text).r01Violations, 0, "An ch.5 R-01 must be 0");
+
+  const saintCh7Open =
+    "Bản mệnh định hình chu kỳ trung hạn 5 năm (2026–2030) dưới sự chi phối của bước ngoặt chuyển giao Đại Hạn từ Tài Bạch (Canh Tuất) sang Tật Ách (Kỷ Dậu), đòi hỏi đương số thận trọng điều hòa tài chính và sức khỏe.";
+  const resSaint = trySplitOpeningSentenceDeterministic(saintCh7Open);
+  assert.ok(resSaint.changed, "Saint ch.7 opening must split");
+  assert.ok(resSaint.insertedDieuNay, "Saint ch.7 must insert Dieu nay");
+  assert.ok(resSaint.text.includes("Điều này diễn ra dưới sự chi phối của"), `Unexpected Saint ch.7 split: ${resSaint.text}`);
+  assert.equal(auditChapterStyle(resSaint.text).r01Violations, 0, "Saint ch.7 R-01 must be 0");
+
+  const doiHoiOpen =
+    "Cục diện cung Mệnh hội tụ nhiều sao động mạnh về tài chính và công danh trong giai đoạn này, đòi hỏi đương số giữ vững kỷ luật chi tiêu và chiến lược dài hạn.";
+  const resDoiHoi = trySplitOpeningSentenceDeterministic(doiHoiOpen);
+  assert.ok(resDoiHoi.changed && resDoiHoi.text.includes("Điều này đòi hỏi đương số"), "doi hoi must insert Dieu nay");
+  assert.equal(auditChapterStyle(resDoiHoi.text).r01Violations, 0, "doi hoi R-01 must be 0");
+});
+
+runTest("[1.11.1 · TEST-83] N3 tách 3 câu dài (Saint ch.2 + gloss client, Saint ch.7 không phẩy, An ch.4 thường phải + guard)", () => {
+  // 1. Saint ch.2: 54 tu + gloss 11 tu = 65 tu -> re-split sau gloss -> <= 60 tu/cau & giu gloss
+  const saintCh2Base =
+    "Vì cung Tài Bạch có Tham Lang tọa thủ tại Thìn và hội cùng Thiên Khốc tự hóa Kỵ, nhưng lại chịu tác động trực tiếp từ bộ Địa Không, Địa Kiếp, Thiên Hình và Cô Thần nên dòng tiền trong suốt trung vận thường xuyên biến động rất mạnh và khó tích lũy thật bền vững.";
+  const saintCh2WithGloss = saintCh2Base.replace(
+    "tự hóa Kỵ",
+    "tự hóa Kỵ (Hóa Kỵ do can của chính cung này gây ra)",
+  );
+  const normCh2 = splitLongSentencesR02(saintCh2WithGloss);
+  assert.ok(normCh2.includes("Cung Tài Bạch"), `Must strip Vi and capitalize Cung Tai Bach: ${normCh2}`);
+  assert.ok(normCh2.includes("Cung này lại chịu tác động"), `Must insert Cung nay lai chiu: ${normCh2}`);
+  assert.equal(auditChapterStyle(normCh2).longSentenceCount, 0, "Saint ch.2 R02 must be 0");
+
+  // Gloss client simulation via buildDossierMarkdownExport
+  const chart = generateChart({ name: "Đỗ Vũ Toàn", year: 1976, month: 1, day: 10, hour: 8, gender: "male" });
+  const states = {} as Record<DossierChapterId, DossierChapterState>;
+  for (const spec of DOSSIER_CHAPTER_SPECS) {
+    states[spec.id] = {
+      chapterId: spec.id,
+      sectionCacheKey: spec.id,
+      status: "completed",
+      text: spec.id === "palaces_core" ? `### Cung Tài Bạch\n${saintCh2Base}` : "### Tổng quan\nĐoạn ngắn bình thường.",
+      incompleteText: "",
+      auditFlags: [],
+    };
+  }
+  const exportedMd = buildDossierMarkdownExport(chart, states);
+  assert.ok(exportedMd.includes("(Hóa Kỵ do can của chính cung này gây ra)"), "Must keep client Tu Hoa gloss");
+  const ch2Part = exportedMd.split("## Chương 2")[1]?.split("## Chương 3")[0] ?? "";
+  assert.equal(auditChapterStyle(ch2Part).longSentenceCount, 0, "Exported ch.2 after gloss must have 0 long sentences");
+
+  // 2. Saint ch.7: 64 tu tach " nhung can luu y "
+  const saintCh7Long =
+    "Năm Đinh Mùi, hiện tượng Song Lộc trùng phùng ở Mệnh và Quan Lộc kết hợp với Tả Phù, Hữu Bật cùng văn tinh Xương Khúc hội chiếu đem lại may mắn về tài chính cá nhân nhưng cần lưu ý Song Kỵ trùng phùng gây áp lực tâm lý, tranh chấp hợp đồng và biến động dòng tiền bất ngờ trong giai đoạn chuyển giao này.";
+  const normCh7 = splitLongSentencesR02(saintCh7Long);
+  assert.ok(normCh7.includes(". Tuy nhiên, cần lưu ý Song Kỵ"), `Saint ch.7 must split to Tuy nhien: ${normCh7}`);
+  assert.equal(auditChapterStyle(normCh7).longSentenceCount, 0, "Saint ch.7 R02 must be 0");
+
+  // 3. An ch.4: 66 tu tach ", thuong phai " chen Duong so + guard chu ngu nguoi khac
+  const anCh4Long =
+    "Tuy nhiên, sự hiện diện của các sao xấu gồm Hỏa Tinh, Đà La, Cô Thần và Âm Sát cho thấy mối quan hệ trong không gian này dễ nảy sinh sự bất hòa, bất đồng quan điểm hoặc có khoảng cách tinh thần, thiếu sự gắn kết sâu sắc, thường phải tự lực gánh sinh và giữ khoảng cách an toàn trong giao tiếp hàng ngày.";
+  const normAn4 = splitLongSentencesR02(anCh4Long);
+  assert.ok(normAn4.includes("Đương số thường phải tự lực gánh sinh"), `An ch.4 must insert Duong so: ${normAn4}`);
+  assert.ok(!normAn4.includes("Điều này thiếu"), "Must NOT split at , thieu");
+  assert.equal(auditChapterStyle(normAn4).longSentenceCount, 0, "An ch.4 R02 must be 0");
+
+  const otherPersonGuard =
+    "Trong giai đoạn đầu đời, cha mẹ bôn ba vất vả ngược xuôi lo toan cho gia đình, thường phải xa nhà làm ăn dài ngày nên tình cảm gia đạo có phần thiếu vắng sự sum họp thường xuyên và đầm ấm mỗi dịp cuối năm.";
+  const normGuard = splitLongSentencesR02(otherPersonGuard);
+  assert.ok(!normGuard.includes("Đương số thường phải"), `Guard must block inserting Duong so for cha me: ${normGuard}`);
 });
 
 console.log(`\nKết quả verify-dossier-chat-ui: ${passed}/${total} bài kiểm chứng ĐẠT.`);

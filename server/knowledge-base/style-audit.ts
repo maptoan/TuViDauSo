@@ -15,6 +15,7 @@ export { resolveDaXianKyTargets };
 import { countAuditWords } from "./verifier.ts";
 
 export const PROJECTED_TOTAL_WORDS_THRESHOLD = 10700;
+export const PROJECTED_FLOOR_WORDS_THRESHOLD = 10000;
 
 export interface ChapterStyleAuditOptions {
   sectionId?: string;
@@ -470,7 +471,12 @@ const X1_DUONG_SO_HUMAN_VERB_RE =
   /^(?:chịu|hạn\s+chế|tránh|ưu\s+tiên|hướng\s+tới|giúp\s+ích)(?!\p{L})/iu;
 
 const X1_TIER_B_VERB_RE =
-  /^(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa|đóng|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|đòi hỏi|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|tác động|ảnh hưởng|hỗ trợ|yêu cầu|tập trung|gây ra|mở|khởi|định hình|quyết định|chi phối|tăng|giảm|đẩy|kích hoạt|phát huy|bộc lộ|nhấn mạnh|mượn)(?!\p{L})/iu;
+  /^(?:là|có|mang|giúp|tạo|khiến|gặp|chứa|tọa|đóng|hội|xung|chiếu|nhập|gánh|chịu|nằm|xuất hiện|hình thành|thể hiện|phản ánh|thúc đẩy|mở ra|đem lại|dẫn đến|làm|giữ|tác động|ảnh hưởng|hỗ trợ|yêu cầu|tập trung|gây ra|mở|khởi|định hình|quyết định|chi phối|tăng|giảm|đẩy|kích hoạt|phát huy|bộc lộ|nhấn mạnh|mượn)(?!\p{L})/iu;
+
+const X1_DIEU_NAY_VERB_RE = /^(?:đòi\s+hỏi|đánh\s+dấu)(?!\p{L})/iu;
+
+const X1_CHI_PHOI_PREP_RE =
+  /^dưới\s+sự\s+(?:chi\s+phối|tác\s+động|ảnh\s+hưởng)\s+của(?!\p{L})/iu;
 
 const X1_TIER_B_PREP_RE = /^(?:tại|ở)(?!\p{L})/iu;
 
@@ -680,6 +686,14 @@ export function trySplitOpeningSentenceDeterministic(
       } else {
         continue;
       }
+    } else if (!isKhi && canInsertDieuNay && X1_DIEU_NAY_VERB_RE.test(rawRight)) {
+      score = 2;
+      insertedDieuNay = true;
+      formattedRight = `Điều này ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+    } else if (!isKhi && canInsertDieuNay && X1_CHI_PHOI_PREP_RE.test(rawRight)) {
+      score = 2;
+      insertedDieuNay = true;
+      formattedRight = `Điều này diễn ra ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
     } else if (X1_TIER_B_VERB_RE.test(rawRight)) {
       score = 2;
       formattedRight = rawRight.charAt(0).toUpperCase() + rawRight.slice(1);
@@ -737,8 +751,37 @@ export function trySplitOpeningSentenceDeterministic(
       if (pDepth > 0 || bDepth > 0 || !/\s/.test(ch)) continue;
       const tail = sentNoPunct.slice(i + 1);
       const isVaoNam = /^vào\s+năm\s+\d{4}(?!\d)/iu.test(tail);
+      const isChiPhoiPrep = X1_CHI_PHOI_PREP_RE.test(tail);
       const isResultVerb = isBoldWrapped && /^(?:cho\s+thấy|tạo\s+nên|tạo\s+thành|tạo\s+ra|đòi\s+hỏi|dẫn\s+đến|mang\s+lại|gây\s+ra)(?!\p{L})/iu.test(tail);
-      if (!isVaoNam && !isResultVerb) continue;
+      if (!isVaoNam && !isChiPhoiPrep && !isResultVerb) continue;
+      if (isChiPhoiPrep) {
+        const rawLeft = sentNoPunct.slice(0, i).trim();
+        const rawRight = tail.trim();
+        const leftWords = countAuditWords(rawLeft);
+        if (leftWords < 8 || leftWords > 30) continue;
+        if (!X1_PREDICATE_RE.test(rawLeft)) continue;
+        if (/^(?:khi|nếu|để|nhằm|vì|do|bởi\s+vì|dù|mặc\s+dù)(?!\p{L})/iu.test(rawLeft)) continue;
+        const formattedRight = `Điều này diễn ra ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+        const rightWords = countAuditWords(formattedRight);
+        if (rightWords < 5 || rightWords > 60) continue;
+        const newLeft = `${rawLeft.replace(/[,;:\s]+$/u, "")}.`;
+        if (!origBad && isBadOpeningSentenceText(newLeft)) continue;
+        const newRight = `${formattedRight.replace(/[.!?…]+$/u, "")}${endPunct}`;
+        candidates.push({
+          score: 1,
+          leftDist: Math.abs(leftWords - 20),
+          newLeft,
+          newRight,
+          insertedDieuNay: true,
+          insertedCungNay: false,
+          insertedDuongSo: false,
+          insertedTimePrefixWords: 0,
+          droppedConjunctionWords: 0,
+          leftWords,
+          rightWords,
+        });
+        continue;
+      }
       if (isResultVerb) {
         const rawLeft = sentNoPunct.slice(0, i).trim();
         const rawRight = tail.trim();

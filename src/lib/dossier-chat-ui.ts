@@ -21,7 +21,7 @@ import {
   calculateTrueSolarTime,
   formatTrueSolarClock,
 } from './ziwei/true-solar-time';
-import { CH8_STAR_SOURCE, normalizeChapterBody } from './ziwei/chapter-normalize';
+import { CH8_STAR_SOURCE, normalizeChapterBody, splitLongSentencesR02 } from './ziwei/chapter-normalize';
 import {
   enforceCanonicalPalaceGroupHeadings,
   sanitizeAiVietnameseOutput,
@@ -3640,7 +3640,10 @@ function prepareAllChaptersForExport(
     items.map((it) => it.bodyMarkdown),
   );
   for (let i = 0; i < items.length; i += 1) {
-    items[i].bodyMarkdown = annotatedBodies[i];
+    const hasNewGloss = annotatedBodies[i] !== items[i].bodyMarkdown;
+    items[i].bodyMarkdown = hasNewGloss
+      ? splitLongSentencesR02(annotatedBodies[i])
+      : annotatedBodies[i];
     // X5 (ĐK-158-P10): Đếm trên toàn bộ span chương (tính cả tiêu đề & `---` cuối span, trừ dòng `Đọc trong N phút`)
     const spanForCount = `## ${items[i].spec.titleVi}\n\n${items[i].bodyMarkdown}\n\n---`;
     items[i].readingMinutes = computeReadingMinutes(countWordsUtf8(spanForCount));

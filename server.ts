@@ -32,7 +32,7 @@ import {
   sanitizeLayer3AOnly,
   verifyAndEnsureCompletePeriodSiHua,
 } from './src/lib/ziwei/text-sanitizer.ts';
-import { PROJECTED_TOTAL_WORDS_THRESHOLD } from './server/knowledge-base/style-audit.ts';
+import { PROJECTED_FLOOR_WORDS_THRESHOLD, PROJECTED_TOTAL_WORDS_THRESHOLD } from './server/knowledge-base/style-audit.ts';
 import { keyPoolManager } from './server/key-pool/index.ts';
 import {
   PoolExhaustedError,
@@ -454,10 +454,22 @@ const DOSSIER_SECTION_MAX_WORDS: Record<string, number> = {
   horizon_10y: 1800,
 };
 
-export function computeProjectedTotalWords(
+const DOSSIER_SECTION_MID_WORDS: Record<string, number> = {
+  chapter_overview: 1075,
+  palaces_core: 1050,
+  palaces_family: 1050,
+  palaces_social_health: 1050,
+  period_current: 1150,
+  period_next: 1150,
+  horizon_5y: 1800,
+  horizon_10y: 1700,
+};
+
+function computeProjectedWordsWithMap(
   completedChapterWords: unknown,
   completedSectionIds: unknown,
   currentSectionId: string,
+  sectionWordsMap: Record<string, number>,
 ): number | undefined {
   if (!Array.isArray(completedSectionIds)) return undefined;
   if (
@@ -472,13 +484,39 @@ export function computeProjectedTotalWords(
       (id): id is string => typeof id === "string" && id !== currentSectionId,
     ),
   );
-  let remainingMaxWords = 0;
-  for (const [secId, maxW] of Object.entries(DOSSIER_SECTION_MAX_WORDS)) {
+  let remainingWords = 0;
+  for (const [secId, w] of Object.entries(sectionWordsMap)) {
     if (!doneSet.has(secId)) {
-      remainingMaxWords += maxW;
+      remainingWords += w;
     }
   }
-  return Math.round(completedChapterWords + remainingMaxWords);
+  return Math.round(completedChapterWords + remainingWords);
+}
+
+export function computeProjectedTotalWords(
+  completedChapterWords: unknown,
+  completedSectionIds: unknown,
+  currentSectionId: string,
+): number | undefined {
+  return computeProjectedWordsWithMap(
+    completedChapterWords,
+    completedSectionIds,
+    currentSectionId,
+    DOSSIER_SECTION_MAX_WORDS,
+  );
+}
+
+export function computeProjectedMidTotalWords(
+  completedChapterWords: unknown,
+  completedSectionIds: unknown,
+  currentSectionId: string,
+): number | undefined {
+  return computeProjectedWordsWithMap(
+    completedChapterWords,
+    completedSectionIds,
+    currentSectionId,
+    DOSSIER_SECTION_MID_WORDS,
+  );
 }
 
 export function applyProjectedLengthGuidance(
@@ -486,17 +524,27 @@ export function applyProjectedLengthGuidance(
   projectedTotalWords: number | undefined,
   expectedMinWords: number,
   expectedMaxWords: number,
+  projectedMidTotalWords?: number,
 ): string {
   if (
-    typeof projectedTotalWords !== "number" ||
-    projectedTotalWords <= PROJECTED_TOTAL_WORDS_THRESHOLD
+    typeof projectedTotalWords === "number" &&
+    projectedTotalWords > PROJECTED_TOTAL_WORDS_THRESHOLD
   ) {
-    return basePrompt;
-  }
-  const tightenedTarget = expectedMinWords + 50;
-  return `${basePrompt}
+    const tightenedTarget = expectedMinWords + 50;
+    return `${basePrompt}
 
 [ĐIỀU CHỈNH ĐỘ DÀI THEO QUỸ ĐẠO TỔNG]: Tổng dự kiến toàn hồ sơ vượt ngưỡng (${projectedTotalWords} > ${PROJECTED_TOTAL_WORDS_THRESHOLD} từ). Chương này ưu tiên viết súc tích với mục tiêu khoảng ${tightenedTarget} từ (không vượt trần ${expectedMaxWords} từ), giữ đủ dữ kiện cứng và thẻ [Nguồn: ...].`;
+  }
+  if (
+    typeof projectedMidTotalWords === "number" &&
+    projectedMidTotalWords < PROJECTED_FLOOR_WORDS_THRESHOLD
+  ) {
+    const floorTarget = Math.min(expectedMaxWords - 20, expectedMinWords + 80);
+    return `${basePrompt}
+
+[ĐIỀU CHỈNH SÀN THEO QUỸ ĐẠO TỔNG]: Tổng dự kiến trung bình toàn hồ sơ đang dưới sàn (${projectedMidTotalWords} < ${PROJECTED_FLOOR_WORDS_THRESHOLD} từ). Chương này cần viết đủ độ sâu với mục tiêu khoảng ${floorTarget} từ (không dưới sàn ${expectedMinWords} từ và không vượt trần ${expectedMaxWords} từ), giữ đủ dữ kiện cứng và thẻ [Nguồn: ...].`;
+  }
+  return basePrompt;
 }
 
 export interface InterpretChatBody {
@@ -1075,6 +1123,11 @@ export function registerApiRoutes(app: express.Express) {
       completedSectionIds,
       periodSectionId ?? 'period_current',
     );
+    const projectedMidTotalWords = computeProjectedMidTotalWords(
+      completedChapterWords,
+      completedSectionIds,
+      periodSectionId ?? 'period_current',
+    );
     const chartSummary = formatChartSummaryVi(chart);
     const { systemInstruction, prompt: basePrompt, knowledgeResult } = buildStrictPeriodAiPrompt(
       periodContext,
@@ -1086,6 +1139,7 @@ export function registerApiRoutes(app: express.Express) {
       projectedTotalWords,
       periodExpectedMinWords,
       periodExpectedMaxWords,
+      projectedMidTotalWords,
     );
 
     const abortController = new AbortController();
@@ -1160,6 +1214,7 @@ export function registerApiRoutes(app: express.Express) {
           expectedMinWords: periodExpectedMinWords,
           expectedMaxWords: periodExpectedMaxWords,
           projectedTotalWords,
+          projectedMidTotalWords,
           maxRetries: 2,
           initialAttempt: {
             rawText: accumulatedText,
@@ -1382,6 +1437,11 @@ export function registerApiRoutes(app: express.Express) {
       reqBody?.completedSectionIds,
       validated.sectionId,
     );
+    const projectedMidTotalWords = computeProjectedMidTotalWords(
+      reqBody?.completedChapterWords,
+      reqBody?.completedSectionIds,
+      validated.sectionId,
+    );
     const { systemInstruction, prompt: basePrompt, knowledgeResult, expectedMinWords, expectedMaxWords } = buildStrictDossierSectionPrompt(
       validated.chart,
       validated.sectionId,
@@ -1391,6 +1451,7 @@ export function registerApiRoutes(app: express.Express) {
       projectedTotalWords,
       expectedMinWords,
       expectedMaxWords,
+      projectedMidTotalWords,
     );
 
     const abortController = new AbortController();
@@ -1472,6 +1533,7 @@ export function registerApiRoutes(app: express.Express) {
           expectedMinWords,
           expectedMaxWords,
           projectedTotalWords,
+          projectedMidTotalWords,
           maxRetries: 2,
           initialAttempt: {
             rawText: accumulatedText,
