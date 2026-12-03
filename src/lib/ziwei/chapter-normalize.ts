@@ -127,8 +127,12 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
     ", giúp ",
     ", hình thành ",
     ", tạo thành ",
+    ", tạo nên ",
     ", tạo ra ",
     ", mang lại ",
+    ", đem lại ",
+    ", thúc đẩy ",
+    ", dễ sinh ",
     ", khiến ",
     ", xung chiếu ",
     ", hội chiếu ",
@@ -174,6 +178,64 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
     pushIfValid(2, mct.index, rawLeft, rawRight, false);
   }
 
+  // P2-1a: gạch hai Hóa — tách tại " phản ánh " / " tạo động lực " chèn "Điều này" khi vế trái >= 30 từ và chứa >= 2 <Sao> Hóa <X> tại
+  const twoHuaAtRe = new RegExp(
+    `(?:${CH8_STAR_SOURCE})\\s+Hóa\\s+(?:Lộc|Quyền|Khoa|Kỵ)\\s+tại(?!\\p{L})`,
+    "giu",
+  );
+  const phanAnhDongLucRe = /\s+(phản\s+ánh|tạo\s+động\s+lực)\s+/giu;
+  let mPadl: RegExpExecArray | null;
+  while ((mPadl = phanAnhDongLucRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mPadl.index);
+    if (countVisibleWordsWithoutTags(rawLeft) < 30) continue;
+    if ((rawLeft.match(twoHuaAtRe) ?? []).length < 2) continue;
+    const after = sent.slice(mPadl.index + mPadl[0].length).trimStart();
+    if (!after) continue;
+    pushIfValid(2, mPadl.index, rawLeft, `Điều này ${mPadl[1].toLowerCase()} ${after}`, false);
+  }
+
+  // P2-1b: tách " và <Sao> Hóa <X> tại" khi vế trái >= 25 từ và vế phải có động từ chính sau cụm sao (ĐK-V2A-03)
+  const vaStarHuaRe = new RegExp(
+    `\\s+và\\s+(?=(?:${CH8_STAR_SOURCE})\\s+Hóa\\s+(?:Lộc|Quyền|Khoa|Kỵ)\\s+tại(?!\\p{L}))`,
+    "giu",
+  );
+  const stripStarHuaTaiPrefixRe = new RegExp(
+    `^(?:${CH8_STAR_SOURCE})\\s+Hóa\\s+(?:Lộc|Quyền|Khoa|Kỵ)\\s+tại\\s+`,
+    "iu",
+  );
+  let mVaHua: RegExpExecArray | null;
+  while ((mVaHua = vaStarHuaRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mVaHua.index);
+    if (countVisibleWordsWithoutTags(rawLeft) < 25) continue;
+    const trimmedRight = sent.slice(mVaHua.index + mVaHua[0].length).trimStart();
+    if (!trimmedRight) continue;
+    const afterStarHuaTai = trimmedRight.replace(stripStarHuaTaiPrefixRe, "");
+    if (afterStarHuaTai === trimmedRight || !U4A_PREDICATE_VERB_RE.test(afterStarHuaTai)) continue;
+    pushIfValid(2, mVaHua.index, rawLeft, capitalizeFirstVi(trimmedRight), false);
+  }
+
+  // P2-2: tách ", đối cung xung chiếu" -> ". Đối cung xung chiếu..."
+  const doiCungRe = /,\s+đối\s+cung\s+xung\s+chiếu(?!\p{L})/giu;
+  let mDoiCung: RegExpExecArray | null;
+  while ((mDoiCung = doiCungRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mDoiCung.index);
+    const rawRight = sent.slice(mDoiCung.index + 2).trimStart();
+    if (!rawRight) continue;
+    pushIfValid(2, mDoiCung.index, rawLeft, capitalizeFirstVi(rawRight), false);
+  }
+
+  // P2-4a: gạch năm ch.8 — tách " mang lại " (không dấu phẩy) chèn "Điều này" khi vế trái >= 30 từ
+  const noCommaMangLaiRe = /\s+mang\s+lại\s+/giu;
+  let mMangLai: RegExpExecArray | null;
+  while ((mMangLai = noCommaMangLaiRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mMangLai.index);
+    if (/[,;]$/.test(rawLeft.trim())) continue;
+    if (countVisibleWordsWithoutTags(rawLeft) < 30) continue;
+    const after = sent.slice(mMangLai.index + mMangLai[0].length).trimStart();
+    if (!after) continue;
+    pushIfValid(2, mMangLai.index, rawLeft, `Điều này mang lại ${after}`, false);
+  }
+
   // Tầng B/C mở rộng: chèn chủ ngữ mang theo hoặc biến đổi ", nơi"
   const noiCommaRe = /,\s+nơi(?:\s+mà)?\s+/giu;
   let mNoi: RegExpExecArray | null;
@@ -185,7 +247,7 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
   }
 
   const carriedTriggerRe =
-    /,\s+(?:nhưng\s+(?=lại\s+chịu(?!\p{L})))?(?=(?:kết hợp|lắng nghe|phòng ngừa|lại thêm|lại gặp|lại chịu|thường\s+phải|thể hiện|báo hiệu|chịu|đóng vai trò|định hình|hội tụ|phản ánh|hạn chế|tránh|ưu tiên|hướng tới|giúp ích|kích thích|chú trọng|để\s+\p{L}+)(?!\p{L}))/giu;
+    /,\s+(?:nhưng\s+(?=lại\s+chịu(?!\p{L})))?(?=(?:kết hợp|lắng nghe|tham vấn|cân nhắc|trao đổi|phòng ngừa|lại thêm|lại gặp|lại chịu|thường\s+phải|thể hiện|báo hiệu|chịu|đóng vai trò|định hình|hội tụ|phản ánh|hạn chế|tránh|ưu tiên|hướng tới|giúp ích|kích thích|chú trọng|để\s+\p{L}+)(?!\p{L}))/giu;
   let mCarry: RegExpExecArray | null;
   while ((mCarry = carriedTriggerRe.exec(sent)) !== null) {
     const rawLeft = sent.slice(0, mCarry.index);
@@ -265,6 +327,20 @@ function findBestU4aSplit(sent: string): U4aCandidate | null {
     pushIfValid(1, mNhung.index, rawLeft, `Tuy nhiên, ${rightBody}`, false);
   }
 
+  // P2-4b: tách ", song <Sao>" (hoặc ", song " có vị ngữ) -> ". Tuy nhiên, ..."
+  const songCommaRe = /,\s+song\s+/giu;
+  let mSong: RegExpExecArray | null;
+  while ((mSong = songCommaRe.exec(sent)) !== null) {
+    const rawLeft = sent.slice(0, mSong.index);
+    const trimmedRight = sent.slice(mSong.index + mSong[0].length).trimStart();
+    if (!trimmedRight || U4A_RIGHT_SUBORD_START_RE.test(trimmedRight)) continue;
+    if (!U4A_PREDICATE_VERB_RE.test(trimmedRight)) continue;
+    const rightBody = nhungStarStartRe.test(trimmedRight)
+      ? trimmedRight
+      : `${trimmedRight.charAt(0).toLowerCase()}${trimmedRight.slice(1)}`;
+    pushIfValid(1, mSong.index, rawLeft, `Tuy nhiên, ${rightBody}`, false);
+  }
+
   // Tầng D: hai chấm dự phòng
   if (candidates.length === 0) {
     const colonRe = /:\s+/gu;
@@ -289,17 +365,17 @@ function resolveU4aCarriedSubject(
   const trimmedLeft = rawLeft.trim();
   const isLaiNhom = /^(?:lại\s+thêm|lại\s+gặp|lại\s+chịu)(?!\p{L})/iu.test(rawRight);
   const isThuongPhai = /^thường\s+phải(?!\p{L})/iu.test(rawRight);
+  const recentLeft = trimmedLeft.slice(Math.max(0, trimmedLeft.length - 80));
+  const hasOtherPersonNearComma =
+    /(?<!\p{L})(?:cha\s+mẹ|anh\s+em|bạn\s+bè|vợ\s+chồng|con\s+cái)(?!\p{L})/iu.test(recentLeft) &&
+    !/(?<!\p{L})đương số(?!\p{L})/iu.test(recentLeft);
   if (isThuongPhai) {
-    const recentLeft = trimmedLeft.slice(Math.max(0, trimmedLeft.length - 80));
-    const hasOtherPersonNearComma =
-      /(?<!\p{L})(?:cha\s+mẹ|anh\s+em|bạn\s+bè|vợ\s+chồng|con\s+cái)(?!\p{L})/iu.test(recentLeft) &&
-      !/(?<!\p{L})đương số(?!\p{L})/iu.test(recentLeft);
     return hasOtherPersonNearComma ? null : { subject: "Đương số", stripSubord: true };
   }
-  const isHumanActionVerb = /^(?:hạn\s+chế|tránh|ưu\s+tiên|hướng\s+tới|giúp\s+ích|chú\s+trọng)(?!\p{L})/iu.test(rawRight);
+  const isHumanActionVerb = /^(?:hạn\s+chế|tránh|ưu\s+tiên|hướng\s+tới|giúp\s+ích|chú\s+trọng|tham\s+vấn|cân\s+nhắc|lắng\s+nghe|trao\s+đổi)(?!\p{L})/iu.test(rawRight);
   const hasDuongSo = /(?<!\p{L})đương số(?!\p{L})/iu.test(trimmedLeft);
   if (isHumanActionVerb) {
-    return hasDuongSo ? { subject: "Đương số", stripSubord: true } : null;
+    return hasDuongSo && !hasOtherPersonNearComma ? { subject: "Đương số", stripSubord: true } : null;
   }
   const palaceSubjectRe = new RegExp(
     `(?:^|,\\s*|^(?:vì|do|bởi\\s+vì)\\s+)cung\\s+(?:${ALL_PALACE_NAMES.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")}|lưu\\s+[\\p{L}\\s]{1,20})(?!\\p{L})`,

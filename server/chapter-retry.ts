@@ -108,6 +108,8 @@ export interface GenerateWithRetryParams<TMeta = unknown> {
   expectedMaxWords?: number;
   projectedTotalWords?: number;
   projectedMidTotalWords?: number;
+  completedChapterWords?: number;
+  isLastRemainingChapter?: boolean;
   maxRetries?: number;
   initialAttempt?: ChapterAttemptResult<TMeta>;
   executeAttempt: (args: {
@@ -2462,28 +2464,48 @@ export async function generateWithRetry<TMeta = unknown>(
     }
   }
 
-  // Y5: Mở rộng cuối (sau Y2) khi vẫn thiếu sàn, chỉ chạy chuẩn hoá xác định X4+U4a (0 lượt LLM)
-  const y5LocalCeiling = MAX_CHAPTER_LLM_CALLS + 1;
+  // Y5: Mở rộng cuối (sau Y2) khi vẫn thiếu sàn chương hoặc tổng thực tế chương cuối < 10.000 từ
+  const hasCompletedWords =
+    typeof params.completedChapterWords === "number" &&
+    Number.isFinite(params.completedChapterWords) &&
+    params.completedChapterWords >= 0;
+  const isFinalChapterTotalUnder = (wordCount: number): boolean =>
+    Boolean(params.isLastRemainingChapter) &&
+    hasCompletedWords &&
+    (params.completedChapterWords as number) + wordCount < 10000;
+  const needsChapterFloor =
+    typeof params.expectedMinWords === "number" &&
+    Boolean(chosenStyleAudit) &&
+    (chosenStyleAudit?.wordCount ?? 0) < params.expectedMinWords;
+  const needsTotalFloor =
+    Boolean(chosenStyleAudit) &&
+    isFinalChapterTotalUnder(chosenStyleAudit?.wordCount ?? 0);
+  const y5LocalCeiling = needsTotalFloor ? llmCallCount + 3 : MAX_CHAPTER_LLM_CALLS + 1;
   if (
     styleEnabled &&
     chosenStyleAudit &&
-    typeof params.expectedMinWords === "number" &&
-    chosenStyleAudit.wordCount < params.expectedMinWords &&
-    llmCallCount < y5LocalCeiling &&
+    (needsChapterFloor || needsTotalFloor) &&
+    (needsTotalFloor || llmCallCount < y5LocalCeiling) &&
     !(params.isAborted?.() ?? false)
   ) {
     const minW = params.expectedMinWords;
     const maxW = params.expectedMaxWords;
-    const targetWords = computeExpansionTargetWords(
-      minW,
-      maxW,
-      params.projectedTotalWords,
-      params.projectedMidTotalWords,
-    );
-    for (let y5Try = 1; y5Try <= 2; y5Try += 1) {
+    const maxValidTries = needsTotalFloor ? 3 : 2;
+    const maxNetworkErrors = needsTotalFloor ? 2 : 0;
+    const maxTotalIterations = maxValidTries + maxNetworkErrors;
+    let y5ValidCalls = 0;
+    let y5NetworkErrors = 0;
+    let y5TotalIterations = 0;
+    while (
+      y5ValidCalls < maxValidTries &&
+      y5TotalIterations < maxTotalIterations
+    ) {
+      const stillNeedsChapter =
+        typeof minW === "number" && chosenStyleAudit.wordCount < minW;
+      const stillNeedsTotal = isFinalChapterTotalUnder(chosenStyleAudit.wordCount);
       if (
-        chosenStyleAudit.wordCount >= minW ||
-        llmCallCount >= y5LocalCeiling ||
+        (!stillNeedsChapter && !stillNeedsTotal) ||
+        (!needsTotalFloor && llmCallCount >= y5LocalCeiling) ||
         (params.isAborted?.() ?? false)
       ) {
         break;
@@ -2491,11 +2513,36 @@ export async function generateWithRetry<TMeta = unknown>(
       const thinSections = collectThinH3Sections(chosenBodyText, 4);
       if (thinSections.length === 0) break;
 
-      const neededWords = Math.max(40, targetWords - chosenStyleAudit.wordCount);
+      const currentWords = chosenStyleAudit.wordCount;
+      const chapterDeficit = typeof minW === "number" ? Math.max(0, minW - currentWords) : 0;
+      const totalDeficit =
+        stillNeedsTotal && hasCompletedWords
+          ? Math.max(0, 10000 - ((params.completedChapterWords as number) + currentWords))
+          : 0;
+      const deficit = Math.max(chapterDeficit, totalDeficit);
+      const targetWords = stillNeedsTotal
+        ? (typeof maxW === "number"
+            ? Math.min(maxW - 20, currentWords + deficit + 120)
+            : currentWords + deficit + 120)
+        : computeExpansionTargetWords(
+            minW ?? currentWords,
+            maxW,
+            params.projectedTotalWords,
+            params.projectedMidTotalWords,
+          );
+      if (targetWords <= currentWords) {
+        expansionRejections.push("Y5:hết biên maxW-20");
+        break;
+      }
+      const effectiveMinW =
+        stillNeedsTotal && hasCompletedWords
+          ? Math.max(minW ?? 0, 10000 - (params.completedChapterWords as number))
+          : (minW ?? 0);
+      const neededWords = Math.max(40, targetWords - currentWords);
       const perBlockHint = Math.max(40, Math.ceil(neededWords / thinSections.length));
       const y5PromptLines = [
         `[MỞ RỘNG NỘI DUNG CHƯƠNG — ${params.verifyOptions.sectionId ?? params.chapterMode}]:`,
-        `Chương hiện có ${chosenStyleAudit.wordCount} từ, cần bổ sung khoảng ${neededWords} từ để đạt sàn tối thiểu ${minW} từ (mục tiêu ${targetWords} từ).`,
+        `Chương hiện có ${currentWords} từ, cần bổ sung khoảng ${neededWords} từ để đạt sàn tối thiểu ${effectiveMinW} từ (mục tiêu ${targetWords} từ).`,
         `Hãy viết thêm đoạn bổ sung (khoảng ${perBlockHint} từ/mục) để chèn vào cuối các mục đang mỏng dưới đây.`,
         "QUY TẮC BẮT BUỘC:",
         "- CHỈ trả về các khối [[MỤC i]]...[[/MỤC i]] với nội dung bổ sung mới; KHÔNG lặp lại văn bản cũ, KHÔNG sửa câu mở đầu.",
@@ -2519,7 +2566,7 @@ export async function generateWithRetry<TMeta = unknown>(
         retryingForCitations: false,
         retryingForFlags: false,
         retryingForStyle: true,
-        message: `Đang mở rộng bổ sung cuối chương đạt sàn (${chosenStyleAudit.wordCount}/${minW} từ)...`,
+        message: `Đang mở rộng bổ sung cuối chương đạt sàn (${currentWords}/${effectiveMinW} từ)...`,
       });
 
       let y5Attempt: ChapterAttemptResult<TMeta>;
@@ -2533,15 +2580,30 @@ export async function generateWithRetry<TMeta = unknown>(
         y5Attempt = { rawText: "", wasInterrupted: true, error: err };
       }
 
+      y5TotalIterations += 1;
+      if (params.isAborted?.() ?? false) {
+        expansionRejections.push("Y5:aborted");
+        break;
+      }
       if (
         y5Attempt.wasInterrupted ||
         y5Attempt.error !== undefined ||
-        !y5Attempt.rawText.trim() ||
-        (params.isAborted?.() ?? false)
+        !y5Attempt.rawText.trim()
       ) {
-        expansionRejections.push("Y5:ngắt");
-        break;
+        y5NetworkErrors += 1;
+        expansionRejections.push(
+          !y5Attempt.rawText.trim() &&
+            !y5Attempt.wasInterrupted &&
+            y5Attempt.error === undefined
+            ? "Y5:trống"
+            : "Y5:ngắt",
+        );
+        if (y5NetworkErrors > maxNetworkErrors) {
+          break;
+        }
+        continue;
       }
+      y5ValidCalls += 1;
 
       const cleanedY5 = stripRewriteFences(y5Attempt.rawText);
       const appliedY5 = applyX5ExpansionBlocks(chosenBodyText, thinSections, cleanedY5);
@@ -2599,6 +2661,18 @@ export async function generateWithRetry<TMeta = unknown>(
       } else {
         expansionRejections.push(`Y5:${y5Reasons.join("+")}`);
       }
+    }
+    const stillShortChapter =
+      typeof minW === "number" && chosenStyleAudit.wordCount < minW;
+    const stillShortTotal = isFinalChapterTotalUnder(chosenStyleAudit.wordCount);
+    if (stillShortChapter || stillShortTotal) {
+      const totalAfter = hasCompletedWords
+        ? (params.completedChapterWords as number) + chosenStyleAudit.wordCount
+        : chosenStyleAudit.wordCount;
+      console.warn(
+        `[Y5] Hết trần mở rộng cuối (${params.verifyOptions.sectionId ?? params.chapterMode}): giữ bản tốt nhất ${chosenStyleAudit.wordCount} từ (tổng=${totalAfter}, valid=${y5ValidCalls}, netErr=${y5NetworkErrors}).`,
+      );
+      expansionRejections.push(`Y5:hết trần giữ bản ${chosenStyleAudit.wordCount} từ`);
     }
   }
 

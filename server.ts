@@ -519,6 +519,22 @@ export function computeProjectedMidTotalWords(
   );
 }
 
+export function computeIsLastRemainingChapter(
+  completedSectionIds: unknown,
+  currentSectionId: string | undefined,
+): boolean {
+  if (!Array.isArray(completedSectionIds) || !currentSectionId) return false;
+  if (!(currentSectionId in DOSSIER_SECTION_MID_WORDS)) return false;
+  const doneSet = new Set(
+    completedSectionIds.filter(
+      (id): id is string => typeof id === "string" && id !== currentSectionId,
+    ),
+  );
+  return Object.keys(DOSSIER_SECTION_MID_WORDS).every(
+    (secId) => secId === currentSectionId || doneSet.has(secId),
+  );
+}
+
 export function applyProjectedLengthGuidance(
   basePrompt: string,
   projectedTotalWords: number | undefined,
@@ -1215,6 +1231,16 @@ export function registerApiRoutes(app: express.Express) {
           expectedMaxWords: periodExpectedMaxWords,
           projectedTotalWords,
           projectedMidTotalWords,
+          completedChapterWords:
+            typeof completedChapterWords === "number" &&
+            Number.isFinite(completedChapterWords) &&
+            completedChapterWords >= 0
+              ? completedChapterWords
+              : undefined,
+          isLastRemainingChapter: computeIsLastRemainingChapter(
+            completedSectionIds,
+            periodSectionId ?? undefined,
+          ),
           maxRetries: 2,
           initialAttempt: {
             rawText: accumulatedText,
@@ -1534,6 +1560,16 @@ export function registerApiRoutes(app: express.Express) {
           expectedMaxWords,
           projectedTotalWords,
           projectedMidTotalWords,
+          completedChapterWords:
+            typeof reqBody?.completedChapterWords === "number" &&
+            Number.isFinite(reqBody.completedChapterWords) &&
+            reqBody.completedChapterWords >= 0
+              ? reqBody.completedChapterWords
+              : undefined,
+          isLastRemainingChapter: computeIsLastRemainingChapter(
+            reqBody?.completedSectionIds,
+            validated.sectionId,
+          ),
           maxRetries: 2,
           initialAttempt: {
             rawText: accumulatedText,

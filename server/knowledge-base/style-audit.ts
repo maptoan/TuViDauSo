@@ -15,7 +15,7 @@ export { resolveDaXianKyTargets };
 import { countAuditWords } from "./verifier.ts";
 
 export const PROJECTED_TOTAL_WORDS_THRESHOLD = 10700;
-export const PROJECTED_FLOOR_WORDS_THRESHOLD = 10000;
+export const PROJECTED_FLOOR_WORDS_THRESHOLD = 10100;
 
 export interface ChapterStyleAuditOptions {
   sectionId?: string;

@@ -64,9 +64,11 @@ import {
   validateChatQuestionSuggestionsInput,
   verifyQuestionSuggestionsGate,
   applyProjectedLengthGuidance,
+  computeIsLastRemainingChapter,
   computeProjectedMidTotalWords,
   computeProjectedTotalWords,
 } from '../server';
+import { PROJECTED_FLOOR_WORDS_THRESHOLD } from '../server/knowledge-base/style-audit';
 import {
   APP_VERSION,
   BRANCH_GRID_POS,
@@ -150,7 +152,7 @@ import {
   upsertLruSessionEntry,
 } from '../src/lib/dossier-chat-ui';
 
-const EXPECTED_VERSION = '1.11.1';
+const EXPECTED_VERSION = '1.11.2';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
@@ -5112,10 +5114,14 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
     }
   }
 
-  // Bổ sung 1.11.1: toàn chuỗi trên 16 chương live 1.11.0
-  const saintLive1111 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.11.0-live-20261203.md"), "utf8");
-  const anLive1111 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.11.0-live-20261203.md"), "utf8");
+  // Bổ sung 1.11.1 & 1.11.2: toàn chuỗi trên 16 chương live 1.11.0 và 16 chương live 1.11.1
+  const saintLive1110b = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.11.0-live-20261203.md"), "utf8");
+  const anLive1110b = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.11.0-live-20261203.md"), "utf8");
+  const saintLive1111 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.11.1-live-20261203.md"), "utf8");
+  const anLive1111 = fs.readFileSync(path.resolve(process.cwd(), "../your_files/la-so-do-vu-toan/Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.11.1-live-20261203.md"), "utf8");
   for (const [label, md, chart] of [
+    ["Saint-1110b", saintLive1110b, saintReal] as const,
+    ["An-1110b", anLive1110b, anReal] as const,
     ["Saint-1111", saintLive1111, saintReal] as const,
     ["An-1111", anLive1111, anReal] as const,
   ]) {
@@ -7294,6 +7300,247 @@ runTest("[1.11.1 · TEST-83] N3 tách 3 câu dài (Saint ch.2 + gloss client, Sa
     "Trong giai đoạn đầu đời, cha mẹ bôn ba vất vả ngược xuôi lo toan cho gia đình, thường phải xa nhà làm ăn dài ngày nên tình cảm gia đạo có phần thiếu vắng sự sum họp thường xuyên và đầm ấm mỗi dịp cuối năm.";
   const normGuard = splitLongSentencesR02(otherPersonGuard);
   assert.ok(!normGuard.includes("Đương số thường phải"), `Guard must block inserting Duong so for cha me: ${normGuard}`);
+});
+
+await runAsyncTest("[1.11.2 · TEST-84] P1 ngưỡng chiếu 10.100 (2 quỹ đạo 1.11.1) + 4 ca generateWithRetry pha cuối", async () => {
+  assert.equal(PROJECTED_FLOOR_WORDS_THRESHOLD, 10100, "Floor projection threshold must be 10100");
+  const allSecIds = [
+    "chapter_overview",
+    "palaces_core",
+    "palaces_family",
+    "palaces_social_health",
+    "period_current",
+    "period_next",
+    "horizon_5y",
+    "horizon_10y",
+  ];
+  // 1. Hai quỹ đạo 1.11.1: Saint trước ch.8 = 10087 (< 10100 -> bật), An mọi điểm > 10100 (0 kích hoạt giả)
+  const saint1111Words = [1072, 1015, 1107, 996, 1097, 1259, 1841];
+  const saintBeforeCh8 = saint1111Words.reduce((a, b) => a + b, 0);
+  const saintProjMidCh8 = computeProjectedMidTotalWords(saintBeforeCh8, allSecIds.slice(0, 7), "horizon_10y");
+  assert.equal(saintProjMidCh8, 10087);
+  assert.ok((saintProjMidCh8 ?? 99999) < PROJECTED_FLOOR_WORDS_THRESHOLD, "Saint ch.8 must trigger floor projection");
+
+  const an1111Words = [1154, 1086, 1064, 1160, 1150, 1097, 1767];
+  let anSum = 0;
+  for (let i = 0; i < allSecIds.length; i += 1) {
+    const maxP = computeProjectedTotalWords(anSum, allSecIds.slice(0, i), allSecIds[i]);
+    const midP = computeProjectedMidTotalWords(anSum, allSecIds.slice(0, i), allSecIds[i]);
+    const guided = applyProjectedLengthGuidance("BASE", maxP, 1000, 1150, midP);
+    assert.ok(!guided.includes("ĐIỀU CHỈNH SÀN"), `An ch.${i + 1} (max=${maxP}, mid=${midP}) must NOT false-trigger floor`);
+    if (i >= 1) {
+      assert.ok((midP ?? 0) > PROJECTED_FLOOR_WORDS_THRESHOLD, `An ch.${i + 1} projMid=${midP} must be > 10100`);
+    }
+    if (i < an1111Words.length) anSum += an1111Words[i];
+  }
+
+  // Kiểm chứng computeIsLastRemainingChapter
+  assert.equal(computeIsLastRemainingChapter(allSecIds.slice(0, 7), "horizon_10y"), true);
+  assert.equal(computeIsLastRemainingChapter(allSecIds, "palaces_core"), true);
+  assert.equal(computeIsLastRemainingChapter(allSecIds.slice(0, 6), "horizon_10y"), false);
+
+  const saintReal = generateChart({ name: "Đỗ Vũ Toàn", year: 1976, month: 1, day: 10, hour: 8, gender: "male" });
+  const entry = buildStrictDossierSectionPrompt(saintReal, "horizon_10y").knowledgeResult.entries[0];
+  const mkWords = (n: number, prefix = "từ") => Array.from({ length: n }, (_, i) => `${prefix}${i}`).join(" ");
+  const mkSents = (total: number, prefix = "từ") => {
+    const out: string[] = [];
+    let left = total;
+    let idx = 0;
+    while (left > 0) {
+      const chunk = Math.min(20, left);
+      out.push(`${mkWords(chunk, `${prefix}${idx}`)}.`);
+      left -= chunk;
+      idx += 1;
+    }
+    return out.join(" ");
+  };
+  const makeCh8Body = (w1: number, w2: number) => [
+    "### 1. Tổng quan đại vận",
+    `Đương số bước vào giai đoạn chuyển tiếp quan trọng [Nguồn: ${entry.id}]. ${mkSents(w1, "a")}`,
+    "",
+    "### 2. Trọng tâm hành động",
+    `${mkSents(w2, "b")}`,
+  ].join("\n");
+
+  // Ca 1: ch.8 >= 1600 (1630 từ) nhưng tổng thực tế < 10000 (completed=8250 -> 9880 < 10000) -> Y5 mở rộng đạt >= 10000
+  let ca1Calls = 0;
+  const ca1Res = await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "horizon_10y", chart: saintReal },
+    chapterMode: "horizon",
+    expectedMinWords: 1600,
+    expectedMaxWords: 1800,
+    completedChapterWords: 8250,
+    isLastRemainingChapter: true,
+    maxRetries: 0,
+    initialAttempt: { rawText: makeCh8Body(810, 810), wasInterrupted: false },
+    executeAttempt: async ({ prompt }) => {
+      ca1Calls += 1;
+      assert.ok(prompt.includes("[MỞ RỘNG"), "Ca 1 must trigger Y5");
+      return { rawText: `[[MỤC 1]]\n${mkSents(140, "c1")}\n[[/MỤC 1]]`, wasInterrupted: false };
+    },
+  });
+  assert.equal(ca1Calls, 1);
+  assert.ok(8250 + (ca1Res.chosenStyleAudit?.wordCount ?? 0) >= 10000, "Ca 1 must reach total >= 10000");
+
+  // Ca 2: ngân sách 3 lượt hợp lệ + không break khi 1 phản hồi trống dù llmCallCount trước đó đã cao
+  let ca2Y5Calls = 0;
+  const ca2Res = await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "horizon_10y", chart: saintReal },
+    chapterMode: "horizon",
+    expectedMinWords: 1600,
+    expectedMaxWords: 1800,
+    completedChapterWords: 8250,
+    isLastRemainingChapter: true,
+    maxRetries: 2,
+    initialAttempt: { rawText: `Xét về tổng thể, ${makeCh8Body(720, 720)}`, wasInterrupted: false },
+    executeAttempt: async ({ prompt }) => {
+      if (prompt.includes("[VIẾT LẠI CÂU MỞ")) {
+        return { rawText: "Đại vận mới mở ra bước ngoặt rõ rệt.", wasInterrupted: false };
+      }
+      if (prompt.includes("[MỞ RỘNG")) {
+        ca2Y5Calls += 1;
+        if (ca2Y5Calls === 1) return { rawText: "", wasInterrupted: false }; // 1 phản hồi trống: KHÔNG break
+        return { rawText: `[[MỤC 1]]\n${mkSents(150, `c2_${ca2Y5Calls}`)}\n[[/MỤC 1]]`, wasInterrupted: false };
+      }
+      return { rawText: "", wasInterrupted: false };
+    },
+  });
+  assert.ok(ca2Y5Calls >= 3, `Ca 2 must not break on 1 empty response (calls=${ca2Y5Calls})`);
+  assert.ok(8250 + (ca2Res.chosenStyleAudit?.wordCount ?? 0) >= 10000, "Ca 2 must reach total >= 10000");
+
+  // Ca 3: sinh lại lẻ 1 chương cuối qua completedSectionIds -> kích hoạt van tổng thực tế
+  const isLastSingle = computeIsLastRemainingChapter(allSecIds.slice(0, 7), "horizon_10y");
+  const ca3Res = await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "horizon_10y", chart: saintReal },
+    chapterMode: "horizon",
+    expectedMinWords: 1600,
+    expectedMaxWords: 1800,
+    completedChapterWords: 8300,
+    isLastRemainingChapter: isLastSingle,
+    maxRetries: 0,
+    initialAttempt: { rawText: makeCh8Body(810, 810), wasInterrupted: false },
+    executeAttempt: async () => ({
+      rawText: `[[MỤC 2]]\n${mkSents(120, "c3")}\n[[/MỤC 2]]`,
+      wasInterrupted: false,
+    }),
+  });
+  assert.ok(8300 + (ca3Res.chosenStyleAudit?.wordCount ?? 0) >= 10000, "Ca 3 single-chapter regen must reach >= 10000");
+
+  // Ca 4: hết trần 3 lượt hợp lệ vẫn < 10000 -> giữ bản tốt nhất + log expansionRejections
+  let ca4Y5Calls = 0;
+  const ca4Res = await generateWithRetry({
+    basePrompt: "test",
+    citationRetryAddendum: "",
+    allowedEntries: [entry],
+    verifyOptions: { sectionId: "horizon_10y", chart: saintReal },
+    chapterMode: "horizon",
+    expectedMinWords: 1600,
+    expectedMaxWords: 1800,
+    completedChapterWords: 8000,
+    isLastRemainingChapter: true,
+    maxRetries: 0,
+    initialAttempt: { rawText: makeCh8Body(805, 805), wasInterrupted: false },
+    executeAttempt: async ({ prompt }) => {
+      if (!prompt.includes("để đạt sàn tối thiểu")) return { rawText: "", wasInterrupted: false };
+      ca4Y5Calls += 1;
+      if (ca4Y5Calls === 1) {
+        return { rawText: `[[MỤC 1]]\n${mkSents(60, "c4a")}\n[[/MỤC 1]]`, wasInterrupted: false };
+      }
+      // Lượt 2 & 3 vượt trần (> 1800) -> bị từ chối bởi y5Reasons ("vượt trần")
+      return { rawText: `[[MỤC 2]]\n${mkSents(300, `c4b${ca4Y5Calls}`)}\n[[/MỤC 2]]`, wasInterrupted: false };
+    },
+  });
+  assert.equal(ca4Y5Calls, 3, "Ca 4 must stop after 3 valid Y5 attempts");
+  const ca4Wc = ca4Res.chosenStyleAudit?.wordCount ?? 0;
+  assert.ok(ca4Wc > 1620 && ca4Wc <= 1800, `Ca 4 must keep best accepted version (got ${ca4Wc})`);
+  assert.ok(
+    (ca4Res.expansionRejections ?? []).some((r) => r.includes("hết trần giữ bản")),
+    "Ca 4 must log ceiling exhaustion",
+  );
+});
+
+runTest("[1.11.2 · TEST-85] P2 tách 5 dạng câu dài 1.11.1 (R-02=0 trên 16 chương live + giữ token dữ kiện + guard)", () => {
+  // 1. Saint ch.6 (72 từ): ", dễ sinh " -> tierBSubject ("Điều này dễ sinh...")
+  const saintCh6 =
+    "Tại Cung Lưu Tử Nữ (trùng Bản Mệnh gốc: Phúc Đức - Giáp Thìn), sự ngự trị của Lưu Hóa Kỵ (trên sao Cự Môn [Hãm]) kết hợp cùng Địa Kiếp, Quả Tú và Âm Sát tạo thành một vùng áp lực lớn về tâm tư, họ hàng hoặc các mối liên kết tinh thần sâu kín, dễ sinh hiểu lầm, thị phi, lời qua tiếng lại hoặc phiền muộn nội tâm.";
+  const normS6 = splitLongSentencesR02(saintCh6);
+  assert.ok(normS6.includes("Điều này dễ sinh hiểu lầm"), `Saint ch.6 must split at , de sinh: ${normS6}`);
+  assert.equal(auditChapterStyle(normS6).longSentenceCount, 0, "Saint ch.6 R02 must be 0");
+
+  // 2. Saint ch.8 (61 từ & 63 từ): " tạo động lực " / " phản ánh " + " và <Sao> Hóa tại" + guard ĐK-V2A-03
+  const saintCh8a =
+    "- **Điểm đáng chú ý:** Thái Dương Hóa Lộc tại Cung Lưu Phúc Đức (trùng Phu Thê (Nhâm Tý)) (xung Cung Lưu Tài Bạch (trùng Quan Lộc (Bính Ngọ))) và Vũ Khúc Hóa Quyền tại Cung Lưu Phụ Mẫu (trùng Tử Nữ (Tân Hợi)) (xung Cung Lưu Tật Ách (trùng Điền Trạch (Ất Tỵ))) tạo động lực mở rộng tầm nhìn.";
+  const normS8a = splitLongBulletsR02(saintCh8a);
+  assert.equal(auditChapterStyle(normS8a).longBulletSentenceCount, 0, "Saint ch.8a R02 must be 0");
+
+  const saintCh8b =
+    "Thái Âm Hóa Khoa tại Cung Lưu Quan Lộc (trùng Mệnh Cung (Nhâm Dần)) (xung Cung Lưu Phu Thê (trùng Thiên Di (Mậu Thân))) phối hợp Thiên Đồng Hóa Kỵ tại Cung Lưu Mệnh Cung (trùng Tài Bạch (Canh Tuất)) (xung Cung Lưu Thiên Di (trùng Phúc Đức (Giáp Thìn))) phản ánh bước chuyển Đại Hạn 54–63 tuổi tại Tật Ách (Kỷ Dậu).";
+  const normS8b = splitLongSentencesR02(saintCh8b);
+  assert.ok(normS8b.includes("Điều này phản ánh bước chuyển"), `Saint ch.8b must split at phan anh: ${normS8b}`);
+  assert.equal(auditChapterStyle(normS8b).longSentenceCount, 0, "Saint ch.8b R02 must be 0");
+
+  // Guard ĐK-V2A-03: không cắt tại " và <Sao> Hóa tại" nếu vế phải KHÔNG có động từ chính sau cụm sao
+  const noVerbAfterStarHua =
+    "Thái Dương Hóa Lộc tại Cung Lưu Phúc Đức (trùng Phu Thê (Nhâm Tý)) (xung Cung Lưu Tài Bạch (trùng Quan Lộc (Bính Ngọ))) và Vũ Khúc Hóa Quyền tại Cung Lưu Phụ Mẫu (trùng Tử Nữ (Tân Hợi)) (xung Cung Lưu Tật Ách (trùng Điền Trạch (Ất Tỵ))).";
+  const normNoVerb = splitLongSentencesR02(noVerbAfterStarHua);
+  assert.ok(!normNoVerb.includes(". Vũ Khúc Hóa Quyền"), `Guard ĐK-V2A-03 must block split without main verb: ${normNoVerb}`);
+
+  // 3. An ch.5 (67 từ & 76 từ): ", đối cung xung chiếu" + ", đem lại|thúc đẩy"
+  const anCh5a =
+    "- Lưu Hóa Lộc → Sao Thiên Đồng [Miếu] tọa thủ tại Cung Lưu Huynh Đệ (trùng Bản Mệnh gốc: Phúc Đức - Tân Tỵ), đối cung xung chiếu sang Cung Lưu Giao Hữu (trùng Bản Mệnh gốc: Tài Bạch - Đinh Hợi), đem lại sự hanh thông, phúc khí và nguồn cát lợi từ các mối quan hệ xã giao cũng như phúc đức dòng họ.";
+  const normA5a = splitLongBulletsR02(anCh5a);
+  assert.ok(normA5a.includes("Đối cung xung chiếu"), `An ch.5a must split at doi cung xung chieu: ${normA5a}`);
+  assert.equal(auditChapterStyle(normA5a).longBulletSentenceCount, 0, "An ch.5a R02 must be 0");
+
+  // 4. An ch.6 (64 từ): ", tham vấn" mang theo Đương số + guard hasOtherPersonNearComma
+  const anCh6 =
+    "Đương số nên tận dụng năng lực trí tuệ và sự hỗ trợ của Lưu Hóa Khoa (Thiên Cơ) tại Cung Lưu Phúc Đức (trùng Bản Mệnh gốc: Thiên Di - Ất Dậu) để lập kế hoạch dài hạn, tham vấn ý kiến từ người có uy tín trước khi đưa ra các quyết định thay đổi môi trường làm việc hay đi xa.";
+  const normA6 = splitLongSentencesR02(anCh6);
+  assert.ok(normA6.includes("Đương số tham vấn ý kiến"), `An ch.6 must insert Duong so: ${normA6}`);
+  assert.equal(auditChapterStyle(normA6).longSentenceCount, 0, "An ch.6 R02 must be 0");
+
+  const guardOtherPerson =
+    "Đương số cần giữ hòa khí vì trong gia đình thường xuyên có cha mẹ hoặc vợ chồng cùng nhau bàn bạc công việc chung, tham vấn ý kiến họ hàng hai bên trước khi quyết định những vấn đề lớn liên quan tới tài sản chung.";
+  const normGuardOther = splitLongSentencesR02(guardOtherPerson);
+  assert.ok(!normGuardOther.includes("Đương số tham vấn"), `Guard must block Duong so near cha me/vo chong: ${normGuardOther}`);
+
+  // 5. An ch.8 (90 từ, 80 từ, 64 từ, 61 từ): " mang lại", ", song <Sao>", ", tạo nên"
+  const anCh8a =
+    "- Năm 2026 (Bính Ngọ · 32 tuổi): Đương số duy trì nhịp độ ổn định tại Đại Hạn Phu Thê, với Thiên Đồng [Miếu] Hóa Lộc tại Cung Lưu Huynh Đệ (trùng Phúc Đức) (xung Cung Lưu Giao Hữu (trùng Tài Bạch)) mang lại sự hòa hợp tinh thần, trong khi Liêm Trinh [Miếu] Hóa Kỵ tại Cung Lưu Tài Bạch (trùng Huynh Đệ) (xung Cung Lưu Phúc Đức (trùng Giao Hữu)) đòi hỏi sự thận trọng cao độ trong các vấn đề tiền bạc và giao dịch chung.";
+  const anCh8b =
+    "- Năm 2027 (Đinh Mùi · 33 tuổi): Lưu Niên xung chiếu trực tiếp Đại Hạn, Thái Âm [Bất] Hóa Lộc tại Cung Lưu Mệnh Cung (trùng Quan Lộc) (xung Cung Lưu Thiên Di (trùng Phu Thê)) kích hoạt tiềm năng công danh, song Cự Môn [Miếu] Hóa Kỵ tại Cung Lưu Phúc Đức (trùng Thiên Di) (xung Cung Lưu Tài Bạch (trùng Mệnh Cung)) cảnh báo thị phi và áp lực tinh thần lớn từ môi trường bên ngoài.";
+  const anCh8c =
+    "- **Điểm đáng chú ý:** Sự kiện Song Lộc trùng phùng (Lưu Lộc kết hợp Bản Mệnh Lộc trên Thiên Cơ tại Thiên Di) hội tụ cùng lúc với Song Kỵ trùng phùng trên Thái Âm tại Quan Lộc, tạo nên thế cục vừa có cơ hội tài lộc lớn từ phương xa vừa đối mặt áp lực gia đạo và tranh chấp ngầm.";
+  const anCh8d =
+    "- Phát triển sự nghiệp và giao tế: Tận dụng tối đa các cơ hội ngoại giao, mở rộng mạng lưới quan hệ vào các năm có Cự Môn hoặc Thiên Cơ Hóa Lộc, song luôn giữ sự tỉnh táo, minh bạch trong giấy tờ pháp lý để phòng ngừa rủi ro tranh chấp từ các thế lực cạnh tranh ngầm.";
+  for (const [tag, line] of [["anCh8a", anCh8a], ["anCh8b", anCh8b], ["anCh8c", anCh8c], ["anCh8d", anCh8d]] as const) {
+    const res = splitLongBulletsR02(line);
+    assert.equal(auditChapterStyle(res).longBulletSentenceCount, 0, `${tag} R02 must be 0`);
+  }
+
+  // 6. Toàn chuỗi 16 chương live 1.11.1: R-02 = 0 & giữ 100% token dữ kiện cứng
+  for (const fname of [
+    "Ho-So-Tu-Vi-Do-Vu-Toan-8-8-1.11.1-live-20261203.md",
+    "Ho-So-Tu-Vi-Nguyen-Van-An-8-8-1.11.1-live-20261203.md",
+  ]) {
+    const rawBody = fs.readFileSync(path.resolve(process.cwd(), `../your_files/la-so-do-vu-toan/${fname}`), "utf8").split("## Phụ lục")[0];
+    const normBody = splitLongBulletsR02(splitLongSentencesR02(rawBody));
+    const st = auditChapterStyle(normBody, {});
+    assert.equal(st.longSentenceCount, 0, `${fname} longSentenceCount must be 0`);
+    assert.equal(st.longBulletCount, 0, `${fname} longBulletCount must be 0`);
+    assert.equal(st.longBulletSentenceCount, 0, `${fname} longBulletSentenceCount must be 0`);
+    const factCmp = compareFactTokenMultisets(rawBody, normBody);
+    assert.ok(factCmp.ok, `${fname} must preserve 100% fact tokens: ${JSON.stringify(factCmp)}`);
+  }
 });
 
 console.log(`\nKết quả verify-dossier-chat-ui: ${passed}/${total} bài kiểm chứng ĐẠT.`);
