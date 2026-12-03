@@ -152,7 +152,7 @@ import {
   upsertLruSessionEntry,
 } from '../src/lib/dossier-chat-ui';
 
-const EXPECTED_VERSION = '1.11.2';
+const EXPECTED_VERSION = '1.12.0';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();

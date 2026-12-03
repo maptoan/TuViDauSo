@@ -75,6 +75,16 @@ export interface KeyPoolLogEntryView {
   cooldownSeconds?: number;
 }
 
+export interface KeyPoolAnomalyAlertView {
+  id: string;
+  timestamp: number;
+  severity: 'warn' | 'critical';
+  code: string;
+  keyId: string;
+  maskedKey: string;
+  message: string;
+}
+
 export interface KeyPoolPublicSnapshot {
   serverNow: number;
   isReadOnly: boolean;
@@ -96,7 +106,12 @@ export interface KeyPoolPublicSnapshot {
   };
   keys: GeminiKeyPublicView[];
   recentLogs: KeyPoolLogEntryView[];
+  adminSessionExpiresAt?: number | null;
+  anomalyAlerts?: KeyPoolAnomalyAlertView[];
 }
+
+const ADMIN_TOKEN_SS_KEY = 'ziwei_admin_token';
+const ADMIN_TOKEN_EXP_SS_KEY = 'ziwei_admin_token_expires_at';
 
 interface PreviewItemView {
   maskedToken: string;
@@ -168,15 +183,22 @@ export default function KeyPoolModal({
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [loading, setLoading] = useState(false);
 
-  // Admin PIN state (kept in sessionStorage only during tab session)
-  const [adminPin, setAdminPin] = useState(() => {
+  // Admin HMAC session token state (kept in sessionStorage, 30 min TTL)
+  const [adminToken, setAdminToken] = useState(() => {
     try {
-      return sessionStorage.getItem('ziwei_key_pool_pin') || '';
+      const tok = sessionStorage.getItem(ADMIN_TOKEN_SS_KEY) || '';
+      const exp = Number(sessionStorage.getItem(ADMIN_TOKEN_EXP_SS_KEY) || 0);
+      if (tok && (!exp || Date.now() < exp)) return tok;
+      sessionStorage.removeItem(ADMIN_TOKEN_SS_KEY);
+      sessionStorage.removeItem(ADMIN_TOKEN_EXP_SS_KEY);
+      return '';
     } catch {
       return '';
     }
   });
   const [pinInput, setPinInput] = useState('');
+  const [newMasterSecret, setNewMasterSecret] = useState('');
+  const [rotatingSecret, setRotatingSecret] = useState(false);
 
   // Batch input & preview state
   const [rawInput, setRawInput] = useState('');
@@ -219,13 +241,24 @@ export default function KeyPoolModal({
   const currentModelsRef = useRef({ defaultModel, fallbackModel });
   currentModelsRef.current = { defaultModel, fallbackModel };
 
+  const clearAdminSession = useCallback(() => {
+    setAdminToken('');
+    try {
+      sessionStorage.removeItem(ADMIN_TOKEN_SS_KEY);
+      sessionStorage.removeItem(ADMIN_TOKEN_EXP_SS_KEY);
+      sessionStorage.removeItem('ziwei_key_pool_pin');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const authHeaders = useCallback((): Record<string, string> => {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (adminPin.trim()) {
-      h['x-key-pool-pin'] = adminPin.trim();
+    if (adminToken.trim()) {
+      h['x-admin-token'] = adminToken.trim();
     }
     return h;
-  }, [adminPin]);
+  }, [adminToken]);
 
   const applySnapshot = useCallback(
     (data: KeyPoolPublicSnapshot, options?: { forceSyncFromSave?: boolean }) => {
@@ -247,23 +280,30 @@ export default function KeyPoolModal({
   const isBatchProbingRef = useRef(false);
   isBatchProbingRef.current = Boolean(batchProgress?.running);
 
-  const fetchSnapshot = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/key-pool', {
-        cache: 'no-store',
-        headers: adminPin.trim() ? { 'x-key-pool-pin': adminPin.trim() } : {},
-      });
-      if (res.ok) {
-        const data = (await res.json()) as KeyPoolPublicSnapshot;
-        applySnapshot(data);
+  const fetchSnapshot = useCallback(
+    async (overrideToken?: string) => {
+      setLoading(true);
+      const tok = (overrideToken ?? adminToken).trim();
+      try {
+        const res = await fetch('/api/key-pool', {
+          cache: 'no-store',
+          headers: tok ? { 'x-admin-token': tok } : {},
+        });
+        if (res.ok) {
+          const data = (await res.json()) as KeyPoolPublicSnapshot;
+          if (tok && data.isReadOnly) {
+            clearAdminSession();
+          }
+          applySnapshot(data);
+        }
+      } catch {
+        setNotice({ type: 'err', text: 'Không thể tải trạng thái Kho Khóa từ máy chủ.' });
+      } finally {
+        setLoading(false);
       }
-    } catch {
-      setNotice({ type: 'err', text: 'Không thể tải trạng thái Kho Khóa từ máy chủ.' });
-    } finally {
-      setLoading(false);
-    }
-  }, [adminPin, applySnapshot]);
+    },
+    [adminToken, applySnapshot, clearAdminSession],
+  );
 
   const abortBatchProbeImmediately = useCallback(() => {
     batchStopRequestedRef.current = true;
@@ -341,28 +381,77 @@ export default function KeyPoolModal({
     const clean = pinInput.trim();
     if (!clean) return;
     try {
-      const res = await fetch('/api/key-pool', {
-        cache: 'no-store',
-        headers: { 'x-key-pool-pin': clean },
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: clean }),
       });
-      if (res.ok) {
-        const data = (await res.json()) as KeyPoolPublicSnapshot;
-        if (!data.isReadOnly) {
-          setAdminPin(clean);
-          try {
-            sessionStorage.setItem('ziwei_key_pool_pin', clean);
-          } catch {
-            // ignore storage errors
+      const data = await res.json();
+      if (res.ok && data?.ok && typeof data.token === 'string') {
+        setAdminToken(data.token);
+        try {
+          sessionStorage.setItem(ADMIN_TOKEN_SS_KEY, data.token);
+          if (typeof data.expiresAt === 'number') {
+            sessionStorage.setItem(ADMIN_TOKEN_EXP_SS_KEY, String(data.expiresAt));
           }
-          setPinInput('');
-          applySnapshot(data);
-          setNotice({ type: 'ok', text: 'Đã mở khóa quyền quản trị Kho Khóa.' });
-        } else {
-          setNotice({ type: 'err', text: 'Mã PIN quản trị không chính xác.' });
+        } catch {
+          // ignore storage errors
         }
+        setPinInput('');
+        await fetchSnapshot(data.token);
+        setNotice({ type: 'ok', text: 'Đã mở khóa phiên quản trị (hạn 30 phút).' });
+      } else {
+        clearAdminSession();
+        setNotice({
+          type: 'err',
+          text: data?.message || 'Mã PIN quản trị không chính xác.',
+        });
       }
     } catch {
       setNotice({ type: 'err', text: 'Lỗi kiểm tra mã PIN quản trị.' });
+    }
+  };
+
+  const handleAdminLogout = async () => {
+    clearAdminSession();
+    try {
+      await fetch('/api/admin/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    await fetchSnapshot('');
+    setNotice({ type: 'ok', text: 'Đã đăng xuất phiên quản trị.' });
+  };
+
+  const handleRotateMasterSecret = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newMasterSecret.trim();
+    if (clean.length < 12 || rotatingSecret) return;
+    setRotatingSecret(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/key-pool/rotate-master-secret', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ newSecret: clean }),
+      });
+      const data = await res.json();
+      if (res.status === 401 || res.status === 403) {
+        clearAdminSession();
+      }
+      if (!res.ok) {
+        setNotice({ type: 'err', text: data?.message || 'Xoay bí mật chủ thất bại.' });
+      } else {
+        setNewMasterSecret('');
+        setNotice({
+          type: 'ok',
+          text: `Đã xoay bí mật chủ nguyên tử thành công (${data.rotatedCount ?? 0} khóa đã được mã hóa lại và kiểm chứng).`,
+        });
+      }
+    } catch {
+      setNotice({ type: 'err', text: 'Lỗi kết nối khi xoay bí mật chủ.' });
+    } finally {
+      setRotatingSecret(false);
     }
   };
 
@@ -877,7 +966,7 @@ export default function KeyPoolModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={fetchSnapshot}
+              onClick={() => fetchSnapshot()}
               disabled={loading}
               className="p-2 rounded-lg border border-[var(--t-border)] bg-[var(--t-surface)] text-[var(--t-text2)] hover:text-[var(--t-gold)] cursor-pointer"
               title="Làm mới trạng thái"
@@ -913,23 +1002,81 @@ export default function KeyPoolModal({
               </div>
 
               {snapshot.adminPinRequired && (
-                <form onSubmit={handleUnlockWithPin} className="flex items-center gap-2 max-w-sm">
+                <div className="space-y-1.5">
+                  <form onSubmit={handleUnlockWithPin} className="flex items-center gap-2 max-w-sm">
+                    <input
+                      type="password"
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value)}
+                      placeholder="Nhập mã PIN quản trị..."
+                      className="flex-1 rounded-lg px-3 py-1.5 text-xs border bg-[var(--t-bg)] border-[var(--t-border)] text-[var(--t-text)] focus:outline-none focus:border-[var(--t-gold)]"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--t-gold)] text-slate-950 cursor-pointer"
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      <span>Mở khóa</span>
+                    </button>
+                  </form>
+                  <p className="text-[11px] text-amber-200/80">
+                    {snapshot.summary.total > 0 && snapshot.keys.length === 0
+                      ? `Kho hiện có ${snapshot.summary.total} khóa (${snapshot.summary.ready} sẵn sàng). Nhập PIN để xem danh sách chi tiết và quản trị.`
+                      : 'Khuyến nghị đặt PIN/cụm mật khẩu ≥ 12 ký tự. Phiên quản trị dùng token HMAC tự hết hạn sau 30 phút.'}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Phiên quản trị đang hoạt động + Banner cảnh báo bất thường (B5 + B6) */}
+          {!isReadOnly && adminToken && (
+            <div className="rounded-xl p-3 border border-emerald-500/30 bg-emerald-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-emerald-300">
+                <Unlock className="w-4 h-4 shrink-0" />
+                <span>Phiên quản trị HMAC đang hoạt động (tự hết hạn sau 30 phút).</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <form onSubmit={handleRotateMasterSecret} className="flex items-center gap-1.5">
                   <input
                     type="password"
-                    value={pinInput}
-                    onChange={(e) => setPinInput(e.target.value)}
-                    placeholder="Nhập mã PIN quản trị..."
-                    className="flex-1 rounded-lg px-3 py-1.5 text-xs border bg-[var(--t-bg)] border-[var(--t-border)] text-[var(--t-text)] focus:outline-none focus:border-[var(--t-gold)]"
+                    value={newMasterSecret}
+                    onChange={(e) => setNewMasterSecret(e.target.value)}
+                    placeholder="Bí mật chủ mới (>=12 ký tự)..."
+                    className="rounded-lg px-2.5 py-1 text-[11px] border bg-[var(--t-bg)] border-[var(--t-border)] text-[var(--t-text)]"
                   />
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--t-gold)] text-slate-950 cursor-pointer"
+                    disabled={rotatingSecret || newMasterSecret.trim().length < 12}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-200 disabled:opacity-50 cursor-pointer"
                   >
-                    <Unlock className="w-3.5 h-3.5" />
-                    <span>Mở khóa</span>
+                    {rotatingSecret ? 'Đang xoay...' : 'Xoay bí mật chủ'}
                   </button>
                 </form>
-              )}
+                <button
+                  type="button"
+                  onClick={handleAdminLogout}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-[var(--t-border)] bg-[var(--t-surface)] text-[var(--t-text2)] hover:text-rose-300 cursor-pointer"
+                >
+                  Đăng xuất
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!isReadOnly && snapshot?.anomalyAlerts && snapshot.anomalyAlerts.length > 0 && (
+            <div className="rounded-xl p-3 border border-rose-500/40 bg-rose-500/10 text-xs space-y-1.5">
+              <div className="flex items-center gap-2 font-semibold text-rose-300">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Cảnh báo bất thường kho khóa ({snapshot.anomalyAlerts.length})</span>
+              </div>
+              <ul className="space-y-1 text-[11px] text-rose-200/90 pl-6 list-disc">
+                {snapshot.anomalyAlerts.slice(0, 5).map((al) => (
+                  <li key={al.id}>
+                    <span className="font-mono">{al.maskedKey}</span> — {al.message}
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 

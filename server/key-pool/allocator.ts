@@ -1,8 +1,12 @@
 import {
+  DEFAULT_KEY_DAILY_CALL_CAP,
+  DEFAULT_KEY_SPIKE_THRESHOLD,
+  DEFAULT_KEY_SPIKE_WINDOW_MS,
   FALLBACK_COOLDOWN_WAIT_CAP_MS,
   type GeminiKeyRecord,
   type KeyErrorCategory,
   type KeyLease,
+  type KeyPoolAnomalyAlert,
   type KeyPoolLogEntry,
   type KeyPoolState,
   type KeyStatus,
@@ -10,6 +14,7 @@ import {
   LEASE_MAX_TTL_MS,
   MAX_RECENT_LOGS,
 } from './types.ts';
+import { auditLogger } from '../security/audit-log.ts';
 
 const GEMINI_35_PLUS_REGEX =
   /^gemini-(?:3\.[5-9]|[4-9](?:\.\d+)?|[1-9]\d+(?:\.\d+)?)-[a-z0-9.-]+$/i;
@@ -336,6 +341,96 @@ export function computeCooldownDurationMs(
 
 export class KeyAllocator {
   private readonly inFlightCounts = new Map<string, number>();
+  private readonly recentKeyCallTimestamps = new Map<string, number[]>();
+  private readonly anomalyAlerts: KeyPoolAnomalyAlert[] = [];
+  private readonly lastSpikeAlertAt = new Map<string, number>();
+
+  private getDailyCallCap(): number {
+    const raw = Number(process.env.KEY_POOL_DAILY_CALL_CAP);
+    if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+    return DEFAULT_KEY_DAILY_CALL_CAP;
+  }
+
+  private pushAnomalyAlert(alert: Omit<KeyPoolAnomalyAlert, 'id'>): void {
+    const entry: KeyPoolAnomalyAlert = {
+      id: `al_${alert.timestamp}_${Math.random().toString(36).slice(2, 8)}`,
+      ...alert,
+    };
+    this.anomalyAlerts.unshift(entry);
+    if (this.anomalyAlerts.length > 50) {
+      this.anomalyAlerts.length = 50;
+    }
+    auditLogger.log({
+      action: alert.code,
+      ip: 'system',
+      result: alert.severity === 'critical' ? 'error' : 'denied',
+      detail: `${alert.maskedKey}: ${alert.message}`,
+      now: alert.timestamp,
+    });
+  }
+
+  public getAnomalyAlerts(): KeyPoolAnomalyAlert[] {
+    return this.anomalyAlerts.slice();
+  }
+
+  private trackDailyAndSpikeUsage(key: GeminiKeyRecord, now: number): void {
+    const d = new Date(now);
+    const todayStr = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+    if (key.stats.dailyCallsDate !== todayStr) {
+      key.stats.dailyCallsDate = todayStr;
+      key.stats.dailyCallsCount = 0;
+    }
+    const nextDailyCount = (key.stats.dailyCallsCount ?? 0) + 1;
+    key.stats.dailyCallsCount = nextDailyCount;
+
+    const cutoff = now - DEFAULT_KEY_SPIKE_WINDOW_MS;
+    const arr = this.recentKeyCallTimestamps.get(key.id) ?? [];
+    arr.push(now);
+    while (arr.length > 0 && arr[0] <= cutoff) {
+      arr.shift();
+    }
+    this.recentKeyCallTimestamps.set(key.id, arr);
+
+    if (arr.length >= DEFAULT_KEY_SPIKE_THRESHOLD) {
+      const lastAlert = this.lastSpikeAlertAt.get(key.id) ?? 0;
+      if (now - lastAlert >= DEFAULT_KEY_SPIKE_WINDOW_MS) {
+        this.lastSpikeAlertAt.set(key.id, now);
+        this.pushAnomalyAlert({
+          timestamp: now,
+          severity: 'warn',
+          code: 'KEY_TRAFFIC_SPIKE',
+          keyId: key.id,
+          maskedKey: key.maskedKey,
+          message: `Lưu lượng tăng đột biến (${arr.length} lượt/10 phút). Khóa vẫn giữ hoạt động, chỉ cảnh báo.`,
+        });
+      }
+    }
+
+    const dailyCap = this.getDailyCallCap();
+    if (nextDailyCount >= dailyCap) {
+      const nextMidnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0, 0);
+      key.status = 'cooldown';
+      key.cooldownUntil = nextMidnight;
+      key.cooldownReason = 'QUOTA_DAILY_EXHAUSTED';
+      this.appendLog({
+        timestamp: now,
+        keyId: key.id,
+        maskedKey: key.maskedKey,
+        fromStatus: 'ready',
+        toStatus: 'cooldown',
+        reason: `DAILY_CAP_REACHED (${nextDailyCount}/${dailyCap})`,
+        cooldownSeconds: Math.max(1, Math.ceil((nextMidnight - now) / 1000)),
+      });
+      this.pushAnomalyAlert({
+        timestamp: now,
+        severity: 'warn',
+        code: 'KEY_DAILY_CAP_REACHED',
+        keyId: key.id,
+        maskedKey: key.maskedKey,
+        message: `Khóa đã chạm trần sử dụng ngày (${nextDailyCount}/${dailyCap}) và chuyển sang tạm nghỉ đến hết ngày UTC.`,
+      });
+    }
+  }
   private readonly leaseTimers = new Map<string, number[]>();
   private readonly getState: () => KeyPoolState;
   private readonly getRawKeysById: () => Map<string, string>;
@@ -717,6 +812,7 @@ export class KeyAllocator {
       });
     }
 
+    this.trackDailyAndSpikeUsage(key, now);
     this.onStateMutated(false);
   }
 
@@ -885,6 +981,14 @@ export class KeyAllocator {
           fromStatus: prevStatus,
           toStatus: 'disabled',
           reason: 'AUTH_FORBIDDEN_REPEATED (5x 403)',
+        });
+        this.pushAnomalyAlert({
+          timestamp: now,
+          severity: 'critical',
+          code: 'KEY_AUTH_FORBIDDEN_REPEATED',
+          keyId: key.id,
+          maskedKey: key.maskedKey,
+          message: 'Khóa bị vô hiệu hóa do lỗi xác thực 403 lặp lại 5 lần liên tiếp.',
         });
         this.onStateMutated(true);
         return;

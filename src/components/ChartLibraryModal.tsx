@@ -8,9 +8,12 @@ import {
   LIBRARY_MAX_NOTE_CHARS,
   MAX_LIBRARY_ENTRIES,
   MAX_PINNED_ENTRIES,
+  clearAllHistoryFourLayers,
   exportLibraryBundle,
   filterAndSortLibraryEntries,
   importLibraryBundleWithMerge,
+  isHistoryDisabledOnDevice,
+  setHistoryDisabledOnDevice,
   triggerJsonFileDownload,
   type ChartLibraryEntry,
   type EvictedBackupItem,
@@ -128,6 +131,9 @@ export default function ChartLibraryModal({
   } | null>(null);
   const [busyExport, setBusyExport] = useState(false);
   const [busyImport, setBusyImport] = useState(false);
+  const [noHistoryMode, setNoHistoryMode] = useState(() => isHistoryDisabledOnDevice());
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [busyClearAll, setBusyClearAll] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -299,6 +305,40 @@ export default function ChartLibraryModal({
     }
   };
 
+  const handleToggleNoHistory = async () => {
+    const next = !noHistoryMode;
+    setBusyClearAll(true);
+    try {
+      await setHistoryDisabledOnDevice(next);
+      setNoHistoryMode(next);
+      setConfirmClearAll(false);
+      onLibraryImported();
+      setStatusNotice({
+        type: next ? 'warning' : 'success',
+        text: next
+          ? 'Đã bật "Không lưu lịch sử trên máy này" và xóa toàn bộ lịch sử hiện có.'
+          : 'Đã tắt chế độ riêng tư: lịch sử lá số sẽ được lưu lại trên máy này.',
+      });
+    } finally {
+      setBusyClearAll(false);
+    }
+  };
+
+  const handleClearAllHistory = async () => {
+    setBusyClearAll(true);
+    try {
+      await clearAllHistoryFourLayers();
+      setConfirmClearAll(false);
+      onLibraryImported();
+      setStatusNotice({
+        type: 'success',
+        text: 'Đã xóa toàn bộ lịch sử lá số và hồ sơ trên 4 tầng lưu trữ (giữ nguyên cấu hình giao diện và học phái).',
+      });
+    } finally {
+      setBusyClearAll(false);
+    }
+  };
+
   const handleRedownloadEvictedBackup = () => {
     if (!lastEvictedBackup) return;
     const bundle = {
@@ -351,6 +391,49 @@ export default function ChartLibraryModal({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs border border-[var(--t-border)] bg-[var(--t-surface)] text-[var(--t-text2)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={noHistoryMode}
+                  disabled={busyClearAll}
+                  onChange={handleToggleNoHistory}
+                  className="accent-[var(--t-gold)] cursor-pointer"
+                />
+                <span>Không lưu lịch sử trên máy này</span>
+              </label>
+
+              {!confirmClearAll ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(true)}
+                  disabled={busyClearAll}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Xóa toàn bộ lịch sử</span>
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-rose-500/60 bg-rose-500/15 text-xs">
+                  <span className="text-rose-200 font-medium">Xóa sạch?</span>
+                  <button
+                    type="button"
+                    onClick={handleClearAllHistory}
+                    disabled={busyClearAll}
+                    className="px-2 py-0.5 rounded bg-rose-600 text-white font-semibold cursor-pointer"
+                  >
+                    Xác nhận
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(false)}
+                    disabled={busyClearAll}
+                    className="px-2 py-0.5 rounded border border-[var(--t-border)] text-[var(--t-text2)] cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={handleExportAll}

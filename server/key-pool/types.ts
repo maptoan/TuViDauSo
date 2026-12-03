@@ -32,6 +32,18 @@ export interface GeminiKeyStats {
   avgLatencyMs: number | null;
   lastTestLatencyMs: number | null;
   lastTestedAt: number | null;
+  dailyCallsDate?: string;
+  dailyCallsCount?: number;
+}
+
+export interface KeyPoolAnomalyAlert {
+  id: string;
+  timestamp: number;
+  severity: "warn" | "critical";
+  code: "KEY_DAILY_CAP_REACHED" | "KEY_TRAFFIC_SPIKE" | "KEY_AUTH_FORBIDDEN_REPEATED";
+  keyId: string;
+  maskedKey: string;
+  message: string;
 }
 
 export interface GeminiKeyRecord {
@@ -134,6 +146,8 @@ export interface KeyPoolPublicSnapshot {
   };
   keys: GeminiKeyPublicView[];
   recentLogs: KeyPoolLogEntry[];
+  adminSessionExpiresAt?: number | null;
+  anomalyAlerts?: KeyPoolAnomalyAlert[];
 }
 
 export type PreviewTokenStatus =
@@ -267,6 +281,9 @@ export const LEASE_ABSOLUTE_MAX_TTL_MS = 210_000;
 export const PREVIEW_SESSION_TTL_MS = 5 * 60_000;
 export const MAX_PREVIEW_SESSIONS = 20;
 export const MAX_RECENT_LOGS = 100;
+export const DEFAULT_KEY_DAILY_CALL_CAP = 500;
+export const DEFAULT_KEY_SPIKE_WINDOW_MS = 10 * 60 * 1000;
+export const DEFAULT_KEY_SPIKE_THRESHOLD = 80;
 
 export const KEY_POOL_BACKUP_FORMAT = 'ziwei-key-pool-backup';
 export const KEY_POOL_BACKUP_SCHEMA_VERSION = 1;

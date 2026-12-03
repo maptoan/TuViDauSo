@@ -138,20 +138,31 @@ export class KeyPoolCryptoStore {
    * 1. KEY_POOL_MASTER_SECRET (nếu có trong môi trường) -> HKDF-SHA256
    * 2. File ngẫu nhiên 32 byte .data/.pool-master.key (quyền 0600)
    */
+  public static deriveMasterKeyFromSecret(secret: string): Buffer {
+    const derived = crypto.hkdfSync(
+      'sha256',
+      Buffer.from(secret, 'utf8'),
+      Buffer.from('ziwei-key-pool-salt-v2', 'utf8'),
+      Buffer.from('aes-256-gcm-master-key', 'utf8'),
+      32,
+    );
+    return Buffer.from(derived);
+  }
+
   public resolveMasterKey(): Buffer {
     if (this.masterKey) return this.masterKey;
 
     const envMaster = process.env.KEY_POOL_MASTER_SECRET?.trim();
     if (envMaster && envMaster.length > 0) {
-      const derived = crypto.hkdfSync(
-        'sha256',
-        Buffer.from(envMaster, 'utf8'),
-        Buffer.from('ziwei-key-pool-salt-v2', 'utf8'),
-        Buffer.from('aes-256-gcm-master-key', 'utf8'),
-        32,
-      );
-      this.masterKey = Buffer.from(derived);
+      this.masterKey = KeyPoolCryptoStore.deriveMasterKeyFromSecret(envMaster);
       return this.masterKey;
+    }
+
+    const pub = process.env.PUBLIC_DEPLOYMENT?.trim();
+    if (pub === '1' || pub === 'true') {
+      throw new Error(
+        'Thiếu biến môi trường KEY_POOL_MASTER_SECRET khi PUBLIC_DEPLOYMENT=1. Không dùng file dự phòng .pool-master.key.',
+      );
     }
 
     this.ensureDataDir();
@@ -176,8 +187,7 @@ export class KeyPoolCryptoStore {
     return this.masterKey;
   }
 
-  public encryptKey(rawKey: string): EncryptedPayload {
-    const key = this.resolveMasterKey();
+  private encryptWithKey(rawKey: string, key: Buffer): EncryptedPayload {
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
     const ciphertext = Buffer.concat([cipher.update(rawKey, 'utf8'), cipher.final()]);
@@ -189,8 +199,7 @@ export class KeyPoolCryptoStore {
     };
   }
 
-  public decryptKey(payload: EncryptedPayload): string {
-    const key = this.resolveMasterKey();
+  private decryptWithKey(payload: EncryptedPayload, key: Buffer): string {
     const iv = Buffer.from(payload.iv, 'base64');
     const authTag = Buffer.from(payload.authTag, 'base64');
     const ciphertext = Buffer.from(payload.ciphertext, 'base64');
@@ -198,6 +207,101 @@ export class KeyPoolCryptoStore {
     decipher.setAuthTag(authTag);
     const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     return plain.toString('utf8');
+  }
+
+  public encryptKey(rawKey: string): EncryptedPayload {
+    return this.encryptWithKey(rawKey, this.resolveMasterKey());
+  }
+
+  public decryptKey(payload: EncryptedPayload): string {
+    return this.decryptWithKey(payload, this.resolveMasterKey());
+  }
+
+  public verifySecretDecryptsPoolFile(secret: string): { ok: boolean; count: number; error?: string } {
+    const clean = secret.trim();
+    if (!clean) return { ok: false, count: 0, error: 'Secret trống.' };
+    if (!fs.existsSync(this.poolFilePath)) return { ok: true, count: 0 };
+    const candidateKey = KeyPoolCryptoStore.deriveMasterKeyFromSecret(clean);
+    const parsed = JSON.parse(fs.readFileSync(this.poolFilePath, 'utf8')) as Partial<KeyPoolState>;
+    const records = Array.isArray(parsed.keys) ? parsed.keys : [];
+    for (const rec of records) {
+      try {
+        const plain = this.decryptWithKey(rec.encryptedKey, candidateKey);
+        if (!isValidGeminiApiKey(plain)) {
+          return { ok: false, count: records.length, error: `Khóa ${rec.id} giải mã sai định dạng.` };
+        }
+      } catch {
+        return { ok: false, count: records.length, error: `Không giải mã được khóa ${rec.id}.` };
+      }
+    }
+    return { ok: true, count: records.length };
+  }
+
+  public rotateMasterSecret(
+    newSecret: string,
+    currentState: KeyPoolState,
+  ): { rotatedCount: number; backupPath: string | null; nextKeys: GeminiKeyRecord[] } {
+    const clean = newSecret.trim();
+    if (clean.length < 12) {
+      throw new Error('Bí mật chủ mới phải có ít nhất 12 ký tự.');
+    }
+    const oldKey = this.resolveMasterKey();
+    const newKey = KeyPoolCryptoStore.deriveMasterKeyFromSecret(clean);
+    const now = Date.now();
+
+    const nextKeys: GeminiKeyRecord[] = [];
+    for (const rec of currentState.keys) {
+      const rawKey = this.decryptWithKey(rec.encryptedKey, oldKey);
+      if (!isValidGeminiApiKey(rawKey)) {
+        throw new Error(`Không thể xác thực khóa ${rec.id} trước khi xoay bí mật chủ.`);
+      }
+      const nextEncrypted = this.encryptWithKey(rawKey, newKey);
+      const verifiedPlain = this.decryptWithKey(nextEncrypted, newKey);
+      if (verifiedPlain !== rawKey) {
+        throw new Error(`Kiểm chứng giải mã thất bại sau khi mã hóa lại khóa ${rec.id}.`);
+      }
+      nextKeys.push({
+        ...rec,
+        encryptedKey: nextEncrypted,
+        updatedAt: now,
+      });
+    }
+
+    this.ensureDataDir();
+    let backupPath: string | null = null;
+    if (fs.existsSync(this.poolFilePath)) {
+      backupPath = `${this.poolFilePath}.bak.${now}`;
+      fs.copyFileSync(this.poolFilePath, backupPath);
+      try {
+        fs.chmodSync(backupPath, 0o600);
+      } catch {
+        // ignore chmod errors
+      }
+    }
+
+    const nextState: KeyPoolState = {
+      ...currentState,
+      keys: nextKeys,
+      recentLogs: currentState.recentLogs.slice(-MAX_RECENT_LOGS),
+    };
+    const tmpPath = `${this.poolFilePath}.${process.pid}.${now}.rotate.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(nextState, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpPath, this.poolFilePath);
+    try {
+      fs.chmodSync(this.poolFilePath, 0o600);
+    } catch {
+      // ignore chmod errors
+    }
+
+    this.masterKey = newKey;
+    return {
+      rotatedCount: nextKeys.length,
+      backupPath,
+      nextKeys,
+    };
   }
 
   public createEmptyState(): KeyPoolState {

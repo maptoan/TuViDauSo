@@ -33,6 +33,20 @@ export const LIBRARY_INDEX_STORAGE_KEY = 'ziwei_chart_library_v1';
 export const LIBRARY_MIGRATED_FLAG_KEY = 'ziwei_chart_library_migrated_v1';
 export const HOT_DOSSIER_STORAGE_PREFIX = 'ziwei_dossier_hot_v1::';
 export const HOT_DOSSIER_LRU_INDEX_KEY = 'ziwei_dossier_hot_lru_v1';
+export const NO_HISTORY_STORAGE_KEY = 'ziwei_privacy_no_history_v1';
+
+// Danh sách tường minh khóa cấu hình giao diện / học phái / phiên quản trị được GIỮ LẠI khi xóa lịch sử (B3)
+export const PRESERVED_LOCAL_STORAGE_KEYS = new Set<string>([
+  'ziwei_vi_theme',
+  'ziwei-school-config-v1',
+  'ziwei-school-leap-split-migrated',
+  NO_HISTORY_STORAGE_KEY,
+]);
+
+export const PRESERVED_SESSION_STORAGE_KEYS = new Set<string>([
+  'ziwei_admin_token',
+  'ziwei_admin_token_expires_at',
+]);
 
 export const LIBRARY_IDB_NAME = 'ziwei_thien_ky_library_db_v1';
 export const LIBRARY_IDB_VERSION = 1;
@@ -163,6 +177,7 @@ export interface DossierPersistenceAdapter {
   getAll(): Promise<StoredDossierRecord[]>;
   put(record: StoredDossierRecord): Promise<void>;
   delete(chartIdentityKey: string): Promise<void>;
+  clear?(): Promise<void>;
 }
 
 // ─── 3. HẠ TẦNG INDEXEDDB & ADAPTER LƯU TRỮ BỀN VỮNG (ĐC-3 & ĐC-4) ────────────
@@ -335,6 +350,17 @@ export function createBrowserIndexedDbAdapter(
         tx.onerror = () => reject(tx.error ?? new Error('Lỗi xóa IndexedDB'));
       });
     },
+
+    async clear() {
+      const db = await openDb();
+      return new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(LIBRARY_IDB_DOSSIER_STORE, 'readwrite');
+        const store = tx.objectStore(LIBRARY_IDB_DOSSIER_STORE);
+        store.clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Lỗi xóa toàn bộ IndexedDB'));
+      });
+    },
   };
 }
 
@@ -398,6 +424,133 @@ function notifyLibraryListeners(): void {
     } catch {
       // ignore listener errors
     }
+  }
+}
+
+function collectStorageKeys(storage: StorageWithOptionalKeys): string[] {
+  if (typeof storage.keys === 'function') {
+    return storage.keys();
+  }
+  const keys: string[] = [];
+  if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+    for (let i = 0; i < storage.length; i += 1) {
+      const k = storage.key(i);
+      if (k) keys.push(k);
+    }
+  }
+  return keys;
+}
+
+export function isHistoryDisabledOnDevice(): boolean {
+  const ls = resolveLocalStorage();
+  if (!ls) return false;
+  try {
+    return ls.getItem(NO_HISTORY_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export async function clearAllHistoryFourLayers(): Promise<void> {
+  // Tầng 4: Xóa gương RAM & cache trong bộ nhớ tiến trình
+  pendingDossierMutations.clear();
+  pendingDossierDeletes.clear();
+  inMemoryDossierMirror.clear();
+  lastEvictedBackupItem = null;
+
+  // Tầng 2: Xóa localStorage (gồm ziwei_history, chỉ mục thư viện, hot cache) — giữ cấu hình giao diện & học phái
+  const ls = resolveLocalStorage();
+  if (ls) {
+    try {
+      const explicitTargets = [
+        LEGACY_HISTORY_STORAGE_KEY,
+        LIBRARY_INDEX_STORAGE_KEY,
+        LIBRARY_MIGRATED_FLAG_KEY,
+        HOT_DOSSIER_LRU_INDEX_KEY,
+      ];
+      for (const k of explicitTargets) {
+        if (!PRESERVED_LOCAL_STORAGE_KEYS.has(k)) {
+          ls.removeItem(k);
+        }
+      }
+      for (const k of collectStorageKeys(ls)) {
+        if (PRESERVED_LOCAL_STORAGE_KEYS.has(k)) continue;
+        if (
+          k.startsWith(HOT_DOSSIER_STORAGE_PREFIX) ||
+          k.startsWith('ziwei_') ||
+          k.startsWith('ziwei-')
+        ) {
+          ls.removeItem(k);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  // Tầng 3: Xóa sessionStorage (gương hồ sơ, chat, PIN cũ) — giữ phiên quản trị HMAC
+  const ss =
+    runtimeSessionStorageOverride !== undefined
+      ? runtimeSessionStorageOverride
+      : typeof window !== 'undefined'
+        ? window.sessionStorage
+        : null;
+  if (ss) {
+    try {
+      const explicitSsTargets = [
+        DOSSIER_LRU_INDEX_KEY,
+        'ziwei_key_pool_pin',
+      ];
+      for (const k of explicitSsTargets) {
+        if (!PRESERVED_SESSION_STORAGE_KEYS.has(k)) {
+          ss.removeItem(k);
+        }
+      }
+      for (const k of collectStorageKeys(ss)) {
+        if (PRESERVED_SESSION_STORAGE_KEYS.has(k)) continue;
+        if (k.startsWith('ziwei_') || k.startsWith('ziwei-')) {
+          ss.removeItem(k);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  // Tầng 1: Xóa toàn bộ IndexedDB thư viện
+  try {
+    if (typeof runtimeIdbAdapter.clear === 'function') {
+      await runtimeIdbAdapter.clear();
+    } else {
+      const all = await runtimeIdbAdapter.getAll();
+      for (const rec of all) {
+        await runtimeIdbAdapter.delete(rec.chartIdentityKey);
+      }
+    }
+  } catch {
+    // ignore IDB errors
+  }
+
+  notifyLibraryListeners();
+}
+
+export async function setHistoryDisabledOnDevice(disabled: boolean): Promise<void> {
+  const ls = resolveLocalStorage();
+  if (ls) {
+    try {
+      if (disabled) {
+        ls.setItem(NO_HISTORY_STORAGE_KEY, '1');
+      } else {
+        ls.removeItem(NO_HISTORY_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (disabled) {
+    await clearAllHistoryFourLayers();
+  } else {
+    notifyLibraryListeners();
   }
 }
 
@@ -2212,6 +2365,9 @@ export function upsertChartToLibrary(
   evicted: EvictedBackupItem | null;
   error?: string;
 } {
+  if (isHistoryDisabledOnDevice()) {
+    return { ok: false, entry: null, evicted: null };
+  }
   const now = options.nowMs ?? Date.now();
   const { normalizedForm, chart, chartIdentityKey, legacyFivePartKey } =
     resolveChartAndIdentityFromForm(form);
@@ -2556,6 +2712,7 @@ export function restoreDossierRecordToLibrary(
   chart: ZiweiChart,
   previousRecord: StoredDossierRecord,
 ): { ok: boolean } {
+  if (isHistoryDisabledOnDevice()) return { ok: false };
   if (!previousRecord || !previousRecord.sections) {
     return { ok: false };
   }
@@ -2654,6 +2811,7 @@ export function saveDossierSectionToLibrary(
   chapterId: DossierChapterId,
   chapterState: DossierChapterState,
 ): boolean {
+  if (isHistoryDisabledOnDevice()) return false;
   const isCompleted =
     chapterState.status === 'completed' && Boolean(chapterState.text?.trim());
   const isIncomplete =

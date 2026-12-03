@@ -115,8 +115,10 @@ function AppContent() {
     fetch('/api/ai-diagnostics')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data && typeof data.readyKeys === 'number' && typeof data.totalKeys === 'number') {
-          setPoolSummary({ ready: data.readyKeys, total: data.totalKeys });
+        const ready = typeof data?.ready === 'number' ? data.ready : data?.readyKeys;
+        const total = typeof data?.total === 'number' ? data.total : data?.totalKeys;
+        if (typeof ready === 'number' && typeof total === 'number') {
+          setPoolSummary({ ready, total });
         }
       })
       .catch(() => {});

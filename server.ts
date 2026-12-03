@@ -1,8 +1,23 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-import crypto from 'crypto';
 import express from 'express';
+import {
+  ADMIN_SESSION_TTL_MS,
+  extractAdminToken,
+  getClientIp,
+  isPublicDeployment,
+  issueAdminSessionToken,
+  timingSafePinMatches,
+  verifyAdminSessionToken,
+  type TokenVerifyReason,
+} from './server/security/admin-auth.ts';
+import { auditLogger } from './server/security/audit-log.ts';
+import {
+  type AiRateCategory,
+  type SecurityRateLimiter,
+  securityRateLimiter,
+} from './server/security/rate-limiter.ts';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -163,38 +178,47 @@ function buildPalaceGanZhiMap(chart: ZiweiChart): Record<string, string> {
   return map;
 }
 
-function timingSafePinMatches(provided: string, expected: string): boolean {
-  const hashA = crypto.createHash('sha256').update(provided, 'utf8').digest();
-  const hashB = crypto.createHash('sha256').update(expected, 'utf8').digest();
-  return crypto.timingSafeEqual(hashA, hashB);
-}
-
 function getRequestSecurityContext(req: express.Request) {
   const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
   const originHeader = String(req.headers.origin || req.headers.referer || '').toLowerCase();
   const isSharedOrigin = hostHeader.includes('ais-pre-') || originHeader.includes('ais-pre-');
+  const publicMode = isPublicDeployment();
 
   const configuredPin = process.env.KEY_POOL_ADMIN_PIN?.trim() || '';
   const hasAdminPinConfigured = configuredPin.length > 0;
-  const providedPin = String(req.headers['x-key-pool-pin'] || '').trim();
-  const pinVerified =
-    hasAdminPinConfigured && providedPin.length > 0
-      ? timingSafePinMatches(providedPin, configuredPin)
-      : false;
+  const providedToken = extractAdminToken(req);
 
-  // QĐ-1 Phương án B:
-  // - Trên Shared App URL: chỉ cho phép sửa khi đã cấu hình KEY_POOL_ADMIN_PIN và nhập đúng PIN; ngược lại ở chế độ Chỉ xem (Read-Only)
-  // - Trên Development URL / localhost: toàn quyền nếu không đặt PIN; nếu có đặt PIN thì cần đúng PIN
-  const isReadOnly = isSharedOrigin
-    ? !(hasAdminPinConfigured && pinVerified)
-    : hasAdminPinConfigured && !pinVerified;
+  let tokenVerified = false;
+  let adminSessionExpiresAt: number | null = null;
+  let tokenFailureReason: TokenVerifyReason | null = null;
 
-  const adminPinRequired = hasAdminPinConfigured && !pinVerified;
+  if (hasAdminPinConfigured && providedToken.length > 0) {
+    const verified = verifyAdminSessionToken(providedToken, configuredPin);
+    if (verified.valid) {
+      tokenVerified = true;
+      adminSessionExpiresAt = verified.expiresAt;
+    } else {
+      tokenFailureReason = verified.reason;
+    }
+  }
+
+  // Fail-closed khi PUBLIC_DEPLOYMENT=1 hoặc Shared App URL:
+  // Bắt buộc cấu hình KEY_POOL_ADMIN_PIN và có token phiên HMAC hợp lệ
+  const isReadOnly =
+    publicMode || isSharedOrigin
+      ? !(hasAdminPinConfigured && tokenVerified)
+      : hasAdminPinConfigured && !tokenVerified;
+
+  const adminPinRequired =
+    (hasAdminPinConfigured || publicMode || isSharedOrigin) && !tokenVerified;
 
   return {
+    publicMode,
     isSharedOrigin,
     hasAdminPinConfigured,
-    pinVerified,
+    tokenVerified,
+    adminSessionExpiresAt,
+    tokenFailureReason,
     isReadOnly,
     adminPinRequired,
   };
@@ -203,13 +227,40 @@ function getRequestSecurityContext(req: express.Request) {
 function requireKeyPoolWriteAccess(
   req: express.Request,
   res: express.Response,
+  auditAction = 'KEY_POOL_WRITE',
 ): boolean {
   const sec = getRequestSecurityContext(req);
   if (!sec.isReadOnly) return true;
 
-  const message = sec.isSharedOrigin && !sec.hasAdminPinConfigured
-    ? 'Chế độ Chỉ xem (Read-Only) trên Shared App URL: không thể thêm, sửa hoặc xóa khóa khi chưa thiết lập KEY_POOL_ADMIN_PIN trong Secrets.'
-    : 'Vui lòng nhập đúng mã PIN quản trị (KEY_POOL_ADMIN_PIN) để thực hiện thao tác thay đổi Kho Khóa.';
+  const ip = getClientIp(req);
+  const isTokenRejected =
+    sec.tokenFailureReason === 'expired' ||
+    sec.tokenFailureReason === 'invalid_signature' ||
+    sec.tokenFailureReason === 'pin_changed' ||
+    sec.tokenFailureReason === 'malformed';
+
+  auditLogger.log({
+    action: auditAction,
+    ip,
+    result: 'denied',
+    detail: isTokenRejected ? `token_${sec.tokenFailureReason}` : 'read_only',
+  });
+
+  if (isTokenRejected) {
+    res.status(401).json({
+      error: 'ADMIN_SESSION_EXPIRED',
+      message: 'Phiên quản trị đã hết hạn hoặc không hợp lệ. Vui lòng nhập lại mã PIN.',
+      isSharedOrigin: sec.isSharedOrigin,
+      adminPinRequired: true,
+      hasAdminPinConfigured: sec.hasAdminPinConfigured,
+    });
+    return false;
+  }
+
+  const message =
+    (sec.isSharedOrigin || sec.publicMode) && !sec.hasAdminPinConfigured
+      ? 'Chế độ Chỉ xem (Read-Only): không thể thêm, sửa hoặc xóa khóa khi chưa thiết lập KEY_POOL_ADMIN_PIN.'
+      : 'Vui lòng đăng nhập bằng mã PIN quản trị (KEY_POOL_ADMIN_PIN) để thực hiện thao tác thay đổi Kho Khóa.';
 
   res.status(403).json({
     error: 'ADMIN_READ_ONLY',
@@ -217,6 +268,30 @@ function requireKeyPoolWriteAccess(
     isSharedOrigin: sec.isSharedOrigin,
     adminPinRequired: sec.adminPinRequired,
     hasAdminPinConfigured: sec.hasAdminPinConfigured,
+  });
+  return false;
+}
+
+function enforceAiRateLimit(
+  req: express.Request,
+  res: express.Response,
+  category: AiRateCategory,
+  limiter: SecurityRateLimiter,
+): boolean {
+  const ip = getClientIp(req);
+  const diag = keyPoolManager.getDiagnostics();
+  const check = limiter.checkAndConsumeAiCall({
+    ip,
+    category,
+    readyKeys: diag.readyKeys,
+  });
+  if (check.ok) return true;
+  res.setHeader('Retry-After', String(check.retryAfterSec));
+  res.status(429).json({
+    error: 'RATE_LIMIT_EXCEEDED',
+    scope: check.scope,
+    retryAfterSec: check.retryAfterSec,
+    message: check.message,
   });
   return false;
 }
@@ -862,12 +937,148 @@ Hãy trả lời trực diện, chuẩn xác theo đúng dữ kiện xác địn
   return { systemInstruction, prompt, knowledgeResult };
 }
 
-export function registerApiRoutes(app: express.Express) {
+export function registerApiRoutes(
+  app: express.Express,
+  options?: { rateLimiter?: SecurityRateLimiter },
+) {
+  const limiter = options?.rateLimiter ?? securityRateLimiter;
+  if (isPublicDeployment()) {
+    app.set('trust proxy', 1);
+  }
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '512kb' }));
 
-  // GET /api/ai-diagnostics — Chẩn đoán an toàn toàn pool (KHÔNG bao giờ lộ giá trị key)
-  app.get('/api/ai-diagnostics', (_req, res) => {
-    res.json(keyPoolManager.getDiagnostics());
+  // B1: GET /api/ai-diagnostics — Phân tầng: khách chỉ nhận { ok, ready, total }; quản trị nhận đầy đủ
+  app.get('/api/ai-diagnostics', (req, res) => {
+    const sec = getRequestSecurityContext(req);
+    const diag = keyPoolManager.getDiagnostics();
+    res.setHeader('Cache-Control', 'no-store');
+    if (sec.isReadOnly) {
+      res.json({
+        ok: true,
+        ready: diag.readyKeys,
+        total: diag.totalKeys,
+      });
+      return;
+    }
+    if (sec.tokenVerified) {
+      auditLogger.log({
+        action: 'AI_DIAGNOSTICS_FULL',
+        ip: getClientIp(req),
+        result: 'success',
+      });
+    }
+    res.json({
+      ok: true,
+      ready: diag.readyKeys,
+      total: diag.totalKeys,
+      ...diag,
+    });
+  });
+
+  // B5 + B4: Đăng nhập quản trị bằng PIN -> cấp HMAC session token 30 phút + khóa IP sai 5 lần
+  app.post('/api/admin/login', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const ip = getClientIp(req);
+    const lockState = limiter.checkPinLock(ip);
+    if (lockState.locked) {
+      auditLogger.log({
+        action: 'PIN_LOCKOUT',
+        ip,
+        result: 'locked',
+        detail: `retryAfterSec=${lockState.retryAfterSec}`,
+      });
+      res.setHeader('Retry-After', String(lockState.retryAfterSec));
+      res.status(429).json({
+        error: 'PIN_LOCKED',
+        retryAfterSec: lockState.retryAfterSec,
+        lockedUntil: lockState.lockedUntil,
+        message: `IP bị tạm khóa nhập PIN do sai quá nhiều lần. Vui lòng thử lại sau ${Math.ceil(lockState.retryAfterSec / 60)} phút.`,
+      });
+      return;
+    }
+
+    const configuredPin = process.env.KEY_POOL_ADMIN_PIN?.trim() || '';
+    if (!configuredPin) {
+      auditLogger.log({
+        action: 'ADMIN_LOGIN',
+        ip,
+        result: 'denied',
+        detail: 'pin_not_configured',
+      });
+      res.status(403).json({
+        error: 'PIN_NOT_CONFIGURED',
+        message: 'Máy chủ chưa cấu hình KEY_POOL_ADMIN_PIN.',
+      });
+      return;
+    }
+
+    const bodyPin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    const headerPin = typeof req.headers['x-key-pool-pin'] === 'string' ? req.headers['x-key-pool-pin'].trim() : '';
+    const providedPin = bodyPin || headerPin;
+
+    if (!providedPin || !timingSafePinMatches(providedPin, configuredPin)) {
+      const fail = limiter.recordPinFailure(ip);
+      auditLogger.log({
+        action: 'ADMIN_LOGIN',
+        ip,
+        result: fail.locked ? 'locked' : 'denied',
+        detail: fail.locked ? `locked_count=${fail.lockoutCount}` : `remaining=${fail.remainingAttempts}`,
+      });
+      if (fail.locked) {
+        res.setHeader('Retry-After', String(fail.retryAfterSec));
+        res.status(429).json({
+          error: 'PIN_LOCKED',
+          retryAfterSec: fail.retryAfterSec,
+          lockedUntil: fail.lockedUntil,
+          message: `Sai PIN 5 lần liên tiếp. IP tạm khóa ${Math.ceil(fail.retryAfterSec / 60)} phút.`,
+        });
+        return;
+      }
+      res.status(403).json({
+        error: 'INVALID_PIN',
+        remainingAttempts: fail.remainingAttempts,
+        message: `Mã PIN quản trị không chính xác (còn ${fail.remainingAttempts} lần thử trước khi tạm khóa).`,
+      });
+      return;
+    }
+
+    limiter.recordPinSuccess(ip);
+    const session = issueAdminSessionToken(configuredPin);
+    auditLogger.log({
+      action: 'ADMIN_LOGIN',
+      ip,
+      result: 'success',
+    });
+    res.json({
+      ok: true,
+      token: session.token,
+      expiresAt: session.expiresAt,
+      ttlMs: ADMIN_SESSION_TTL_MS,
+    });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    auditLogger.log({
+      action: 'ADMIN_LOGOUT',
+      ip: getClientIp(req),
+      result: 'success',
+    });
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/audit-logs', (req, res) => {
+    if (!requireKeyPoolWriteAccess(req, res, 'ADMIN_AUDIT_READ')) return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      entries: auditLogger.readRecent(100),
+    });
   });
 
   // ─── NHÓM ROUTE QUẢN LÝ KHO KHÓA GEMINI (/api/key-pool/*) ───────────────────
@@ -875,18 +1086,66 @@ export function registerApiRoutes(app: express.Express) {
   app.get('/api/key-pool', (req, res) => {
     const sec = getRequestSecurityContext(req);
     res.setHeader('Cache-Control', 'no-store');
+    if (sec.tokenVerified) {
+      auditLogger.log({
+        action: 'KEY_POOL_READ_FULL',
+        ip: getClientIp(req),
+        result: 'success',
+      });
+    }
     res.json(
       keyPoolManager.getPublicSnapshot({
         isReadOnly: sec.isReadOnly,
         isSharedOrigin: sec.isSharedOrigin,
         adminPinRequired: sec.adminPinRequired,
         hasAdminPinConfigured: sec.hasAdminPinConfigured,
+        redactDetails: sec.isReadOnly,
+        adminSessionExpiresAt: sec.adminSessionExpiresAt,
       }),
     );
   });
 
+  app.post('/api/key-pool/rotate-master-secret', (req, res) => {
+    if (!requireKeyPoolWriteAccess(req, res, 'KEY_POOL_ROTATE_MASTER_SECRET')) return;
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const { newSecret } = (req.body ?? {}) as { newSecret?: unknown };
+      if (typeof newSecret !== 'string' || newSecret.trim().length < 12) {
+        res.status(400).json({
+          error: 'INVALID_SECRET',
+          message: 'Bí mật chủ mới phải có ít nhất 12 ký tự.',
+        });
+        return;
+      }
+      const result = keyPoolManager.rotateMasterSecret(newSecret);
+      auditLogger.log({
+        action: 'KEY_POOL_ROTATE_MASTER_SECRET',
+        ip: getClientIp(req),
+        result: 'success',
+        detail: `rotated=${result.rotatedCount}`,
+      });
+      res.json({
+        ok: true,
+        rotatedCount: result.rotatedCount,
+        backupCreated: Boolean(result.backupPath),
+      });
+    } catch (err) {
+      auditLogger.log({
+        action: 'KEY_POOL_ROTATE_MASTER_SECRET',
+        ip: getClientIp(req),
+        result: 'error',
+        detail: keyPoolManager.sanitize(err),
+      });
+      res.status(400).json({
+        error: 'ROTATE_MASTER_SECRET_FAILED',
+        message: keyPoolManager.sanitize(err),
+      });
+    }
+  });
+
   app.post('/api/key-pool/preview', (req, res) => {
-    if (!requireKeyPoolWriteAccess(req, res)) return;
+    if (!requireKeyPoolWriteAccess(req, res, 'KEY_POOL_PREVIEW')) return;
+    auditLogger.log({ action: 'KEY_POOL_PREVIEW', ip: getClientIp(req), result: 'success' });
     try {
       const { rawInput, labelPrefix } = req.body as {
         rawInput?: string;
@@ -907,7 +1166,8 @@ export function registerApiRoutes(app: express.Express) {
   });
 
   app.post('/api/key-pool/import', (req, res) => {
-    if (!requireKeyPoolWriteAccess(req, res)) return;
+    if (!requireKeyPoolWriteAccess(req, res, 'KEY_POOL_IMPORT')) return;
+    auditLogger.log({ action: 'KEY_POOL_IMPORT', ip: getClientIp(req), result: 'success' });
     try {
       const { previewSessionId } = req.body as { previewSessionId?: string };
       if (!previewSessionId) {
@@ -934,7 +1194,8 @@ export function registerApiRoutes(app: express.Express) {
   });
 
   app.post('/api/key-pool/sync-env', (req, res) => {
-    if (!requireKeyPoolWriteAccess(req, res)) return;
+    if (!requireKeyPoolWriteAccess(req, res, 'KEY_POOL_SYNC_ENV')) return;
+    auditLogger.log({ action: 'KEY_POOL_SYNC_ENV', ip: getClientIp(req), result: 'success' });
     const added = keyPoolManager.bootstrapFromEnv(true);
     const sec = getRequestSecurityContext(req);
     res.json({
@@ -949,7 +1210,8 @@ export function registerApiRoutes(app: express.Express) {
   });
 
   app.delete('/api/key-pool/:id', (req, res) => {
-    if (!requireKeyPoolWriteAccess(req, res)) return;
+    if (!requireKeyPoolWriteAccess(req, res, 'KEY_POOL_DELETE')) return;
+    auditLogger.log({ action: 'KEY_POOL_DELETE', ip: getClientIp(req), result: 'success', detail: `id=${req.params.id}` });
     const deleted = keyPoolManager.deleteKey(req.params.id);
     if (!deleted) {
       res.status(404).json({ error: 'NOT_FOUND', message: 'Không tìm thấy khóa cần xóa.' });
@@ -968,7 +1230,8 @@ export function registerApiRoutes(app: express.Express) {
   });
 
   app.post('/api/key-pool/:id/reactivate', (req, res) => {
-    if (!requireKeyPoolWriteAccess(req, res)) return;
+    if (!requireKeyPoolWriteAccess(req, res, 'KEY_POOL_REACTIVATE')) return;
+    auditLogger.log({ action: 'KEY_POOL_REACTIVATE', ip: getClientIp(req), result: 'success', detail: `id=${req.params.id}` });
     const ok = keyPoolManager.reactivateKey(req.params.id);
     if (!ok) {
       res.status(404).json({ error: 'NOT_FOUND', message: 'Không tìm thấy khóa cần kích hoạt lại.' });
@@ -987,7 +1250,8 @@ export function registerApiRoutes(app: express.Express) {
   });
 
   app.post('/api/key-pool/:id/test', async (req, res) => {
-    if (!requireKeyPoolWriteAccess(req, res)) return;
+    if (!requireKeyPoolWriteAccess(req, res, 'KEY_POOL_TEST')) return;
+    auditLogger.log({ action: 'KEY_POOL_TEST', ip: getClientIp(req), result: 'success', detail: `id=${req.params.id}` });
     try {
       const requestedModel =
         typeof req.body?.model === 'string' && req.body.model.trim()
@@ -1019,7 +1283,8 @@ export function registerApiRoutes(app: express.Express) {
   });
 
   app.put('/api/key-pool/models', (req, res) => {
-    if (!requireKeyPoolWriteAccess(req, res)) return;
+    if (!requireKeyPoolWriteAccess(req, res, 'KEY_POOL_MODELS_UPDATE')) return;
+    auditLogger.log({ action: 'KEY_POOL_MODELS_UPDATE', ip: getClientIp(req), result: 'success' });
     try {
       const { defaultModel, fallbackModel, customSupportedModels } = req.body as {
         defaultModel?: string;
@@ -1050,7 +1315,8 @@ export function registerApiRoutes(app: express.Express) {
   });
 
   app.post('/api/key-pool/backup/export', (req, res) => {
-    if (!requireKeyPoolWriteAccess(req, res)) return;
+    if (!requireKeyPoolWriteAccess(req, res, 'KEY_POOL_BACKUP_EXPORT')) return;
+    auditLogger.log({ action: 'KEY_POOL_BACKUP_EXPORT', ip: getClientIp(req), result: 'success' });
     res.setHeader('Cache-Control', 'no-store');
     try {
       const { passphrase } = (req.body ?? {}) as { passphrase?: unknown };
@@ -1068,7 +1334,8 @@ export function registerApiRoutes(app: express.Express) {
   });
 
   app.post('/api/key-pool/backup/import', (req, res) => {
-    if (!requireKeyPoolWriteAccess(req, res)) return;
+    if (!requireKeyPoolWriteAccess(req, res, 'KEY_POOL_BACKUP_IMPORT')) return;
+    auditLogger.log({ action: 'KEY_POOL_BACKUP_IMPORT', ip: getClientIp(req), result: 'success' });
     res.setHeader('Cache-Control', 'no-store');
     try {
       const { backup, passphrase } = (req.body ?? {}) as {
@@ -1116,6 +1383,7 @@ export function registerApiRoutes(app: express.Express) {
 
   // POST /api/interpret-period — Gemini AI interpretation strictly grounded on deterministic YunxianPeriodContext
   app.post('/api/interpret-period', async (req, res) => {
+    if (!enforceAiRateLimit(req, res, 'chapter', limiter)) return;
     const { chart, periodContext, completedChapterWords, completedSectionIds } = req.body as {
       chart?: ZiweiChart;
       periodContext?: YunxianPeriodContext;
@@ -1448,6 +1716,7 @@ export function registerApiRoutes(app: express.Express) {
 
   // POST /api/interpret-dossier-section — Sinh từng chương Hồ Sơ Toàn Diện qua KeyPool & SSE
   app.post('/api/interpret-dossier-section', async (req, res) => {
+    if (!enforceAiRateLimit(req, res, 'chapter', limiter)) return;
     const validated = validateDossierSectionInput(req.body as InterpretDossierSectionBody);
     if (!validated.ok) {
       res.status(400).json({
@@ -1969,6 +2238,7 @@ export function registerApiRoutes(app: express.Express) {
 
   // POST /api/interpret-chat — Chat Hỏi Đáp Chuyên Sâu (Stateless server, ghim dữ kiện lá số)
   app.post('/api/interpret-chat', async (req, res) => {
+    if (!enforceAiRateLimit(req, res, 'chat', limiter)) return;
     const validated = validateExplanationChatInput(req.body as InterpretChatBody);
     if (!validated.ok) {
       res.status(400).json({
@@ -2124,6 +2394,7 @@ export function registerApiRoutes(app: express.Express) {
 
   // POST /api/chat-question-suggestions — Sinh 3 gợi ý câu hỏi theo nội dung chương (1.7.0, JSON, không SSE)
   app.post('/api/chat-question-suggestions', async (req, res) => {
+    if (!enforceAiRateLimit(req, res, 'chat', limiter)) return;
     const validated = validateChatQuestionSuggestionsInput(
       req.body as ChatQuestionSuggestionsBody,
     );
@@ -2276,6 +2547,7 @@ export function registerApiRoutes(app: express.Express) {
 
   // POST /api/interpret — SSE streaming Zi Wei Dou Shu interpretation in Vietnamese
   app.post('/api/interpret', async (req, res) => {
+    if (!enforceAiRateLimit(req, res, 'chapter', limiter)) return;
     applySseHeaders(res);
 
     const { chart, topic = 'overall', question } = req.body as {
@@ -2392,6 +2664,7 @@ Hãy trình bày bài luận giải bằng tiếng Việt chuẩn mực, rõ rà
 
   // POST /api/heming — SSE streaming Synastry / Compatibility interpretation in Vietnamese
   app.post('/api/heming', async (req, res) => {
+    if (!enforceAiRateLimit(req, res, 'heming', limiter)) return;
     const { chartA, chartB } = req.body as {
       chartA?: ZiweiChart;
       chartB?: ZiweiChart;
@@ -2542,12 +2815,13 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const listenHost = isPublicDeployment() ? '127.0.0.1' : '0.0.0.0';
+  app.listen(PORT, listenHost, () => {
     const diag = keyPoolManager.getDiagnostics();
     console.log(
       `[Startup Diagnostic] GEMINI_API_KEY present: ${diag.envSecretPresent} (length: ${diag.geminiApiKeyLength}) | KeyPool total=${diag.totalKeys} ready=${diag.readyKeys} defaultModel=${diag.defaultModel} fallbackModel=${diag.fallbackModel}`,
     );
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
+    console.log(`Server running on http://${listenHost}:${PORT}`);
   });
 }
 

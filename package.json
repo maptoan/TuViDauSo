@@ -1,7 +1,7 @@
 {
   "name": "tu-vi-thien-ky",
   "private": true,
-  "version": "1.11.2",
+  "version": "1.12.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -22,7 +22,8 @@
     "verify:yunxian": "tsx scripts/verify-yunxian.ts",
     "verify:library": "tsx scripts/verify-chart-library.ts",
     "verify:kb": "tsx scripts/verify-knowledge-base.ts",
-    "verify:all": "npm run verify:key-pool && npm run verify:dossier-context && npm run verify:dossier-ui && npm run verify:yunxian && npm run verify:library && npm run verify:kb"
+    "verify:security": "tsx scripts/verify-security.ts",
+    "verify:all": "npm run verify:key-pool && npm run verify:dossier-context && npm run verify:dossier-ui && npm run verify:yunxian && npm run verify:library && npm run verify:kb && npm run verify:security"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",

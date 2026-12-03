@@ -685,6 +685,16 @@ export function saveDossierSectionToCache(
   chapterId: DossierChapterId,
   chapterState: DossierChapterState,
 ): boolean {
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window.localStorage?.getItem('ziwei_privacy_no_history_v1') === '1'
+    ) {
+      return false;
+    }
+  } catch {
+    // ignore storage errors
+  }
   const isCompleted = chapterState.status === 'completed' && Boolean(chapterState.text?.trim());
   const isIncomplete =
     chapterState.status === 'incomplete' && Boolean(chapterState.incompleteText?.trim());

@@ -255,6 +255,8 @@ export class KeyPoolManager {
     isSharedOrigin: boolean;
     adminPinRequired: boolean;
     hasAdminPinConfigured: boolean;
+    redactDetails?: boolean;
+    adminSessionExpiresAt?: number | null;
   }): KeyPoolPublicSnapshot {
     const now = Date.now();
     this.allocator.sweep(now);
@@ -298,6 +300,7 @@ export class KeyPoolManager {
     });
 
     const diag = this.getDiagnostics();
+    const redacted = Boolean(context.redactDetails);
 
     return {
       serverNow: now,
@@ -305,8 +308,8 @@ export class KeyPoolManager {
       isSharedOrigin: context.isSharedOrigin,
       adminPinRequired: context.adminPinRequired,
       hasAdminPinConfigured: context.hasAdminPinConfigured,
-      envSecretPresent: diag.envSecretPresent,
-      envSecretActiveInPool: diag.envSecretActiveInPool,
+      envSecretPresent: redacted ? false : diag.envSecretPresent,
+      envSecretActiveInPool: redacted ? false : diag.envSecretActiveInPool,
       modelConfig: {
         ...this.state.modelConfig,
         profiles: this.mergeProfiles(this.state.modelConfig.profiles),
@@ -317,8 +320,34 @@ export class KeyPoolManager {
         cooldown: diag.cooldownKeys,
         disabled: diag.disabledKeys,
       },
-      keys,
-      recentLogs: [...this.state.recentLogs].reverse(),
+      keys: redacted ? [] : keys,
+      recentLogs: redacted ? [] : [...this.state.recentLogs].reverse(),
+      adminSessionExpiresAt: redacted ? null : (context.adminSessionExpiresAt ?? null),
+      anomalyAlerts: redacted ? [] : this.allocator.getAnomalyAlerts(),
+    };
+  }
+
+  public getAnomalyAlerts() {
+    return this.allocator.getAnomalyAlerts();
+  }
+
+  public verifySecretDecryptsPoolFile(secret: string) {
+    return this.store.verifySecretDecryptsPoolFile(secret);
+  }
+
+  public rotateMasterSecret(newSecret: string): {
+    rotatedCount: number;
+    backupPath: string | null;
+  } {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    const res = this.store.rotateMasterSecret(newSecret, this.state);
+    this.state.keys = res.nextKeys;
+    return {
+      rotatedCount: res.rotatedCount,
+      backupPath: res.backupPath,
     };
   }
 
