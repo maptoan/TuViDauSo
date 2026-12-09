@@ -251,6 +251,19 @@ runCheck("B6-fix2: Vietnamese number words and numbered heading exclusion", () =
   assert.equal(res.violations.length, 0, "Expected 0 clarity violations, got: " + JSON.stringify(res.violations));
 });
 
+
+runCheck("B6-fix3: action verb rèn luyện, numbered heading N. <Title>:, multiline Căn cứ, bold-only heading", () => {
+  const text = [
+    "**Quản trị tư duy và sức khỏe:**",
+    "1. Quản trị tư duy: Đương số nên rèn luyện thể chất 30 phút mỗi ngày để giữ sức khỏe.",
+    "Căn cứ:",
+    "Cung Mệnh có áp lực nhưng cần giữ tâm tĩnh và kỷ luật.",
+    "",
+    "Đương số nên ghi lịch khám sức khỏe 6 tháng một lần.",
+  ].join("\n");
+  const res = lintClarity(text);
+  assert.equal(res.violations.length, 0, "Expected 0 clarity violations, got: " + JSON.stringify(res.violations));
+});
 console.log("\nSummary: " + passCount + " PASS, " + failCount + " FAIL");
 if (failCount > 0) {
   process.exit(1);

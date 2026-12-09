@@ -4529,8 +4529,9 @@ runTest("[1.10.2 · TEST-31] T5 chọn bản length_in_range và trọng số th
 await runAsyncTest("[1.10.2 · TEST-32] T6 lượt trích dẫn riêng sau vòng lặp (ma trận kích hoạt & chấp nhận)", async () => {
   const chart = buildAn1995ChartForTest();
   const entry = retrieveKnowledgeForDossierSection(chart, "palaces_core").entries[0];
-  const validPalaces = chart.palaces.filter((pl) => ['Mệnh Cung', 'Quan Lộc', 'Tài Bạch', 'Thiên Di'].includes(translatePalaceName(pl.name))).map((pl) => `${formatCanonicalPalaceHeading(pl, { chart, onlyCurrentAndNextDaXian: true })}\n**Ổn định.**\nNhờ Tử Vi nên cung vững.`).join("\n\n") + "\n\n";
-  const pad = Array.from({ length: 1010 }, (_, i) => (i + 1) % 20 === 0 ? `chữ${i}.\n\n` : `chữ${i}`).join(" ") + ".";
+  const validPalaces = chart.palaces.filter((pl) => ['Mệnh Cung', 'Quan Lộc', 'Tài Bạch', 'Thiên Di'].includes(translatePalaceName(pl.name))).map((pl) => `${formatCanonicalPalaceHeading(pl, { chart, onlyCurrentAndNextDaXian: true })}\n**Ổn định.**\nCung này vững vàng nhờ Tử Vi tọa thủ tại bản cung.`).join("\n\n") + "\n\n";
+  const pad = Array.from({ length: 63 }, (_, i) => `Đương số ghi hạn chót việc số ${i + 1} và kiểm tra sổ sách trong ${(i % 7) + 1} ngày.${(i + 1) % 2 === 0 ? "\n\n" : " "}`).join("");
+  const mockWords32 = countAuditWords(`${validPalaces}${pad}`);
 
   // 1) Được trích dẫn và giữ style -> nhận
   let calls1 = 0;
@@ -4540,8 +4541,8 @@ await runAsyncTest("[1.10.2 · TEST-32] T6 lượt trích dẫn riêng sau vòng
     allowedEntries: [entry],
     verifyOptions: { chart, sectionId: "palaces_core", chapterMode: "palace_group" },
     chapterMode: "palace_group",
-    expectedMinWords: 900,
-    expectedMaxWords: 1100,
+    expectedMinWords: mockWords32 - 50,
+    expectedMaxWords: mockWords32 + 50,
     maxRetries: 1,
     executeAttempt: async ({ attemptIndex }) => {
       calls1 += 1;
@@ -4565,8 +4566,8 @@ await runAsyncTest("[1.10.2 · TEST-32] T6 lượt trích dẫn riêng sau vòng
     allowedEntries: [entry],
     verifyOptions: { chart, sectionId: "palaces_core", chapterMode: "palace_group" },
     chapterMode: "palace_group",
-    expectedMinWords: 900,
-    expectedMaxWords: 1100,
+    expectedMinWords: mockWords32 - 50,
+    expectedMaxWords: mockWords32 + 50,
     maxRetries: 1,
     executeAttempt: async ({ attemptIndex }) => {
       calls2 += 1;

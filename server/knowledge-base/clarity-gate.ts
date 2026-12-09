@@ -173,6 +173,7 @@ function maskProtectedRegions(nfcText: string, properNames?: string[]): MaskedTe
   // 6. Dòng Căn cứ / Căn cứ ngắn
   maskPattern(/^(?:Căn cứ|Căn cứ ngắn):[^\n]*/gmu);
   // 7. Can Chi
+  maskPattern(/^(?:Căn cứ|Căn cứ ngắn):[ \t]*\r?\n(?:[^\r\n]+\r?\n?)*/gmu);
   maskPattern(CAN_CHI_RE);
   // 8. Tên riêng đương số/địa danh
   if (properNames && properNames.length > 0) {
@@ -283,10 +284,19 @@ interface ExtractedSentence {
   isKhuyenLine: boolean;
 }
 
+function stripNumberedHeadingPrefix(sent: string): string {
+  const m = /^\d+\.\s+([^:\n]+):(?:\s*(.*))?$/su.exec(sent.trim());
+  if (!m) return sent;
+  const titleWords = m[1].trim().split(/\s+/).filter(Boolean);
+  if (titleWords.length === 0 || titleWords.length > 8) return sent;
+  return (m[2] ?? "").trim();
+}
+
 function extractProseSentences(nfcText: string): ExtractedSentence[] {
   const lines = nfcText.split(/\r?\n/);
   const result: ExtractedSentence[] = [];
   let paraBuf: string[] = [];
+  let skipCanCuBlock = false;
 
   const flushPara = () => {
     if (paraBuf.length === 0) return;
@@ -310,8 +320,10 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
       )
       .filter(Boolean);
     for (const p of parts) {
+      const cleaned = stripNumberedHeadingPrefix(p);
+      if (!cleaned) continue;
       result.push({
-        text: p,
+        text: cleaned,
         lineText: p,
         isConclusionLine: false,
         isKhuyenLine: false,
@@ -322,11 +334,21 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
   for (const raw of lines) {
     const s = raw.trim();
     if (!s) {
+      skipCanCuBlock = false;
       flushPara();
+      continue;
+    }
+    if (skipCanCuBlock) {
+      continue;
+    }
+    if (/^(?:Căn cứ|Căn cứ ngắn):\s*$/iu.test(s)) {
+      flushPara();
+      skipCanCuBlock = true;
       continue;
     }
     if (
       /^#{1,6}\s/.test(s) ||
+      /^\*\*[^*\n]+\*\*:?\s*$/u.test(s) ||
       /^\d+\.\s*Cung\s+/iu.test(s) ||
       (/^\d+\.\s+/.test(s) && s.split(/\s+/).length <= 10 && ![".", "!", "?", "…"].includes(s.slice(-1))) ||
       /^\|/.test(s) ||
@@ -369,7 +391,9 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
     }
     if (/^(?:[-*•]|\d+\.)\s+/.test(s)) {
       flushPara();
-      const bulletBody = s.replace(/^(?:[-*•]|\d+\.)\s+/, "").trim();
+      const strippedHeading = stripNumberedHeadingPrefix(s);
+      const bulletBody = strippedHeading === s ? s.replace(/^(?:[-*•]|\d+\.)\s+/, "").trim() : strippedHeading;
+      if (!bulletBody) continue;
       const parts = bulletBody
         .replace(/(\d)\.(\d)/g, "\uE004DEC_$1_$2\uE005")
         .split(/[.!?…]+/)

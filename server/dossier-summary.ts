@@ -182,6 +182,7 @@ export function buildDossierSummaryPrompt(params: {
           '2. KHÔNG KHẲNG ĐỊNH KỸ THUẬT MỚI: Chỉ tổng hợp, cô đọng lại các kết luận, sao, cung, Tứ Hóa và nhận định ĐÃ CÓ trong 8 chương nguồn bên dưới. CẤM tự suy diễn thêm sao, cung hoặc luận điểm kỹ thuật mới chưa xuất hiện ở chương nguồn.',
           '3. TRÍCH DẪN KẾ THỪA: Nếu giữ lại luận điểm có mã nguồn [Nguồn: ...] hoặc [KB:...] từ chương nguồn thì kế thừa đúng mã đó, tuyệt đối không bịa mã mới.',
           '4. KỲ MỨC 0: KHÔNG viết dòng Kỳ Đại Hạn hay nhãn [Tứ Hóa Đại Hạn Kỳ...] trong Kết Luận Nhanh.',
+          '6. ĐỊNH DẠNG CĂN CỨ: Dòng Căn cứ viết trọn trên một dòng bắt đầu bằng "Căn cứ:", không xuống dòng giữa chừng.',
           '5. CẤU TRÚC: Trình bày theo các đề mục đánh số "N. <Trọng tâm>: ...", nói đời sống trước, kết mỗi mục bằng "Tóm lại:" hoặc "Khuyên:" (<= 40 từ). ' + canCuRule,
         ].join("\n")
       : [
@@ -349,6 +350,79 @@ export async function convergeDossierSummaryBand(params: {
       : DOSSIER_V3_WORD_BANDS.chapter_8;
   let currentText = applyCl00Normalize(params.normalizeBody(params.initialText)).text;
   let currentAudit = auditDossierSummaryText(currentText, params.chapters, params.kind);
+
+  // Việc 5 (B6-fix3): Pha sửa CL theo câu (tối đa 2 vòng) trước hội tụ dải
+  for (let clRound = 1; clRound <= 2 && currentAudit.clarityIssueCount > 0; clRound += 1) {
+    const clRes = lintClarity(currentText, {
+      sectionId: params.kind === 'qc' ? 'quick_conclusion' : 'horizon_10y',
+    });
+    const seenSents = new Set<string>();
+    const targets: Array<{ sentence: string; rule: string; reason: string }> = [];
+    for (const v of clRes.violations) {
+      const sKey = v.sentence.trim();
+      if (!sKey || seenSents.has(sKey)) continue;
+      seenSents.add(sKey);
+      targets.push({ sentence: sKey, rule: v.rule, reason: v.reason });
+      if (targets.length >= 12) break;
+    }
+    if (targets.length === 0) break;
+
+    const clPrompt = [
+      '[SỬA CÂU RÕ NGHĨA (CL) — ' + (params.kind === 'qc' ? 'Kết Luận Nhanh (QC)' : 'Chương 8 (Checklist)') + ']:',
+      'Hãy viết lại CHỈ các câu trượt cổng rõ nghĩa dưới đây theo đúng chuẩn:',
+      '- Dùng động từ hành vi cụ thể kèm đối tượng đời sống, số/ngày hoặc mốc thời gian cụ thể.',
+      '- Giữ nguyên 100% token dữ kiện: số, ngày, tên sao/cung, độ sáng, Tứ Hóa và thẻ [Nguồn: ...] / [KB:...].',
+      '- Mỗi câu tư vấn <= 35 từ (mỗi vế dòng Khuyên <= 20 từ).',
+      '- Trả về đúng thứ tự theo định dạng [1] ..., [2] ...:',
+      '',
+      ...targets.map((t, idx) => '[' + (idx + 1) + '] (' + t.rule + ': ' + t.reason + ') ' + t.sentence),
+    ].join('\n');
+
+    const rawClRewrite = await params.generateRewrite(clPrompt, params.systemInstruction);
+    if (!rawClRewrite || !rawClRewrite.trim()) continue;
+
+    const cleanedCl = rawClRewrite.replace(/^```[a-zA-Z]*\s*|```$/g, '').trim();
+    const lineItems = new Map<number, string>();
+    const itemRe = /^\[(\d+)\]\s*(.+)$/gm;
+    let match: RegExpExecArray | null;
+    while ((match = itemRe.exec(cleanedCl)) !== null) {
+      const idxNum = Number(match[1]);
+      const body = match[2].trim();
+      if (idxNum >= 1 && idxNum <= targets.length && body) {
+        lineItems.set(idxNum, body);
+      }
+    }
+    if (lineItems.size === 0) continue;
+
+    let candidateRaw = currentText;
+    let replacedAny = false;
+    for (let i = 0; i < targets.length; i += 1) {
+      const rep = lineItems.get(i + 1);
+      if (!rep) continue;
+      const orig = targets[i].sentence;
+      if (candidateRaw.includes(orig)) {
+        candidateRaw = candidateRaw.replace(orig, rep);
+        replacedAny = true;
+      }
+    }
+    if (!replacedAny) continue;
+
+    const candText = applyCl00Normalize(params.normalizeBody(candidateRaw)).text;
+    const candAudit = auditDossierSummaryText(candText, params.chapters, params.kind);
+    const checklistOk =
+      params.kind !== 'checklist' ||
+      (candAudit.checklistViolations <= currentAudit.checklistViolations &&
+        countNumberedChecklistItems(candText) >= countNumberedChecklistItems(currentText));
+    if (
+      candAudit.clarityIssueCount < currentAudit.clarityIssueCount &&
+      candAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
+      candAudit.kyViolations <= currentAudit.kyViolations &&
+      checklistOk
+    ) {
+      currentText = candText;
+      currentAudit = candAudit;
+    }
+  }
 
   if (currentAudit.wordCount >= band.min && currentAudit.wordCount <= band.max) {
     return { text: currentText, audit: currentAudit };
