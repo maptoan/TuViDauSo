@@ -1710,6 +1710,7 @@ export function auditChapterStyle(
     longSentenceCount === 0 &&
     longBulletCount === 0 &&
     !isTooShort &&
+    !isTooLong &&
     ch7HuaViolations === 0 &&
     ch7Hua.tableYears.length === 0 &&
     !ch7R04Failed &&
@@ -1798,7 +1799,7 @@ export function buildStyleRetryAddendum(
       .map((o) => o.palace + ": thiếu " + o.missingItem)
       .join("; ");
     issues.push(
-      "- Cổng chống bỏ sót dữ kiện cứng (1.4) phát hiện thiếu: " + sampleOm + ". Bổ sung đầy đủ vào thân bài hoặc dòng Căn cứ.",
+      "- Cổng chống bỏ sót dữ kiện cứng (1.4) phát hiện thiếu: " + sampleOm + ". Bổ sung đầy đủ vào thân bài hoặc dòng Căn cứ (độ sáng ghi ngay sau tên sao trong dòng Căn cứ theo 4 mức thế mạnh/khá/trung bình/thế yếu; Can Chi ghi trong tiêu đề mục dạng Cung X (Can Chi); sao chính tinh thiếu thì nêu tên sao trong dòng Căn cứ của cung đó).",
     );
   }
   if (audit.ch8ChecklistViolations.length > 0) {
@@ -1978,7 +1979,7 @@ export function buildStyleRetryAddendum(
     );
   }
   if (
-    (audit.isTooShort || audit.isTooLong) &&
+    audit.isTooShort &&
     typeof options?.expectedMinWords === "number" &&
     typeof options?.expectedMaxWords === "number"
   ) {
@@ -2002,6 +2003,15 @@ export function buildStyleRetryAddendum(
     }
     issues.push(
       `- Độ dài chương hiện tại ${audit.wordCount} từ, cần điều chỉnh về khoảng ${options.expectedMinWords}–${options.expectedMaxWords} từ${guidance}`,
+    );
+  }
+  if (audit.isTooLong && typeof options?.expectedMaxWords === "number") {
+    issues.push(
+      "- Độ dài chương hiện tại " +
+        audit.wordCount +
+        " từ, vượt trần " +
+        options.expectedMaxWords +
+        " từ: rút gọn xuống không vượt trần, ưu tiên cắt câu lặp và phân tích sao thừa, giữ đủ dữ kiện cứng 1.4, dòng Căn cứ và dòng Tóm lại/Khuyên.",
     );
   }
   if (issues.length === 0) return "";

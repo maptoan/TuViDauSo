@@ -1565,8 +1565,17 @@ export function registerApiRoutes(
     }
 
     const periodSectionId = resolvePeriodSectionId(periodContext);
-    const periodExpectedMinWords = 1000;
-    const periodExpectedMaxWords = 1300;
+    const isLiunianPeriod = periodContext.mode === 'liunian';
+    const dynYears = getDossierDynamicYears();
+    const isNextYearPeriod =
+      isLiunianPeriod &&
+      (periodContext.periodId === 'liunian_' + dynYears.nextYear ||
+        periodContext.cacheKey?.endsWith('__liunian_' + dynYears.nextYear));
+    const periodBand = isNextYearPeriod
+      ? DOSSIER_V3_WORD_BANDS.chapter_6
+      : DOSSIER_V3_WORD_BANDS.chapter_5;
+    const periodExpectedMinWords = isLiunianPeriod ? periodBand.min : 1000;
+    const periodExpectedMaxWords = isLiunianPeriod ? periodBand.max : 1300;
     const projectedTotalWords = computeProjectedTotalWords(
       completedChapterWords,
       completedSectionIds,
