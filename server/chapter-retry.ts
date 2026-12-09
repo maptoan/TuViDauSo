@@ -84,7 +84,8 @@ export type ChapterRetryReason =
   | "citations+critical_flags+style"
   | "opening_rewrite"
   | "long_sentence_rewrite"
-  | "clarity_sentence_rewrite";
+  | "clarity_sentence_rewrite"
+  | "band_converge";
 
 export interface ChapterAttemptResult<TMeta = unknown> {
   rawText: string;
@@ -2793,6 +2794,138 @@ export async function generateWithRetry<TMeta = unknown>(
         `[Y5] Hết trần mở rộng cuối (${params.verifyOptions.sectionId ?? params.chapterMode}): giữ bản tốt nhất ${chosenStyleAudit.wordCount} từ (tổng=${totalAfter}, valid=${y5ValidCalls}, netErr=${y5NetworkErrors}).`,
       );
       expansionRejections.push(`Y5:hết trần giữ bản ${chosenStyleAudit.wordCount} từ`);
+    }
+  }
+
+  // B6-fix2: Pha hội tụ dải từ (sau vòng sửa chính và pha sửa CL theo câu, áp cho cả chương thường và period)
+  const bandMin = params.expectedMinWords;
+  const bandMax = params.expectedMaxWords;
+  const bandDistance = (wc: number): number => {
+    if (typeof bandMin === "number" && wc < bandMin) return bandMin - wc;
+    if (typeof bandMax === "number" && wc > bandMax) return wc - bandMax;
+    return 0;
+  };
+  if (
+    styleEnabled &&
+    chosenStyleAudit &&
+    (typeof bandMin === "number" || typeof bandMax === "number") &&
+    bandDistance(chosenStyleAudit.wordCount) > 0 &&
+    llmCallCount < MAX_CHAPTER_LLM_CALLS &&
+    !(params.isAborted?.() ?? false)
+  ) {
+    const bandTarget =
+      typeof bandMin === "number" && typeof bandMax === "number"
+        ? Math.round((bandMin + bandMax) / 2)
+        : typeof bandMin === "number"
+          ? bandMin + 50
+          : Math.max(100, (bandMax as number) - 50);
+    const bandLabel =
+      (typeof bandMin === "number" ? String(bandMin) : "?") +
+      "–" +
+      (typeof bandMax === "number" ? String(bandMax) : "?");
+    let bandConvergeAcceptedAny = false;
+    const bandMaxTries = Math.min(3, MAX_CHAPTER_LLM_CALLS - llmCallCount);
+
+    for (let bcTry = 1; bcTry <= bandMaxTries; bcTry += 1) {
+      const currentWords = chosenStyleAudit.wordCount;
+      const currentDist = bandDistance(currentWords);
+      if (currentDist === 0 || llmCallCount >= MAX_CHAPTER_LLM_CALLS || (params.isAborted?.() ?? false)) {
+        break;
+      }
+      const isTooLong = typeof bandMax === "number" && currentWords > bandMax;
+      const bcPromptLines = isTooLong
+        ? [
+            "[HỘI TỤ DẢI TỪ — RÚT GỌN VỀ TRỌNG TÂM DẢI (" + (params.verifyOptions.sectionId ?? params.chapterMode) + ")]:",
+            "Bản thảo hiện có " + currentWords + " từ, vượt trần dải [" + bandLabel + "] từ. Hãy rút gọn về trọng tâm " + bandTarget + " từ (trong khung [" + bandLabel + "]).",
+            "QUY TẮC BẮT BUỘC:",
+            "- GIỮ NGUYÊN các dòng Căn cứ / Căn cứ ngắn / Tóm lại / Khuyên và toàn bộ dữ kiện cứng ([Nguồn: ...], can-chi, năm/tuổi/số, tên sao, tên cung, độ sáng, Tứ Hóa).",
+            "- Cắt câu lặp ý và phần phân tích sao thừa; giữ nguyên cấu trúc đề mục.",
+            "- Mỗi câu tư vấn <= 35 từ (mỗi vế dòng Khuyên <= 20 từ); số lượng và thời lượng viết dạng chữ số.",
+            "",
+            "--- BẢN THẢO HIỆN TẠI ---",
+            chosenBodyText,
+          ]
+        : [
+            "[HỘI TỤ DẢI TỪ — BỔ SUNG ĐẠT DẢI (" + (params.verifyOptions.sectionId ?? params.chapterMode) + ")]:",
+            "Bản thảo hiện có " + currentWords + " từ, thấp hơn sàn dải [" + bandLabel + "] từ. Hãy bổ sung chi tiết đời sống theo từng mục để đạt trọng tâm " + bandTarget + " từ (trong khung [" + bandLabel + "]).",
+            "QUY TẮC BẮT BUỘC:",
+            "- Bổ sung chi tiết đời sống cụ thể theo từng mục (hành vi thực tế, mốc thời gian, con số cụ thể viết dạng chữ số).",
+            "- GIỮ NGUYÊN toàn bộ đề mục, các dòng Căn cứ / Căn cứ ngắn / Tóm lại / Khuyên và mọi dữ kiện cứng ([Nguồn: ...], can-chi, năm/tuổi/số, tên sao, tên cung, độ sáng, Tứ Hóa).",
+            "- KHÔNG tự suy diễn sao/Tứ Hóa mới ngoài dữ kiện hiện có; mỗi câu tư vấn <= 35 từ (mỗi vế dòng Khuyên <= 20 từ).",
+            "",
+            "--- BẢN THẢO HIỆN TẠI ---",
+            chosenBodyText,
+          ];
+
+      const bcAttemptIdx = llmCallCount;
+      llmCallCount += 1;
+      params.onRetrying?.({
+        attemptIndex: bcAttemptIdx,
+        reason: "band_converge",
+        retryingForCitations: false,
+        retryingForFlags: false,
+        retryingForStyle: true,
+        message: "Đang hội tụ dải từ (" + currentWords + " -> " + bandTarget + " từ)...",
+      });
+
+      let bcAttempt: ChapterAttemptResult<TMeta>;
+      try {
+        bcAttempt = await params.executeAttempt({
+          prompt: bcPromptLines.join("\n"),
+          attemptIndex: bcAttemptIdx,
+          reason: "band_converge",
+        });
+      } catch (err) {
+        bcAttempt = { rawText: "", wasInterrupted: true, error: err };
+      }
+
+      if (params.isAborted?.() ?? false) break;
+      if (bcAttempt.wasInterrupted || bcAttempt.error !== undefined || !bcAttempt.rawText.trim()) {
+        continue;
+      }
+
+      const cleanedBc = stripRewriteFences(bcAttempt.rawText);
+      const bcTransformed = transform(cleanedBc);
+      const bcNormalizedText = splitLongBulletsR02(splitLongSentencesR02(bcTransformed.bodyText));
+      const bcAudit = verifyAcademicCitationsAndClaims(
+        bcNormalizedText,
+        params.allowedEntries,
+        params.verifyOptions,
+      );
+      const bcWordCount = countAuditWords(bcNormalizedText);
+      attemptWordCounts.push(bcWordCount);
+      const bcStyleAudit = auditChapterStyle(bcNormalizedText, styleAuditOptions);
+
+      const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
+      const prevCritCodes = new Set(prevCrit.map((f) => f.code));
+      const newCrit = bcAudit.auditFlags.filter((f) => f.severity === "critical");
+      const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
+      const nextDist = bandDistance(bcStyleAudit.wordCount);
+      if (nextDist >= currentDist || bcAudit.validCitationIds.length < chosenAudit.validCitationIds.length) break;
+
+      if (
+        nextDist < currentDist &&
+        !hasNewCritCode &&
+        newCrit.length <= prevCrit.length &&
+        bcStyleAudit.clarityViolations.length <= chosenStyleAudit.clarityViolations.length &&
+        bcStyleAudit.omissionViolations.length <= chosenStyleAudit.omissionViolations.length &&
+        bcAudit.validCitationIds.length >= chosenAudit.validCitationIds.length
+      ) {
+        chosenBodyText = bcNormalizedText;
+        chosenMeta = bcAttempt.meta ?? chosenMeta;
+        chosenAudit = bcAudit;
+        chosenStyleAudit = bcStyleAudit;
+        chosenWordCount = bcWordCount;
+        chosenNormalizedChanged = Boolean(bcTransformed.bodyChangedByNormalization);
+        replacedFromInitial = true;
+        pendingAddendumToStream = "";
+        bandConvergeAcceptedAny = true;
+      }
+    }
+
+    if (bandConvergeAcceptedAny) {
+      retryCount += 1;
+      retryReasons.push("band_converge");
     }
   }
 

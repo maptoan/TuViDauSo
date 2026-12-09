@@ -328,6 +328,7 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
     if (
       /^#{1,6}\s/.test(s) ||
       /^\d+\.\s*Cung\s+/iu.test(s) ||
+      (/^\d+\.\s+/.test(s) && s.split(/\s+/).length <= 10 && ![".", "!", "?", "…"].includes(s.slice(-1))) ||
       /^\|/.test(s) ||
       /^(?:Căn cứ|Căn cứ ngắn):/iu.test(s) ||
       /^##\s*Phụ lục\s+B[1-4]\b/iu.test(s)
@@ -431,8 +432,24 @@ export function classifyAdvisorySentences(
   return out;
 }
 
-const CONCRETE_TIME_OR_NUM_RE =
-  /(?:\d+|một\s+(?:ngày|tuần|tháng|năm|lần|giờ|việc)|hôm nay|tuần này|tháng này|trong tuần|trong ngày|cuối tuần|cuối tháng|mỗi ngày|hàng ngày|hàng tuần|cụ thể)/iu;
+const VI_NUMBER_WORD_SRC =
+  "(?<!\\p{L})(?:một trăm|hai trăm|năm trăm|mười lăm|hai mươi|ba mươi|bốn mươi|năm mươi|sáu mươi|bảy mươi|tám mươi|chín mươi|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)(?!\\p{L})";
+const NUM_OR_VI_WORD_SRC = "(?:\\d+|" + VI_NUMBER_WORD_SRC + ")";
+const DURATION_UNIT_SRC = "(?:phút|giờ|ngày|tuần|tháng|năm|lần)";
+const MONEY_UNIT_SRC = "(?:triệu|tỷ|nghìn|đồng|%)";
+
+const CONCRETE_TIME_OR_NUM_RE = new RegExp(
+  "(?:\\d+|" +
+    VI_NUMBER_WORD_SRC +
+    "\\s*(?:" +
+    DURATION_UNIT_SRC +
+    "|" +
+    MONEY_UNIT_SRC +
+    "|việc)|(?:trên|dưới)\\s+" +
+    NUM_OR_VI_WORD_SRC +
+    "|hôm nay|tuần này|tháng này|trong tuần|trong ngày|cuối tuần|cuối tháng|mỗi ngày|hàng ngày|hàng tuần|cụ thể)",
+  "iu",
+);
 
 function hasConcreteObject(text: string): boolean {
   if (CL_LIFE_DOMAIN_NOUNS.some((n) => hasWordMatch(text, n))) return true;
@@ -481,14 +498,38 @@ const DOC_CHECK_ITEMS: readonly string[] = [
   "người liên quan",
 ];
 
-const HEALTH_DURATION_RE =
-  /(?:\d+\s*(?:phút|giờ|lần|ngày|tuần|tháng)|mỗi\s+(?:ngày|tuần|sáng|tối)|hàng\s+(?:ngày|tuần)|tùy sức khỏe|theo hướng dẫn bác sĩ)/iu;
+const HEALTH_DURATION_RE = new RegExp(
+  "(?:" +
+    NUM_OR_VI_WORD_SRC +
+    "\\s*" +
+    DURATION_UNIT_SRC +
+    "|mỗi\\s+(?:ngày|tuần|sáng|tối)|hàng\\s+(?:ngày|tuần)|tùy sức khỏe|theo hướng dẫn bác sĩ)",
+  "iu",
+);
 
-const CL04_CRITERION_RE =
-  /(?:\d+\s*(?:ngày|tuần|tháng|năm|giờ|phút|triệu|tỷ|nghìn|đồng|%)|hạn chót|trong\s+(?:ngày|tuần|tháng|một ngày)|người liên quan|bằng văn bản|ghi ngày|ghi hạn)/iu;
+const CL04_CRITERION_RE = new RegExp(
+  "(?:" +
+    NUM_OR_VI_WORD_SRC +
+    "\\s*(?:" +
+    DURATION_UNIT_SRC +
+    "|" +
+    MONEY_UNIT_SRC +
+    ")|hạn chót|trong\\s+(?:ngày|tuần|tháng|một ngày)|người liên quan|bằng văn bản|ghi ngày|ghi hạn)",
+  "iu",
+);
 
-const CL07_ANCHOR_RE =
-  /(?:\d+|so với|hơn\s+(?:trước|năm|tháng|tuần|kỳ|mức)|từ\s+\d+|đến\s+\d+|trên\s+\d+|dưới\s+\d+|một\s+(?:ngày|tuần|tháng|năm|lần|giờ))/iu;
+const CL07_ANCHOR_RE = new RegExp(
+  "(?:\\d+|so với|hơn\\s+(?:trước|năm|tháng|tuần|kỳ|mức)|(?:từ|đến|trên|dưới)\\s+" +
+    NUM_OR_VI_WORD_SRC +
+    "|" +
+    VI_NUMBER_WORD_SRC +
+    "\\s*(?:" +
+    DURATION_UNIT_SRC +
+    "|" +
+    MONEY_UNIT_SRC +
+    "))",
+  "iu",
+);
 
 export function lintClarity(
   text: string,

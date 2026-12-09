@@ -91,13 +91,33 @@ async function postSse(path: string, body: unknown): Promise<{ text: string; met
 async function genWithRetry(path: string, body: unknown, label: string) {
   for (let attempt = 1; attempt <= 4; attempt++) {
     const r = await postSse(path, body);
-    if (!r.error || !/429|503|TPM_GUARD|cooldown/i.test(r.error)) return r;
+    if (!r.error || !/429|503|TPM_GUARD|cooldown|terminated|TypeError|fetch failed/i.test(r.error)) return r;
     const m = /"minRemainingCooldownSec":\s*(\d+)/.exec(r.error);
     const waitSec = (m ? Number(m[1]) : 20) + 8;
     console.log(`[${label}] retry ${attempt} after ${waitSec}s (${r.error.slice(0, 80)})`);
     await new Promise((res) => setTimeout(res, waitSec * 1000));
   }
   return postSse(path, body);
+}
+
+async function postJsonRetry(path: string, body: unknown, label: string) {
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const r = await postJson(path, body);
+    if (r.status !== 429 && r.status !== 503) return r;
+    const m = /"minRemainingCooldownSec":\s*(\d+)/.exec(r.text ?? '');
+    const waitSec = (m ? Number(m[1]) : 20) + 8;
+    console.log(`[${label}] retry ${attempt} after ${waitSec}s (HTTP ${r.status})`);
+    await new Promise((res) => setTimeout(res, waitSec * 1000));
+  }
+  return postJson(path, body);
+}
+
+function stripTail(text: string): string {
+  const marker = '*Lưu ý: Nội dung tham khảo';
+  const i = text.indexOf(marker);
+  if (i < 0) return text;
+  const lineEnd = text.indexOf('\n', i);
+  return lineEnd < 0 ? text : text.slice(0, lineEnd);
 }
 
 async function importKeys(): Promise<void> {
@@ -150,12 +170,12 @@ async function runChart(key: string): Promise<void> {
   const summaryId = (c: ChapterResult) =>
     c.id === 'period_current' ? `year_${dyn.currentYear}` : c.id === 'period_next' ? `year_${dyn.nextYear}` : c.id;
   const src7 = chapters.map((c) => ({ id: summaryId(c), text: c.text }));
-  const chk = await postJson('/api/interpret-dossier-summary', { chart, chapters: src7, kind: 'checklist' });
+  const chk = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src7, kind: 'checklist' }, 'checklist');
   const ch8: ChapterResult = { id: 'horizon_10y', title: 'Việc Nên Làm và Điều Cần Nhớ', text: chk.json?.text ?? '', words: countWords(chk.json?.text ?? ''), meta: chk.json?.audit ?? null, error: chk.status === 200 ? undefined : `HTTP ${chk.status}: ${chk.text.slice(0, 200)}` };
   push(ch8);
 
   const src8 = chapters.map((c) => ({ id: summaryId(c), text: c.text }));
-  const qcRes = await postJson('/api/interpret-dossier-summary', { chart, chapters: src8, kind: 'qc' });
+  const qcRes = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src8, kind: 'qc' }, 'qc');
   const qc: ChapterResult = { id: 'quick_conclusion', title: 'Kết Luận Nhanh', text: qcRes.json?.text ?? '', words: countWords(qcRes.json?.text ?? ''), meta: qcRes.json?.audit ?? null, error: qcRes.status === 200 ? undefined : `HTTP ${qcRes.status}: ${qcRes.text.slice(0, 200)}` };
   console.log(`[${key}] quick_conclusion: ${qc.words} words err=${qc.error ?? '-'}`);
 
@@ -177,21 +197,39 @@ async function runChart(key: string): Promise<void> {
     appendixMd].join('\n');
   writeFileSync(`${OUT_DIR}/${key}.md`, md);
 
-  // Gates
-  const mainText = [qc.text, ...chapters.map((c) => c.text)].join('\n');
+  // Gates — mirror server audit options (body only, net word count)
+  const AUDIT_CFG: Record<string, { sectionId: string; chapterMode: string; bandKey: string }> = {
+    quick_conclusion: { sectionId: 'quick_conclusion', chapterMode: 'overview', bandKey: 'quick_conclusion' },
+    chapter_overview: { sectionId: 'chapter_overview', chapterMode: 'overview', bandKey: 'chapter_1' },
+    palaces_core: { sectionId: 'palaces_core', chapterMode: 'palace_group', bandKey: 'chapter_2' },
+    palaces_family: { sectionId: 'palaces_family', chapterMode: 'palace_group', bandKey: 'chapter_3' },
+    palaces_social_health: { sectionId: 'palaces_social_health', chapterMode: 'palace_group', bandKey: 'chapter_4' },
+    period_current: { sectionId: `year_${dyn.currentYear}`, chapterMode: 'period', bandKey: 'chapter_5' },
+    period_next: { sectionId: `year_${dyn.nextYear}`, chapterMode: 'period', bandKey: 'chapter_6' },
+    horizon_5y: { sectionId: 'horizon_5y', chapterMode: 'horizon', bandKey: 'chapter_7' },
+    horizon_10y: { sectionId: 'horizon_10y', chapterMode: 'horizon', bandKey: 'chapter_8' },
+  };
+  const mainText = [qc.text, ...chapters.map((c) => stripTail(c.text))].join('\n');
   const audits: Record<string, any> = {};
+  let totalNet = 0;
   for (const c of [qc, ...chapters]) {
     try {
-      const a: any = auditChapterStyle(c.text, { sectionId: c.id, chart } as any);
+      const cfg = AUDIT_CFG[c.id];
+      const band = (DOSSIER_V3_WORD_BANDS as any)[cfg.bandKey];
+      const a: any = auditChapterStyle(stripTail(c.text), {
+        sectionId: cfg.sectionId, chapterMode: cfg.chapterMode,
+        expectedMinWords: band.min, expectedMaxWords: band.max, chart,
+      } as any);
+      totalNet += a.wordCount;
       audits[c.id] = {
-        words: c.words,
-        band: (DOSSIER_V3_WORD_BANDS as any)[c.id === 'quick_conclusion' ? 'quick_conclusion' : c.id] ?? null,
+        words: a.wordCount, rawWords: c.words, band,
+        inBand: a.wordCount >= band.min && a.wordCount <= band.max,
         r01: a.r01Violations, r02: (a.longSentenceCount ?? 0) + (a.longBulletSentenceCount ?? 0),
-        ky: a.kyLabelViolations, tuHoa: a.tuHoaViolations,
+        ky: a.kyLinesS3?.length ?? 0, kyLabel: a.kyLabelViolations, tuHoa: a.tuHoaViolations,
         clarity: (a.clarityViolations ?? []).map((v: any) => ({ rule: v.rule, sentence: String(v.sentence ?? '').slice(0, 160) })),
         clarityWarnings: (a.clarityWarnings ?? []).length,
-        omission: a.omissionViolations ?? a.missingHardFacts ?? null,
-        passed: a.passed,
+        omission: a.omissionViolations ?? null,
+        passed: a.passed, styleScore: a.styleScore,
       };
     } catch (e: any) {
       audits[c.id] = { words: c.words, auditError: String(e?.message ?? e).slice(0, 200) };
@@ -208,7 +246,7 @@ async function runChart(key: string): Promise<void> {
     if (JSON.stringify(got) === JSON.stringify(exp)) b2ok++;
   }
   const result = {
-    chart: key, dyn, totalMainWords: countWords(mainText),
+    chart: key, dyn, totalMainWords: totalNet,
     chapters: chapters.map((c) => ({ id: c.id, words: c.words, error: c.error ?? null })),
     qc: { words: qc.words, error: qc.error ?? null },
     audits, b2MachineOk: b2ok, appendixStatus: app.status,

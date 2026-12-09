@@ -14,7 +14,7 @@ import { DOSSIER_V3_WORD_BANDS } from '../src/lib/dossier-v3/word-bands.ts';
 import { CAN_CU_MAX_WORDS, CAN_CU_PREFIX, CAN_CU_SYNTAX_SPEC } from '../src/lib/dossier-v3/can-cu-syntax.ts';
 import { BRIGHTNESS_4_LEVELS } from '../src/lib/dossier-v3/brightness-map.ts';
 import { CL00_REPLACEMENTS } from '../src/lib/dossier-v3/cl-dictionaries.ts';
-import { lintClarity } from './knowledge-base/clarity-gate.ts';
+import { applyCl00Normalize, lintClarity } from './knowledge-base/clarity-gate.ts';
 import {
   extractKyLinesS3,
   extractKySentencesForLabelAudit,
@@ -142,6 +142,8 @@ function buildSummaryClGuidance(): string {
     ...lines,
     '   - Mỗi câu tư vấn phải có động từ hành vi + tân ngữ cụ thể (không viết lời khuyên chung chung).',
     '   - Câu chứa cặp đối lập phải nêu tiêu chí phân tách rõ ràng (hạn chót, con số, người liên quan).',
+    '   - Câu khuyên tối đa 35 từ; mỗi vế của dòng "Khuyên:" ngăn bởi dấu chấm phẩy tối đa 20 từ.',
+    '   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).',
   ].join("\n");
 }
 
@@ -320,4 +322,94 @@ export function auditDossierSummaryText(
     kyViolations,
     checklistViolations,
   };
+}
+
+function distanceToSummaryBand(wordCount: number, min: number, max: number): number {
+  if (wordCount < min) return min - wordCount;
+  if (wordCount > max) return wordCount - max;
+  return 0;
+}
+
+function countNumberedChecklistItems(text: string): number {
+  const matches = text.match(/^\s*\d+\.\s+/gm);
+  return matches ? matches.length : 0;
+}
+
+export async function convergeDossierSummaryBand(params: {
+  initialText: string;
+  chapters: ReadonlyArray<{ id: string; text: string }>;
+  kind: DossierSummaryKind;
+  systemInstruction: string;
+  normalizeBody: (raw: string) => string;
+  generateRewrite: (prompt: string, systemInstruction: string) => Promise<string | null>;
+}): Promise<{ text: string; audit: SummaryAuditResult }> {
+  const band =
+    params.kind === 'qc'
+      ? DOSSIER_V3_WORD_BANDS.quick_conclusion
+      : DOSSIER_V3_WORD_BANDS.chapter_8;
+  let currentText = applyCl00Normalize(params.normalizeBody(params.initialText)).text;
+  let currentAudit = auditDossierSummaryText(currentText, params.chapters, params.kind);
+
+  if (currentAudit.wordCount >= band.min && currentAudit.wordCount <= band.max) {
+    return { text: currentText, audit: currentAudit };
+  }
+
+  const maxTries = 2;
+  for (let i = 1; i <= maxTries; i += 1) {
+    const currentDist = distanceToSummaryBand(currentAudit.wordCount, band.min, band.max);
+    if (currentDist === 0) break;
+
+    const isTooLong = currentAudit.wordCount > band.max;
+    const label = params.kind === 'qc' ? 'Kết Luận Nhanh (QC)' : 'Chương 8 (Checklist Hành Động)';
+    const rewritePrompt = isTooLong
+      ? [
+          '[HỘI TỤ DẢI TỪ — RÚT GỌN ' + label + ']:',
+          'Văn bản hiện có ' + currentAudit.wordCount + ' từ, vượt trần ' + band.max + ' từ. Hãy rút gọn về trọng tâm ' + band.mid + ' từ (trong khung ' + band.min + '–' + band.max + ' từ).',
+          'QUY TẮC BẮT BUỘC:',
+          '- GIỮ NGUYÊN các dòng Căn cứ / Tóm lại / Khuyên, mọi thẻ [Nguồn: ...] / [KB:...], và không thêm sao/cung/Tứ Hóa mới.',
+          params.kind === 'checklist'
+            ? '- GIỮ ĐỦ tất cả các mục checklist đánh số "N. ..." hiện có, không làm mất mục nào.'
+            : '- Giữ đủ các trọng tâm tổng hợp và không thêm dòng Kỳ Đại Hạn.',
+          '- Cắt câu lặp ý và giải thích dài dòng; câu khuyên <= 35 từ (mỗi vế dòng Khuyên <= 20 từ); số lượng/thời lượng viết dạng chữ số.',
+          '',
+          '--- BẢN HIỆN TẠI ---',
+          currentText,
+        ].join('\n')
+      : [
+          '[HỘI TỤ DẢI TỪ — BỔ SUNG ' + label + ']:',
+          'Văn bản hiện có ' + currentAudit.wordCount + ' từ, thấp hơn sàn ' + band.min + ' từ. Hãy bổ sung chi tiết đời sống cụ thể theo từng mục để đạt trọng tâm ' + band.mid + ' từ (trong khung ' + band.min + '–' + band.max + ' từ).',
+          'QUY TẮC BẮT BUỘC:',
+          '- Bổ sung hành vi thực tế, mốc thời gian và con số cụ thể viết dạng chữ số từ các chương nguồn.',
+          '- GIỮ NGUYÊN các mục đánh số, các dòng Căn cứ / Tóm lại / Khuyên và không thêm sao/cung/Tứ Hóa ngoài chương nguồn.',
+          '- Câu khuyên <= 35 từ (mỗi vế dòng Khuyên <= 20 từ).',
+          '',
+          '--- BẢN HIỆN TẠI ---',
+          currentText,
+        ].join('\n');
+
+    const rawRewrite = await params.generateRewrite(rewritePrompt, params.systemInstruction);
+    if (!rawRewrite || !rawRewrite.trim()) continue;
+
+    const candText = applyCl00Normalize(params.normalizeBody(rawRewrite)).text;
+    const candAudit = auditDossierSummaryText(candText, params.chapters, params.kind);
+    const nextDist = distanceToSummaryBand(candAudit.wordCount, band.min, band.max);
+
+    const checklistPreserved =
+      params.kind !== 'checklist' ||
+      (candAudit.checklistViolations <= currentAudit.checklistViolations &&
+        countNumberedChecklistItems(candText) >= countNumberedChecklistItems(currentText));
+
+    if (
+      nextDist < currentDist &&
+      candAudit.clarityIssueCount <= currentAudit.clarityIssueCount &&
+      candAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
+      candAudit.kyViolations <= currentAudit.kyViolations &&
+      checklistPreserved
+    ) {
+      currentText = candText;
+      currentAudit = candAudit;
+    }
+  }
+
+  return { text: currentText, audit: currentAudit };
 }

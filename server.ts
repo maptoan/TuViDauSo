@@ -84,6 +84,7 @@ import { computeDossierSourceHash } from './src/lib/dossier-v3/migration.ts';
 import {
   auditDossierSummaryText,
   buildDossierSummaryPrompt,
+  convergeDossierSummaryBand,
   validateDossierSummaryInput,
   type DossierSummaryRequestBody,
 } from './server/dossier-summary.ts';
@@ -475,6 +476,8 @@ function buildCl00PromptGuidance(): string {
     "   - Mỗi câu tư vấn phải có động từ hành vi + tân ngữ cụ thể (không viết lời khuyên chung chung).",
     "   - Câu chứa cặp đối lập (quyết ngay/chờ, lớn/nhỏ, nhanh/chắc chắn, thuận/vướng) phải nêu tiêu chí phân tách rõ ràng (hạn chót, ngày/tuần, người liên quan, con số).",
     "   - Câu mô tả xu hướng phải nêu biểu hiện quan sát được trong đời sống thực tế.",
+    "   - Câu khuyên tối đa 35 từ; mỗi vế của dòng \"Khuyên:\" ngăn bởi dấu chấm phẩy tối đa 20 từ.",
+    "   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).",
     "   - Câu mẫu đạt cổng: \"" + CL_GATE_SAMPLE_SENTENCE + "\"",
   ].join("\n");
 }
@@ -2478,15 +2481,37 @@ export function registerApiRoutes(
         return;
       }
 
-      const normalizedText = applyCl00Normalize(
-        normalizeChapterBody(accumulatedText),
-      ).text;
       const sourceHash = computeDossierSourceHash(validated.chapters);
-      const audit = auditDossierSummaryText(
-        normalizedText,
-        validated.chapters,
-        validated.kind,
-      );
+      const { text: normalizedText, audit } = await convergeDossierSummaryBand({
+        initialText: accumulatedText,
+        chapters: validated.chapters,
+        kind: validated.kind,
+        systemInstruction,
+        normalizeBody: normalizeChapterBody,
+        generateRewrite: async (rewritePrompt, sysInst) => {
+          if (abortController.signal.aborted) return null;
+          let rewriteAcc = '';
+          let rewriteInterrupted = false;
+          try {
+            await keyPoolManager.executeStream({
+              prompt: rewritePrompt,
+              systemInstruction: sysInst,
+              signal: abortController.signal,
+              onChunk: (chunkText) => {
+                const safe = sanitizeLayer3AOnly(chunkText);
+                if (safe) rewriteAcc += safe;
+              },
+              onInterrupted: () => {
+                rewriteInterrupted = true;
+              },
+            });
+          } catch {
+            return null;
+          }
+          if (rewriteInterrupted || !rewriteAcc.trim()) return null;
+          return rewriteAcc;
+        },
+      });
 
       res.setHeader('Cache-Control', 'no-store');
       res.json({

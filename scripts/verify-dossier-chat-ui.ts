@@ -2063,7 +2063,7 @@ await runAsyncTest('[BRIEF 1.5.7 · ĐK-157-P02/P03] Luồng SSE A2: thắng ở
     assert.equal(rWinPeriod.status, 200);
     const rawWinPeriod = await rWinPeriod.text();
     const evWinPeriod = parseSseEvents(rawWinPeriod);
-    assert.equal(callIndex, 2);
+    assert.ok(callIndex >= 2, "P02: period Pass 2 + optional band_converge >= 2 calls");
     const replaceEvPeriod = evWinPeriod.find((e) => typeof e.replaceChapterText === 'string');
     assert.ok(replaceEvPeriod);
     assert.ok(
@@ -3909,7 +3909,7 @@ runTest('[1.10.0 · TEST-24a] auditChapterStyle & chooseBetterAudit (R-01 lead-i
     expectedMaxWords: 8,
   });
   assert.equal(netAuditLong.isTooLong, true);
-  assert.equal(netAuditLong.passed, true);
+  assert.equal(netAuditLong.passed, false);
 
   const dTiebreak = chooseBetterAudit(makeAudit(['NH-1']), makeAudit(['NH-2']), words100, words100, {
     firstStyleScore: 0,
@@ -6223,7 +6223,7 @@ await runAsyncTest("[1.10.6 · TEST-52] Y4 phi tinh từ, Y5 dự trữ ngân s�
     expectedMaxWords: 1000,
   });
   assert.equal(overNormal.isTooLong, true);
-  assert.equal(overNormal.passed, true, "Over cap is warning, not hard fail");
+  assert.equal(overNormal.passed, false, "Over cap is hard fail under v3 band gate (Goi B)");
   assert.ok(overNormal.styleScore >= 1, "overPenalty must contribute to styleScore");
 
   const overHeavy = auditChapterStyle(mkSents(65), {

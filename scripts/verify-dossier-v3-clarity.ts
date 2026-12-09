@@ -240,6 +240,17 @@ runCheck("Mutation spot-check for omission gate 1.4", () => {
   assert.equal(disabledAudit.omissionViolations.length, 0, "Omission gate must NOT trigger when disabled");
 });
 
+runCheck("B6-fix2: Vietnamese number words and numbered heading exclusion", () => {
+  const text = [
+    "3. Điểm Cần Lưu Ý & Trục Xung Chiếu",
+    "Đương số nên đi bộ và dành ba mươi phút mỗi ngày để giữ sức khỏe.",
+    "Nên đi khám sáu tháng một lần theo lịch hẹn phòng khám.",
+    "Khoản chi trên mười triệu đồng cần ghi ngày và người liên quan vào sổ.",
+  ].join("\n");
+  const res = lintClarity(text);
+  assert.equal(res.violations.length, 0, "Expected 0 clarity violations, got: " + JSON.stringify(res.violations));
+});
+
 console.log("\nSummary: " + passCount + " PASS, " + failCount + " FAIL");
 if (failCount > 0) {
   process.exit(1);
