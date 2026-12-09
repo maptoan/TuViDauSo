@@ -19,6 +19,7 @@
     "verify:key-pool": "tsx scripts/verify-key-pool.ts",
     "verify:dossier-context": "tsx scripts/verify-dossier-context.ts",
     "verify:dossier-ui": "tsx scripts/verify-dossier-chat-ui.ts",
+    "verify:dossier-v3-bands": "tsx scripts/verify-dossier-v3-bands.ts",
     "verify:yunxian": "tsx scripts/verify-yunxian.ts",
     "verify:library": "tsx scripts/verify-chart-library.ts",
     "verify:kb": "tsx scripts/verify-knowledge-base.ts",

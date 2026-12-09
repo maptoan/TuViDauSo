@@ -1,4 +1,5 @@
 import type { Palace, SiHua, ZiweiChart } from './types.ts';
+import { DOSSIER_V3_WORD_BANDS } from '../dossier-v3/word-bands.ts';
 import { PALACE_NAMES_ORDER, STAR_DESCRIPTIONS } from './constants.ts';
 import {
   detectSelfSihua,
@@ -34,6 +35,7 @@ import {
 } from './vi-i18n.ts';
 
 export type DossierSectionId =
+  | 'quick_conclusion'
   | 'chapter_overview'
   | 'palaces_core'
   | 'palaces_family'
@@ -42,6 +44,7 @@ export type DossierSectionId =
   | 'horizon_10y';
 
 export const VALID_DOSSIER_SECTION_IDS: readonly DossierSectionId[] = [
+  'quick_conclusion',
   'chapter_overview',
   'palaces_core',
   'palaces_family',
@@ -49,6 +52,26 @@ export const VALID_DOSSIER_SECTION_IDS: readonly DossierSectionId[] = [
   'horizon_5y',
   'horizon_10y',
 ];
+
+export interface DossierDynamicYears {
+  currentYear: number;
+  nextYear: number;
+  horizonStartYear: number;
+  horizonEndYear: number;
+}
+
+export function getDossierDynamicYears(referenceYear?: number): DossierDynamicYears {
+  const currentYear =
+    typeof referenceYear === "number" && Number.isInteger(referenceYear)
+      ? referenceYear
+      : new Date().getFullYear();
+  return {
+    currentYear,
+    nextYear: currentYear + 1,
+    horizonStartYear: currentYear + 2,
+    horizonEndYear: currentYear + 9,
+  };
+}
 
 export type PalaceGroupKey = 'core' | 'family' | 'social_health';
 
@@ -72,26 +95,25 @@ export const DOSSIER_PALACE_GROUPS: Record<PalaceGroupKey, DossierPalaceGroupSpe
   core: {
     key: 'core',
     sectionId: 'palaces_core',
-    titleVi: 'Nhóm 1 — Trục Cốt Lõi: Mệnh · Quan Lộc · Tài Bạch · Thiên Di',
-    subtitleVi: 'Bốn cung Tam Phương Tứ Chính quyết định bản ngã, sự nghiệp, tài chính và môi trường phát triển bên ngoài.',
-    palaceKeys: ['命', '官禄', '财帛', '迁移'],
+    titleVi: 'Chương 2 — Công Việc, Tiền Bạc và Di Chuyển: Quan Lộc · Tài Bạch (kèm Điền Trạch) · Thiên Di',
+    subtitleVi: 'Bốn cung sự nghiệp, tài chính, điền sản tích lũy (lồng trong Tài Bạch) và môi trường phát triển bên ngoài; Mệnh luận tại Chương 1.',
+    palaceKeys: ['官禄', '财帛', '田宅', '迁移'],
     aliases: {
-      '命': ['命宫', '命'],
       '官禄': ['官禄宫', '官禄'],
       '财帛': ['财帛宫', '财帛'],
+      '田宅': ['田宅宫', '田宅'],
       '迁移': ['迁移宫', '迁移'],
     },
   },
   family: {
     key: 'family',
     sectionId: 'palaces_family',
-    titleVi: 'Nhóm 2 — Trục Gia Đạo & Nội Lực: Phu Thê · Tử Nữ · Điền Trạch · Phúc Đức',
-    subtitleVi: 'Bốn cung nền tảng hôn nhân, con cái hậu duệ, tài sản tích lũy và phúc phần tinh thần.',
-    palaceKeys: ['夫妻', '子女', '田宅', '福德'],
+    titleVi: 'Chương 3 — Gia Đạo và Nội Lực: Phu Thê · Tử Nữ · Phúc Đức',
+    subtitleVi: 'Ba cung nền tảng hôn nhân, con cái hậu duệ và phúc phần nội lực tinh thần.',
+    palaceKeys: ['夫妻', '子女', '福德'],
     aliases: {
       '夫妻': ['夫妻宫', '夫妻'],
       '子女': ['子女宫', '子女'],
-      '田宅': ['田宅宫', '田宅'],
       '福德': ['福德宫', '福德'],
     },
   },
@@ -992,6 +1014,16 @@ export function buildMultiYearHorizonContext(
     }
   } else {
     detailLines.push(`• **Mốc chuyển giao Đại Hạn**: Không có chuyển Đại Hạn trong khoảng ${startYear}–${endYear}.`);
+    const firstGoverning = rows[0]?.governingDaXian;
+    if (firstGoverning && !firstGoverning.isPreDaXian) {
+      detailLines.push("• **Đại Hạn đang chạy trong cửa sổ**: " + firstGoverning.labelVi);
+      const nextDxIdx = firstGoverning.daXianIndex + 1;
+      if (nextDxIdx >= 0 && nextDxIdx < chart.daXians.length) {
+        const nextDx = chart.daXians[nextDxIdx];
+        const nextDxPal = chart.palaces.find((pl) => pl.branch === nextDx.palaceBranch) ?? chart.palaces[0];
+        detailLines.push("• **Định hướng Đại Hạn kế ngoài cửa sổ**: " + nextDx.startAge + "–" + nextDx.endAge + " tuổi tại " + translatePalaceName(nextDxPal.name));
+      }
+    }
   }
 
   for (const r of rows) {
@@ -1041,6 +1073,151 @@ export function periodCtxLabelDynStars(dynamicStars: PeriodDynamicStarItem[]): s
     .join(' · ');
 }
 
+export interface Chapter7YearGroup {
+  daXianIndex: number;
+  daXianLabelVi: string;
+  transitionYear?: number;
+  transitionDescriptionVi?: string;
+  rows: MultiYearHorizonRow[];
+}
+
+export interface Chapter7HorizonFactSheet {
+  startYear: number;
+  endYear: number;
+  horizon: MultiYearHorizonContext;
+  yearGroups: Chapter7YearGroup[];
+  runningDaXianVi: string;
+  nextDaXianOutsideWindowVi: string | null;
+  factSheetMarkdown: string;
+}
+
+export function buildChapter7HorizonFactSheetVi(
+  chart: ZiweiChart,
+  referenceYear?: number,
+): Chapter7HorizonFactSheet {
+  const { horizonStartYear, horizonEndYear } = getDossierDynamicYears(referenceYear);
+  const horizon = buildMultiYearHorizonContext(chart, horizonStartYear, horizonEndYear);
+
+  const transitionByYear = new Map<number, string>();
+  for (const tr of horizon.daXianTransitions) {
+    transitionByYear.set(tr.year, tr.descriptionVi);
+  }
+
+  const yearGroups: Chapter7YearGroup[] = [];
+  for (const row of horizon.rows) {
+    const dxIdx = row.governingDaXian.daXianIndex;
+    const prevGroup = yearGroups[yearGroups.length - 1];
+    if (!prevGroup || prevGroup.daXianIndex !== dxIdx) {
+      yearGroups.push({
+        daXianIndex: dxIdx,
+        daXianLabelVi: row.governingDaXian.labelVi,
+        transitionYear: row.isDaXianTransitionYear ? row.year : undefined,
+        transitionDescriptionVi: transitionByYear.get(row.year),
+        rows: [row],
+      });
+    } else {
+      prevGroup.rows.push(row);
+    }
+  }
+
+  const firstRow = horizon.rows[0];
+  const runningDaXianVi = firstRow ? firstRow.governingDaXian.labelVi : "Chưa xác định";
+  let nextDaXianOutsideWindowVi: string | null = null;
+  if (horizon.daXianTransitions.length === 0 && firstRow) {
+    const curDxIdx = firstRow.governingDaXian.daXianIndex;
+    const nextIdx = curDxIdx >= 0 ? curDxIdx + 1 : 0;
+    if (nextIdx >= 0 && nextIdx < chart.daXians.length) {
+      const nextDx = chart.daXians[nextIdx];
+      const nextYears = getDaXianYears(chart, nextIdx);
+      const nextYearsStr = nextYears.length > 0 ? (nextYears[0] + "–" + nextYears[nextYears.length - 1]) : "";
+      const nextPal = chart.palaces.find((pl) => pl.branch === nextDx.palaceBranch) ?? chart.palaces[0];
+      const nextPalName = translatePalaceName(nextPal.name);
+      const nextGanZhi = (VI_STEMS[nextPal.stem] ?? "") + " " + (VI_BRANCHES[nextPal.branch] ?? "");
+      nextDaXianOutsideWindowVi = "Đại Hạn kế tiếp ngoài cửa sổ: " + nextDx.startAge + "–" + nextDx.endAge + " tuổi (" + nextYearsStr + ") tại " + nextPalName + " (" + nextGanZhi + ")";
+    }
+  }
+
+  const mdLines: string[] = [
+    "**[DỮ KIỆN CHƯƠNG 7 — GIAI ĐOẠN " + horizonStartYear + "–" + horizonEndYear + "]**",
+    "• Đại Hạn mở đầu cửa sổ: " + runningDaXianVi,
+  ];
+  if (horizon.daXianTransitions.length > 0) {
+    mdLines.push("• Mốc chuyển Đại Hạn trong cửa sổ: " + horizon.daXianTransitions.map((t) => t.descriptionVi).join(" ; "));
+  } else {
+    mdLines.push("• Mốc chuyển Đại Hạn trong cửa sổ: Không có chuyển hạn trong " + horizonStartYear + "–" + horizonEndYear + ".");
+    if (nextDaXianOutsideWindowVi) {
+      mdLines.push("• " + nextDaXianOutsideWindowVi);
+    }
+  }
+  for (const grp of yearGroups) {
+    const yrRange = grp.rows.length > 0 ? (grp.rows[0].year + "–" + grp.rows[grp.rows.length - 1].year) : "";
+    mdLines.push("\n### Nhóm năm " + yrRange + " — " + grp.daXianLabelVi);
+    if (grp.transitionDescriptionVi) {
+      mdLines.push("• Mốc chuyển hạn: " + grp.transitionDescriptionVi);
+    }
+    for (const r of grp.rows) {
+      const siHuaShort = r.liuNianSiHua.allFour.map((s) => s.mutagenVi + ": " + s.starNameVi + " (" + s.natalPalaceNameVi + ")").join(" · ");
+      mdLines.push("- Năm " + r.year + " (" + r.lunarGanZhiVi + ", " + r.nominalAge + " tuổi) | Lưu Mệnh tại " + r.activatedPalace.natalPalaceNameVi + " (" + r.activatedPalace.branchVi + ") | " + siHuaShort);
+    }
+  }
+  mdLines.push("\n" + horizon.factSheetMarkdown);
+
+  return {
+    startYear: horizonStartYear,
+    endYear: horizonEndYear,
+    horizon,
+    yearGroups,
+    runningDaXianVi,
+    nextDaXianOutsideWindowVi,
+    factSheetMarkdown: mdLines.join("\n"),
+  };
+}
+
+export interface Chapter8ChecklistSourceSpec {
+  chapterOrder: number;
+  sectionId: string;
+  titleVi: string;
+  focusSummaryVi: string;
+}
+
+export interface Chapter8ChecklistFactSheet {
+  titleVi: string;
+  sourceChapters: readonly Chapter8ChecklistSourceSpec[];
+  factSheetMarkdown: string;
+}
+
+export function buildChapter8ChecklistFactSheetVi(
+  chart: ZiweiChart,
+  referenceYear?: number,
+): Chapter8ChecklistFactSheet {
+  const { currentYear, nextYear, horizonStartYear, horizonEndYear } = getDossierDynamicYears(referenceYear);
+  const sihuaInfo = getAllSiHuaTagsForChart(chart);
+  const sourceChapters: Chapter8ChecklistSourceSpec[] = [
+    { chapterOrder: 1, sectionId: "chapter_overview", titleVi: "Chương 1 — Tổng Quan Mệnh Cục", focusSummaryVi: "Mệnh, Thân, trục Phúc Đức và Tứ Hóa tiên thiên" },
+    { chapterOrder: 2, sectionId: "palaces_core", titleVi: "Chương 2 — Công Việc, Tiền Bạc và Di Chuyển", focusSummaryVi: "Quan Lộc, Tài Bạch (kèm Điền Trạch), Thiên Di" },
+    { chapterOrder: 3, sectionId: "palaces_family", titleVi: "Chương 3 — Gia Đạo và Nội Lực", focusSummaryVi: "Phu Thê, Tử Nữ, Phúc Đức" },
+    { chapterOrder: 4, sectionId: "palaces_social_health", titleVi: "Chương 4 — Quan Hệ và Sức Khỏe", focusSummaryVi: "Phụ Mẫu, Huynh Đệ + Giao Hữu, Tật Ách" },
+    { chapterOrder: 5, sectionId: "year_2026", titleVi: "Chương 5 — Vận Hạn Năm " + currentYear, focusSummaryVi: "Lưu Niên năm hiện tại (" + currentYear + ")" },
+    { chapterOrder: 6, sectionId: "year_2027", titleVi: "Chương 6 — Vận Hạn Năm " + nextYear, focusSummaryVi: "Lưu Niên năm kế (" + nextYear + ")" },
+    { chapterOrder: 7, sectionId: "horizon_5y", titleVi: "Chương 7 — Giai Đoạn " + horizonStartYear + "–" + horizonEndYear, focusSummaryVi: "Các năm +2..+9 và mốc chuyển Đại Hạn" },
+  ];
+
+  const lines: string[] = [
+    "**[NGUỒN CHECKLIST CHƯƠNG 8 — VIỆC NÊN LÀM VÀ ĐIỀU CẦN NHỚ]**",
+    "• Đại Hạn hiện tại: " + sihuaInfo.currentDaXianLabelVi,
+    "• Danh sách 7 chương nguồn cần tổng hợp thành hành động:",
+  ];
+  for (const src of sourceChapters) {
+    lines.push("- Ch." + src.chapterOrder + " (" + src.sectionId + "): " + src.titleVi + " — " + src.focusSummaryVi);
+  }
+
+  return {
+    titleVi: "Việc Nên Làm và Điều Cần Nhớ",
+    sourceChapters,
+    factSheetMarkdown: lines.join("\n"),
+  };
+}
+
 export interface DossierSectionContextResult {
   sectionId: DossierSectionId;
   titleVi: string;
@@ -1054,71 +1231,81 @@ export interface DossierSectionContextResult {
 export function buildDossierSectionFactSheetVi(
   chart: ZiweiChart,
   sectionId: DossierSectionId,
+  referenceYear?: number,
 ): DossierSectionContextResult {
   switch (sectionId) {
-    case 'chapter_overview': {
+    case "quick_conclusion": {
+      const ch8 = buildChapter8ChecklistFactSheetVi(chart, referenceYear);
+      return {
+        sectionId,
+        titleVi: "Kết Luận Nhanh",
+        factSheetMarkdown: ch8.factSheetMarkdown,
+        expectedMinWords: DOSSIER_V3_WORD_BANDS.quick_conclusion.min,
+        expectedMaxWords: DOSSIER_V3_WORD_BANDS.quick_conclusion.max,
+      };
+    }
+    case "chapter_overview": {
       const overview = buildNatalOverviewFactSheetVi(chart);
       return {
         sectionId,
         titleVi: overview.titleVi,
         factSheetMarkdown: overview.factSheetMarkdown,
-        expectedMinWords: 1000,
-        expectedMaxWords: 1150,
+        expectedMinWords: DOSSIER_V3_WORD_BANDS.chapter_1.min,
+        expectedMaxWords: DOSSIER_V3_WORD_BANDS.chapter_1.max,
       };
     }
-    case 'palaces_core': {
-      const grp = buildPalaceGroupFactSheetVi(chart, 'core');
+    case "palaces_core": {
+      const grp = buildPalaceGroupFactSheetVi(chart, "core");
       return {
         sectionId,
         titleVi: grp.groupTitleVi,
         factSheetMarkdown: grp.factSheetMarkdown,
-        expectedMinWords: 1000,
-        expectedMaxWords: 1100,
+        expectedMinWords: DOSSIER_V3_WORD_BANDS.chapter_2.min,
+        expectedMaxWords: DOSSIER_V3_WORD_BANDS.chapter_2.max,
         palaceNamesVi: grp.palaces.map((p) => p.natalPalaceNameVi),
       };
     }
-    case 'palaces_family': {
-      const grp = buildPalaceGroupFactSheetVi(chart, 'family');
+    case "palaces_family": {
+      const grp = buildPalaceGroupFactSheetVi(chart, "family");
       return {
         sectionId,
         titleVi: grp.groupTitleVi,
         factSheetMarkdown: grp.factSheetMarkdown,
-        expectedMinWords: 1000,
-        expectedMaxWords: 1100,
+        expectedMinWords: DOSSIER_V3_WORD_BANDS.chapter_3.min,
+        expectedMaxWords: DOSSIER_V3_WORD_BANDS.chapter_3.max,
         palaceNamesVi: grp.palaces.map((p) => p.natalPalaceNameVi),
       };
     }
-    case 'palaces_social_health': {
-      const grp = buildPalaceGroupFactSheetVi(chart, 'social_health');
+    case "palaces_social_health": {
+      const grp = buildPalaceGroupFactSheetVi(chart, "social_health");
       return {
         sectionId,
         titleVi: grp.groupTitleVi,
         factSheetMarkdown: grp.factSheetMarkdown,
-        expectedMinWords: 1000,
-        expectedMaxWords: 1100,
+        expectedMinWords: DOSSIER_V3_WORD_BANDS.chapter_4.min,
+        expectedMaxWords: DOSSIER_V3_WORD_BANDS.chapter_4.max,
         palaceNamesVi: grp.palaces.map((p) => p.natalPalaceNameVi),
       };
     }
-    case 'horizon_5y': {
-      const horizon = buildMultiYearHorizonContext(chart, 2026, 2030);
+    case "horizon_5y": {
+      const ch7 = buildChapter7HorizonFactSheetVi(chart, referenceYear);
       return {
         sectionId,
-        titleVi: 'Chiến Lược Trung Hạn 5 Năm (2026–2030)',
-        factSheetMarkdown: horizon.factSheetMarkdown,
-        expectedMinWords: 1700,
-        expectedMaxWords: 1900,
-        horizon,
+        titleVi: "Giai Đoạn Năm " + ch7.startYear + "–" + ch7.endYear + " và Mốc Chuyển Đại Hạn",
+        factSheetMarkdown: ch7.factSheetMarkdown,
+        expectedMinWords: DOSSIER_V3_WORD_BANDS.chapter_7.min,
+        expectedMaxWords: DOSSIER_V3_WORD_BANDS.chapter_7.max,
+        horizon: ch7.horizon,
       };
     }
-    case 'horizon_10y': {
-      const horizon = buildMultiYearHorizonContext(chart, 2026, 2035);
+    case "horizon_10y": {
+      const ch8 = buildChapter8ChecklistFactSheetVi(chart, referenceYear);
       return {
         sectionId,
-        titleVi: 'Đại Cục Tầm Nhìn 10 Năm (2026–2035)',
-        factSheetMarkdown: `${horizon.compactMatrixMarkdown}\n\n${horizon.factSheetMarkdown}`,
-        expectedMinWords: 1600,
-        expectedMaxWords: 1800,
-        horizon,
+        titleVi: ch8.titleVi,
+        factSheetMarkdown: ch8.factSheetMarkdown,
+        expectedMinWords: DOSSIER_V3_WORD_BANDS.chapter_8.min,
+        expectedMaxWords: DOSSIER_V3_WORD_BANDS.chapter_8.max,
       };
     }
   }
@@ -1127,43 +1314,45 @@ export function buildDossierSectionFactSheetVi(
 export function buildChatFactTableForContextVi(
   chart: ZiweiChart,
   options?: {
-    contextMode?: 'natal' | 'period' | 'heming';
+    contextMode?: "natal" | "period" | "heming";
     periodContext?: YunxianPeriodContext | null;
     chartB?: ZiweiChart | null;
     includeHorizonStart?: number;
     includeHorizonEnd?: number;
+    referenceYear?: number;
   },
 ): string {
   const sections: string[] = [];
   const sihuaInfo = getAllSiHuaTagsForChart(chart);
 
-  sections.push('=== TÓM TẮT LÁ SỐ BẢN MỆNH ===');
+  sections.push("=== TÓM TẮT LÁ SỐ BẢN MỆNH ===");
   sections.push(formatChartSummaryVi(chart));
-  sections.push('\n=== TỨ HÓA CÓ TIỀN TỐ TẦNG ===');
-  sections.push(sihuaInfo.natalTags.join('\n'));
-  sections.push(`Đại Hạn hiện tại: ${sihuaInfo.currentDaXianLabelVi}`);
+  sections.push("\n=== TỨ HÓA CÓ TIỀN TỐ TẦNG ===");
+  sections.push(sihuaInfo.natalTags.join("\n"));
+  sections.push("Đại Hạn hiện tại: " + sihuaInfo.currentDaXianLabelVi);
   if (sihuaInfo.daXianTags.length > 0) {
-    sections.push(sihuaInfo.daXianTags.join('\n'));
+    sections.push(sihuaInfo.daXianTags.join("\n"));
   }
 
   if (options?.periodContext) {
-    sections.push('\n=== NGỮ CẢNH KỲ HẠN ĐANG XEM ===');
+    sections.push("\n=== NGỮ CẢNH KỲ HẠN ĐANG XEM ===");
     sections.push(options.periodContext.factTableMarkdown);
   }
 
   if (options?.chartB) {
     const sihuaB = getAllSiHuaTagsForChart(options.chartB);
-    sections.push('\n=== LÁ SỐ ĐƯƠNG SỐ B (HỢP BÀN) ===');
+    sections.push("\n=== LÁ SỐ ĐƯƠNG SỐ B (HỢP BÀN) ===");
     sections.push(formatChartSummaryVi(options.chartB));
-    sections.push(sihuaB.natalTags.join('\n'));
+    sections.push(sihuaB.natalTags.join("\n"));
   }
 
-  const hStart = options?.includeHorizonStart ?? 2026;
-  const hEnd = options?.includeHorizonEnd ?? 2035;
+  const { currentYear } = getDossierDynamicYears(options?.referenceYear);
+  const hStart = options?.includeHorizonStart ?? currentYear;
+  const hEnd = options?.includeHorizonEnd ?? (currentYear + 9);
   if (hEnd >= hStart) {
     const horizon = buildMultiYearHorizonContext(chart, hStart, hEnd);
-    sections.push(`\n=== ${horizon.compactMatrixMarkdown}`);
+    sections.push("\n=== " + horizon.compactMatrixMarkdown);
   }
 
-  return sections.join('\n');
+  return sections.join("\n");
 }

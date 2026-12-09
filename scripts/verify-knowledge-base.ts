@@ -588,14 +588,14 @@ async function runVerification() {
         expectedId: 'NH-STAR-004',
       },
       {
-        name: 'K1-05 palaces_family Phu/Tử/Điền/Phúc',
+        name: 'K1-05 palaces_family Phu/Tử/Phúc',
         run: () => retrieveKnowledgeForDossierSection(chart, 'palaces_family'),
         expectedId: 'NH-STAR-005',
-        mustCoverPalaces: ['Phu Thê', 'Tử Nữ', 'Điền Trạch', 'Phúc Đức'],
+        mustCoverPalaces: ['Phu Thê', 'Tử Nữ', 'Phúc Đức'],
       },
       {
-        name: 'K1-06 palaces_family có Điền Trạch',
-        run: () => retrieveKnowledgeForDossierSection(chart, 'palaces_family'),
+        name: 'K1-06 palaces_core có Điền Trạch',
+        run: () => retrieveKnowledgeForDossierSection(chart, 'palaces_core'),
         expectedId: 'NH-STAR-007',
       },
       {

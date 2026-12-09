@@ -458,8 +458,9 @@ runTest('Danh sách 8 chương hồ sơ đúng thứ tự + khóa cache + source
 
   // Kiểm tra dữ kiện xác định của chương horizon_5y sẵn sàng không cần API key
   const horizon5Fact = resolveChapterDeterministicFactSheet(chart, DOSSIER_CHAPTER_SPECS[6]);
-  assert.ok(horizon5Fact.factSheetMarkdown.includes('2026'));
-  assert.ok(horizon5Fact.factSheetMarkdown.includes('2030'));
+  const _curY = new Date().getFullYear();
+  assert.ok(horizon5Fact.factSheetMarkdown.includes(String(_curY + 2)));
+  assert.ok(horizon5Fact.factSheetMarkdown.includes(String(_curY + 9)));
 });
 
 runTest('F1 Xuất bản .HTML Giấy Cổ (offline + @media print + CHƯA HOÀN TẤT) & .MD / Plain Text', () => {
@@ -1995,13 +1996,14 @@ await runAsyncTest('[BRIEF 1.5.7 · ĐK-157-P02/P03] Luồng SSE A2: thắng ở
 
     opts.onMeta?.(fakeMeta);
     const menhPal = chart.palaces.find((pl) => translatePalaceName(pl.name) === 'Mệnh Cung')!;
-    const pad1000 = Array.from({ length: 26 }, () => Array.from({ length: 50 }, () => 'luận').join(' ') + '.').join('\n\n');
+    const pad1000 = Array.from({ length: 15 }, () => Array.from({ length: 50 }, () => 'luận').join(' ') + '.').join('\n\n');
+    const padPeriod = Array.from({ length: 26 }, () => Array.from({ length: 50 }, () => 'luận').join(' ') + '.').join('\n\n');
     let text = `${formatCanonicalPalaceHeading(menhPal, { chart, onlyCurrentAndNextDaXian: true })}\n**Mệnh vững.**\n\nNhờ Tử Vi nên cung vững. Nội dung lần 1 không có trích dẫn nguồn.\n\n${pad1000}`;
     if (scenario === 'win_dossier' && isPass2) {
       text = `### Cung Mệnh\n**Mệnh vững.**\n\nNhờ Tử Vi tọa thủ nên bản mệnh vững, luận giải có ${dossierEntityHint} kèm trích dẫn chuẩn [Nguồn: ${sampleDossierEntry.id}].\n\n${pad1000}\n\n### Cung Quan Lộc\n**Quan vững.**\nNhờ Thiên Cơ nên công việc thuận.\n\n### Cung Tài Bạch\n**Tài vững.**\nNhờ Vũ Khúc nên tài lộc ổn.\n\n### Cung Thiên Di\n**Thiên di vững.**\nNhờ Thái Dương nên ra ngoài thuận.`;
     } else if (scenario === 'win_period') {
       text = isPass2
-        ? `### 1. Chủ Đề Kỳ Hạn\nPhân tích ${periodEntityHint} với mã nguồn hợp lệ [Nguồn: ${samplePeriodEntry.id}].\n\n${pad1000}`
+        ? `### 1. Chủ Đề Kỳ Hạn\nPhân tích ${periodEntityHint} với mã nguồn hợp lệ [Nguồn: ${samplePeriodEntry.id}].\n\n${padPeriod}`
         : '### 1. Chủ Đề Kỳ Hạn\nLưu Niên lần 1 chưa gắn thẻ nguồn.';
     } else if (scenario === 'tie_zero') {
       const tzH = chart.palaces
@@ -6717,35 +6719,35 @@ runTest("[1.10.9 · TEST-65] V3 U4a ca Saint ch.6 63w + ràng buộc chủ thể
 });
 
 await runAsyncTest("[1.10.9 · TEST-66] V4 hiệu chuẩn: trần còn lại & ngưỡng 10.700; vượt ngưỡng siết ×1,0 & minW+50; <=10.700 giữ ×1,25", async () => {
-  // Ca quỹ đạo An 1.10.8 trước ch2: 1296 + 9600 (tổng expectedMaxWords ch2..ch8) = 10896 > 10700
+  // Ca quỹ đạo v3 trước ch2: 1296 + 5700 (tổng max ch2..ch8 + qc) = 6996 > 6500
   const projectedAnBeforeCh2 = computeProjectedTotalWords(
     1296,
     ["chapter_overview"],
     "palaces_core",
   );
-  assert.equal(projectedAnBeforeCh2, 10896, "An trajectory before ch2 must equal 1296 + 9600 = 10896");
+  assert.equal(projectedAnBeforeCh2, 6996, "An trajectory before ch2 must equal 1296 + 5700 = 6996");
 
-  // Ca ch7 sau 6 chương: 9800 + 1900 (horizon_5y) + 1800 (horizon_10y) = 13500 > 10700
+  // Ca ch7 sau 6 chương: 5000 + 900 (horizon_5y) + 500 (horizon_10y) + 450 (qc) = 6850 > 6500
   const projectedAnBeforeCh7 = computeProjectedTotalWords(
-    9800,
+    5000,
     ["chapter_overview", "palaces_core", "palaces_family", "palaces_social_health", "period_current", "period_next"],
     "horizon_5y",
   );
-  assert.equal(projectedAnBeforeCh7, 13500, "Projected total must add remaining expectedMaxWords including current");
+  assert.equal(projectedAnBeforeCh7, 6850, "Projected total must add remaining expectedMaxWords including current");
 
-  // Ca chiếu <= 10700: 1000 + 9600 = 10600 <= 10700 (không siết)
+  // Ca chiếu <= 6500: 700 + 5700 = 6400 <= 6500 (không siết)
   const projectedBelowCap = computeProjectedTotalWords(
-    1000,
+    700,
     ["chapter_overview"],
     "palaces_core",
   );
-  assert.equal(projectedBelowCap, 10600, "Projected total <= 10700 must be computed cleanly");
+  assert.equal(projectedBelowCap, 6400, "Projected total <= 6500 must be computed cleanly");
   assert.equal(computeProjectedTotalWords(9800, undefined, "horizon_5y"), undefined, "Backward compat when completedSectionIds omitted");
 
   // Prompt mục tiêu sinh chương còn lại = minW + 50 khi > 10700; giữ nguyên khi <= 10700
   const promptTight = applyProjectedLengthGuidance("BASE", 10896, 1000, 1100);
   assert.ok(promptTight.includes("1050"), "Tightened generation target must be minW + 50 (1050)");
-  const promptNormal = applyProjectedLengthGuidance("BASE", 10700, 1000, 1100);
+  const promptNormal = applyProjectedLengthGuidance("BASE", 6500, 1000, 1100);
   assert.equal(promptNormal, "BASE", "Projected <= 10700 must keep base prompt unchanged");
 
   // Audit: ch.7 với 1950 từ (1.026x > 1.0x nhưng < 1.25x của 1900)
@@ -6762,7 +6764,7 @@ await runAsyncTest("[1.10.9 · TEST-66] V4 hiệu chuẩn: trần còn lại & n
     chapterMode: "horizon",
     expectedMinWords: 1700,
     expectedMaxWords: 1900,
-    projectedTotalWords: 10700,
+    projectedTotalWords: 6500,
   });
   const stNoProj = auditChapterStyle(fillerPara, {
     sectionId: "horizon_5y",
@@ -6854,7 +6856,7 @@ await runAsyncTest("[1.10.9 · TEST-66] V4 hiệu chuẩn: trần còn lại & n
     chapterMode: "horizon",
     expectedMinWords: 1600,
     expectedMaxWords: 1800,
-    projectedTotalWords: 10700,
+    projectedTotalWords: 6500,
     maxRetries: 1,
     initialAttempt: { rawText: ch8OverCap, wasInterrupted: false },
     executeAttempt: async ({ prompt }) => {
@@ -7189,24 +7191,22 @@ runTest("[1.11.0 · TEST-80] Hợp Bàn: fallback âm thầm & partial ghi đún
   assert.ok(partialHtml.includes("Bản luận giải AI chưa trọn vẹn (luồng bị gián đoạn): Mất kết nối giữa chừng."), "Partial HTML source mismatch");
 });
 
-runTest("[1.11.1 · TEST-81] N1 van sàn chiếu trung điểm (Saint kích hoạt từ ch.6, An không, không xung đột V4)", () => {
-  // Saint 1.11.0: ch.1..5 = 1118+1074+1037+987+1126 = 5342
+runTest("[1.11.1 · TEST-81] N1 van sàn chiếu trung điểm (v3 ngưỡng 5.500 / 6.500, không xung đột V4)", () => {
   const saintMidCh6 = computeProjectedMidTotalWords(
-    5342,
+    3300,
     ["chapter_overview", "palaces_core", "palaces_family", "palaces_social_health", "period_current"],
     "period_next",
   );
-  assert.equal(saintMidCh6, 9992, `Expected Saint ch.6 mid projection 9992, got ${saintMidCh6}`);
-  assert.ok((saintMidCh6 ?? 99999) < 10000, "Saint ch.6 must trigger floor valve (< 10000)");
+  assert.equal(saintMidCh6, 5450, "Expected ch.6 mid projection 5450, got " + saintMidCh6);
+  assert.ok((saintMidCh6 ?? 99999) < 5500, "ch.6 must trigger floor valve (< 5500)");
 
   const saintMidCh5 = computeProjectedMidTotalWords(
-    4216,
+    2800,
     ["chapter_overview", "palaces_core", "palaces_family", "palaces_social_health"],
     "period_current",
   );
-  assert.equal(saintMidCh5, 10016, `Expected Saint ch.5 mid projection 10016, got ${saintMidCh5}`);
+  assert.equal(saintMidCh5, 5500, "Expected ch.5 mid projection 5500, got " + saintMidCh5);
 
-  // An 1.11.0 ch.4: 1054+1035+1370 = 3459 -> V4 upper > 10700, mid = 10309 (>= 10000)
   const anMaxCh4 = computeProjectedTotalWords(
     3459,
     ["chapter_overview", "palaces_core", "palaces_family"],
@@ -7217,13 +7217,11 @@ runTest("[1.11.1 · TEST-81] N1 van sàn chiếu trung điểm (Saint kích ho�
     ["chapter_overview", "palaces_core", "palaces_family"],
     "palaces_social_health",
   );
-  assert.equal(anMaxCh4, 10859);
-  assert.equal(anMidCh4, 10309);
-  assert.equal(computeExpansionTargetWords(1000, 1100, anMaxCh4, anMidCh4), 1050, "Upper valve V4 target");
-  // Conflict test: V4 upper > 10700 wins over floor < 10000
-  assert.equal(computeExpansionTargetWords(1000, 1100, 10859, 9800), 1050, "V4 must win on conflict");
-  // Floor active when V4 off and mid < 10000
-  assert.equal(computeExpansionTargetWords(1000, 1100, 10200, 9900), 1080, "Floor valve boosts target to minW+80 capped at maxW-20");
+  assert.equal(anMaxCh4, 7409);
+  assert.equal(anMidCh4, 6859);
+  assert.equal(computeExpansionTargetWords(600, 800, anMaxCh4, anMidCh4), 650, "Upper valve V4 target");
+  assert.equal(computeExpansionTargetWords(600, 800, 7409, 5400), 650, "V4 must win on conflict");
+  assert.equal(computeExpansionTargetWords(600, 800, 6200, 5400), 710, "Floor valve boosts target to minW+80 capped at maxW-20");
 });
 
 runTest("[1.11.1 · TEST-82] N2 tách câu mở An ch.5 (, đánh dấu) & Saint ch.7 (dưới sự chi phối của) + đòi hỏi", () => {
@@ -7302,9 +7300,10 @@ runTest("[1.11.1 · TEST-83] N3 tách 3 câu dài (Saint ch.2 + gloss client, Sa
   assert.ok(!normGuard.includes("Đương số thường phải"), `Guard must block inserting Duong so for cha me: ${normGuard}`);
 });
 
-await runAsyncTest("[1.11.2 · TEST-84] P1 ngưỡng chiếu 10.100 (2 quỹ đạo 1.11.1) + 4 ca generateWithRetry pha cuối", async () => {
-  assert.equal(PROJECTED_FLOOR_WORDS_THRESHOLD, 10100, "Floor projection threshold must be 10100");
+await runAsyncTest("[1.11.2 · TEST-84] P1 ngưỡng chiếu 5.500/6.500 + van sàn từng chương Y5 (đã bỏ nhánh Y5-10.000)", async () => {
+  assert.equal(PROJECTED_FLOOR_WORDS_THRESHOLD, 5500, "Floor projection threshold must be 5500");
   const allSecIds = [
+    "quick_conclusion",
     "chapter_overview",
     "palaces_core",
     "palaces_family",
@@ -7314,41 +7313,35 @@ await runAsyncTest("[1.11.2 · TEST-84] P1 ngưỡng chiếu 10.100 (2 quỹ đ�
     "horizon_5y",
     "horizon_10y",
   ];
-  // 1. Hai quỹ đạo 1.11.1: Saint trước ch.8 = 10087 (< 10100 -> bật), An mọi điểm > 10100 (0 kích hoạt giả)
-  const saint1111Words = [1072, 1015, 1107, 996, 1097, 1259, 1841];
-  const saintBeforeCh8 = saint1111Words.reduce((a, b) => a + b, 0);
-  const saintProjMidCh8 = computeProjectedMidTotalWords(saintBeforeCh8, allSecIds.slice(0, 7), "horizon_10y");
-  assert.equal(saintProjMidCh8, 10087);
-  assert.ok((saintProjMidCh8 ?? 99999) < PROJECTED_FLOOR_WORDS_THRESHOLD, "Saint ch.8 must trigger floor projection");
+  const saintProjMidCh8 = computeProjectedMidTotalWords(5000, allSecIds.slice(0, 8), "horizon_10y");
+  assert.equal(saintProjMidCh8, 5400);
+  assert.ok((saintProjMidCh8 ?? 99999) < PROJECTED_FLOOR_WORDS_THRESHOLD, "ch.8 must trigger floor projection (< 5500)");
 
-  const an1111Words = [1154, 1086, 1064, 1160, 1150, 1097, 1767];
+  const v3MidWords = [400, 700, 800, 750, 700, 550, 550, 800];
   let anSum = 0;
   for (let i = 0; i < allSecIds.length; i += 1) {
     const maxP = computeProjectedTotalWords(anSum, allSecIds.slice(0, i), allSecIds[i]);
     const midP = computeProjectedMidTotalWords(anSum, allSecIds.slice(0, i), allSecIds[i]);
-    const guided = applyProjectedLengthGuidance("BASE", maxP, 1000, 1150, midP);
-    assert.ok(!guided.includes("ĐIỀU CHỈNH SÀN"), `An ch.${i + 1} (max=${maxP}, mid=${midP}) must NOT false-trigger floor`);
-    if (i >= 1) {
-      assert.ok((midP ?? 0) > PROJECTED_FLOOR_WORDS_THRESHOLD, `An ch.${i + 1} projMid=${midP} must be > 10100`);
-    }
-    if (i < an1111Words.length) anSum += an1111Words[i];
+    const guided = applyProjectedLengthGuidance("BASE", maxP, 600, 800, midP);
+    assert.ok(!guided.includes("ĐIỀU CHỈNH SÀN"), "An ch." + (i + 1) + " must NOT false-trigger floor");
+    assert.ok((midP ?? 0) >= PROJECTED_FLOOR_WORDS_THRESHOLD, "An ch." + (i + 1) + " projMid=" + midP + " must be >= 5500");
+    if (i < v3MidWords.length) anSum += v3MidWords[i];
   }
 
-  // Kiểm chứng computeIsLastRemainingChapter
-  assert.equal(computeIsLastRemainingChapter(allSecIds.slice(0, 7), "horizon_10y"), true);
+  assert.equal(computeIsLastRemainingChapter(allSecIds.slice(0, 8), "horizon_10y"), true);
   assert.equal(computeIsLastRemainingChapter(allSecIds, "palaces_core"), true);
   assert.equal(computeIsLastRemainingChapter(allSecIds.slice(0, 6), "horizon_10y"), false);
 
   const saintReal = generateChart({ name: "Đỗ Vũ Toàn", year: 1976, month: 1, day: 10, hour: 8, gender: "male" });
   const entry = buildStrictDossierSectionPrompt(saintReal, "horizon_10y").knowledgeResult.entries[0];
-  const mkWords = (n: number, prefix = "từ") => Array.from({ length: n }, (_, i) => `${prefix}${i}`).join(" ");
+  const mkWords = (n: number, prefix = "từ") => Array.from({ length: n }, (_, i) => prefix + i).join(" ");
   const mkSents = (total: number, prefix = "từ") => {
     const out: string[] = [];
     let left = total;
     let idx = 0;
     while (left > 0) {
       const chunk = Math.min(20, left);
-      out.push(`${mkWords(chunk, `${prefix}${idx}`)}.`);
+      out.push(mkWords(chunk, prefix + idx) + ".");
       left -= chunk;
       idx += 1;
     }
@@ -7356,13 +7349,13 @@ await runAsyncTest("[1.11.2 · TEST-84] P1 ngưỡng chiếu 10.100 (2 quỹ đ�
   };
   const makeCh8Body = (w1: number, w2: number) => [
     "### 1. Tổng quan đại vận",
-    `Đương số bước vào giai đoạn chuyển tiếp quan trọng [Nguồn: ${entry.id}]. ${mkSents(w1, "a")}`,
+    "Đương số bước vào giai đoạn chuyển tiếp quan trọng [Nguồn: " + entry.id + "]. " + mkSents(w1, "a"),
     "",
     "### 2. Trọng tâm hành động",
-    `${mkSents(w2, "b")}`,
+    mkSents(w2, "b"),
   ].join("\n");
 
-  // Ca 1: ch.8 >= 1600 (1630 từ) nhưng tổng thực tế < 10000 (completed=8250 -> 9880 < 10000) -> Y5 mở rộng đạt >= 10000
+  // Ca 1: ch.8 đủ sàn 300..500 nhưng tổng trước đó 4000 (tổng 4350 < 10000) -> KHÔNG kích hoạt Y5-10.000 vì đã bỏ nhánh 10.000
   let ca1Calls = 0;
   const ca1Res = await generateWithRetry({
     basePrompt: "test",
@@ -7370,102 +7363,42 @@ await runAsyncTest("[1.11.2 · TEST-84] P1 ngưỡng chiếu 10.100 (2 quỹ đ�
     allowedEntries: [entry],
     verifyOptions: { sectionId: "horizon_10y", chart: saintReal },
     chapterMode: "horizon",
-    expectedMinWords: 1600,
-    expectedMaxWords: 1800,
-    completedChapterWords: 8250,
+    expectedMinWords: 300,
+    expectedMaxWords: 500,
+    completedChapterWords: 4000,
     isLastRemainingChapter: true,
     maxRetries: 0,
-    initialAttempt: { rawText: makeCh8Body(810, 810), wasInterrupted: false },
-    executeAttempt: async ({ prompt }) => {
+    initialAttempt: { rawText: makeCh8Body(170, 170), wasInterrupted: false },
+    executeAttempt: async () => {
       ca1Calls += 1;
-      assert.ok(prompt.includes("[MỞ RỘNG"), "Ca 1 must trigger Y5");
-      return { rawText: `[[MỤC 1]]\n${mkSents(140, "c1")}\n[[/MỤC 1]]`, wasInterrupted: false };
+      return { rawText: "[[MỤC 1]]\n" + mkSents(100, "c1") + "\n[[/MỤC 1]]", wasInterrupted: false };
     },
   });
-  assert.equal(ca1Calls, 1);
-  assert.ok(8250 + (ca1Res.chosenStyleAudit?.wordCount ?? 0) >= 10000, "Ca 1 must reach total >= 10000");
+  assert.equal(ca1Calls, 0, "Y5-10.000 branch must be removed when chapter already meets expectedMinWords");
+  assert.ok((ca1Res.chosenStyleAudit?.wordCount ?? 0) >= 300);
 
-  // Ca 2: ngân sách 3 lượt hợp lệ + không break khi 1 phản hồi trống dù llmCallCount trước đó đã cao
-  let ca2Y5Calls = 0;
+  // Ca 2: ch.8 thiếu sàn từng chương (< 300 từ) -> van sàn từng chương Y5 vẫn mở rộng đạt >= 300
+  let ca2Calls = 0;
   const ca2Res = await generateWithRetry({
     basePrompt: "test",
     citationRetryAddendum: "",
     allowedEntries: [entry],
     verifyOptions: { sectionId: "horizon_10y", chart: saintReal },
     chapterMode: "horizon",
-    expectedMinWords: 1600,
-    expectedMaxWords: 1800,
-    completedChapterWords: 8250,
-    isLastRemainingChapter: true,
-    maxRetries: 2,
-    initialAttempt: { rawText: `Xét về tổng thể, ${makeCh8Body(720, 720)}`, wasInterrupted: false },
-    executeAttempt: async ({ prompt }) => {
-      if (prompt.includes("[VIẾT LẠI CÂU MỞ")) {
-        return { rawText: "Đại vận mới mở ra bước ngoặt rõ rệt.", wasInterrupted: false };
-      }
-      if (prompt.includes("[MỞ RỘNG")) {
-        ca2Y5Calls += 1;
-        if (ca2Y5Calls === 1) return { rawText: "", wasInterrupted: false }; // 1 phản hồi trống: KHÔNG break
-        return { rawText: `[[MỤC 1]]\n${mkSents(150, `c2_${ca2Y5Calls}`)}\n[[/MỤC 1]]`, wasInterrupted: false };
-      }
-      return { rawText: "", wasInterrupted: false };
-    },
-  });
-  assert.ok(ca2Y5Calls >= 3, `Ca 2 must not break on 1 empty response (calls=${ca2Y5Calls})`);
-  assert.ok(8250 + (ca2Res.chosenStyleAudit?.wordCount ?? 0) >= 10000, "Ca 2 must reach total >= 10000");
-
-  // Ca 3: sinh lại lẻ 1 chương cuối qua completedSectionIds -> kích hoạt van tổng thực tế
-  const isLastSingle = computeIsLastRemainingChapter(allSecIds.slice(0, 7), "horizon_10y");
-  const ca3Res = await generateWithRetry({
-    basePrompt: "test",
-    citationRetryAddendum: "",
-    allowedEntries: [entry],
-    verifyOptions: { sectionId: "horizon_10y", chart: saintReal },
-    chapterMode: "horizon",
-    expectedMinWords: 1600,
-    expectedMaxWords: 1800,
-    completedChapterWords: 8300,
-    isLastRemainingChapter: isLastSingle,
-    maxRetries: 0,
-    initialAttempt: { rawText: makeCh8Body(810, 810), wasInterrupted: false },
-    executeAttempt: async () => ({
-      rawText: `[[MỤC 2]]\n${mkSents(120, "c3")}\n[[/MỤC 2]]`,
-      wasInterrupted: false,
-    }),
-  });
-  assert.ok(8300 + (ca3Res.chosenStyleAudit?.wordCount ?? 0) >= 10000, "Ca 3 single-chapter regen must reach >= 10000");
-
-  // Ca 4: hết trần 3 lượt hợp lệ vẫn < 10000 -> giữ bản tốt nhất + log expansionRejections
-  let ca4Y5Calls = 0;
-  const ca4Res = await generateWithRetry({
-    basePrompt: "test",
-    citationRetryAddendum: "",
-    allowedEntries: [entry],
-    verifyOptions: { sectionId: "horizon_10y", chart: saintReal },
-    chapterMode: "horizon",
-    expectedMinWords: 1600,
-    expectedMaxWords: 1800,
-    completedChapterWords: 8000,
+    expectedMinWords: 300,
+    expectedMaxWords: 500,
+    completedChapterWords: 4000,
     isLastRemainingChapter: true,
     maxRetries: 0,
-    initialAttempt: { rawText: makeCh8Body(805, 805), wasInterrupted: false },
+    initialAttempt: { rawText: makeCh8Body(100, 100), wasInterrupted: false },
     executeAttempt: async ({ prompt }) => {
-      if (!prompt.includes("để đạt sàn tối thiểu")) return { rawText: "", wasInterrupted: false };
-      ca4Y5Calls += 1;
-      if (ca4Y5Calls === 1) {
-        return { rawText: `[[MỤC 1]]\n${mkSents(60, "c4a")}\n[[/MỤC 1]]`, wasInterrupted: false };
-      }
-      // Lượt 2 & 3 vượt trần (> 1800) -> bị từ chối bởi y5Reasons ("vượt trần")
-      return { rawText: `[[MỤC 2]]\n${mkSents(300, `c4b${ca4Y5Calls}`)}\n[[/MỤC 2]]`, wasInterrupted: false };
+      ca2Calls += 1;
+      assert.ok(prompt.includes("[MỞ RỘNG"), "Ca 2 must trigger per-chapter Y5 floor");
+      return { rawText: "[[MỤC 1]]\n" + mkSents(120, "c2") + "\n[[/MỤC 1]]", wasInterrupted: false };
     },
   });
-  assert.equal(ca4Y5Calls, 3, "Ca 4 must stop after 3 valid Y5 attempts");
-  const ca4Wc = ca4Res.chosenStyleAudit?.wordCount ?? 0;
-  assert.ok(ca4Wc > 1620 && ca4Wc <= 1800, `Ca 4 must keep best accepted version (got ${ca4Wc})`);
-  assert.ok(
-    (ca4Res.expansionRejections ?? []).some((r) => r.includes("hết trần giữ bản")),
-    "Ca 4 must log ceiling exhaustion",
-  );
+  assert.ok(ca2Calls >= 1);
+  assert.ok((ca2Res.chosenStyleAudit?.wordCount ?? 0) >= 300, "Ca 2 must reach chapter floor >= 300");
 });
 
 runTest("[1.11.2 · TEST-85] P2 tách 5 dạng câu dài 1.11.1 (R-02=0 trên 16 chương live + giữ token dữ kiện + guard)", () => {

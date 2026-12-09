@@ -2464,34 +2464,23 @@ export async function generateWithRetry<TMeta = unknown>(
     }
   }
 
-  // Y5: Mở rộng cuối (sau Y2) khi vẫn thiếu sàn chương hoặc tổng thực tế chương cuối < 10.000 từ
-  const hasCompletedWords =
-    typeof params.completedChapterWords === "number" &&
-    Number.isFinite(params.completedChapterWords) &&
-    params.completedChapterWords >= 0;
-  const isFinalChapterTotalUnder = (wordCount: number): boolean =>
-    Boolean(params.isLastRemainingChapter) &&
-    hasCompletedWords &&
-    (params.completedChapterWords as number) + wordCount < 10000;
+  // Y5: Mở rộng cuối (sau Y2) khi vẫn thiếu sàn từng chương (đã bỏ nhánh van sàn tổng 10.000 từ ở Gói B-1)
   const needsChapterFloor =
     typeof params.expectedMinWords === "number" &&
     Boolean(chosenStyleAudit) &&
     (chosenStyleAudit?.wordCount ?? 0) < params.expectedMinWords;
-  const needsTotalFloor =
-    Boolean(chosenStyleAudit) &&
-    isFinalChapterTotalUnder(chosenStyleAudit?.wordCount ?? 0);
-  const y5LocalCeiling = needsTotalFloor ? llmCallCount + 3 : MAX_CHAPTER_LLM_CALLS + 1;
+  const y5LocalCeiling = MAX_CHAPTER_LLM_CALLS + 1;
   if (
     styleEnabled &&
     chosenStyleAudit &&
-    (needsChapterFloor || needsTotalFloor) &&
-    (needsTotalFloor || llmCallCount < y5LocalCeiling) &&
+    needsChapterFloor &&
+    llmCallCount < y5LocalCeiling &&
     !(params.isAborted?.() ?? false)
   ) {
     const minW = params.expectedMinWords;
     const maxW = params.expectedMaxWords;
-    const maxValidTries = needsTotalFloor ? 3 : 2;
-    const maxNetworkErrors = needsTotalFloor ? 2 : 0;
+    const maxValidTries = 2;
+    const maxNetworkErrors = 0;
     const maxTotalIterations = maxValidTries + maxNetworkErrors;
     let y5ValidCalls = 0;
     let y5NetworkErrors = 0;
@@ -2502,10 +2491,9 @@ export async function generateWithRetry<TMeta = unknown>(
     ) {
       const stillNeedsChapter =
         typeof minW === "number" && chosenStyleAudit.wordCount < minW;
-      const stillNeedsTotal = isFinalChapterTotalUnder(chosenStyleAudit.wordCount);
       if (
-        (!stillNeedsChapter && !stillNeedsTotal) ||
-        (!needsTotalFloor && llmCallCount >= y5LocalCeiling) ||
+        !stillNeedsChapter ||
+        llmCallCount >= y5LocalCeiling ||
         (params.isAborted?.() ?? false)
       ) {
         break;
@@ -2514,30 +2502,17 @@ export async function generateWithRetry<TMeta = unknown>(
       if (thinSections.length === 0) break;
 
       const currentWords = chosenStyleAudit.wordCount;
-      const chapterDeficit = typeof minW === "number" ? Math.max(0, minW - currentWords) : 0;
-      const totalDeficit =
-        stillNeedsTotal && hasCompletedWords
-          ? Math.max(0, 10000 - ((params.completedChapterWords as number) + currentWords))
-          : 0;
-      const deficit = Math.max(chapterDeficit, totalDeficit);
-      const targetWords = stillNeedsTotal
-        ? (typeof maxW === "number"
-            ? Math.min(maxW - 20, currentWords + deficit + 120)
-            : currentWords + deficit + 120)
-        : computeExpansionTargetWords(
-            minW ?? currentWords,
-            maxW,
-            params.projectedTotalWords,
-            params.projectedMidTotalWords,
-          );
+      const targetWords = computeExpansionTargetWords(
+        minW ?? currentWords,
+        maxW,
+        params.projectedTotalWords,
+        params.projectedMidTotalWords,
+      );
       if (targetWords <= currentWords) {
         expansionRejections.push("Y5:hết biên maxW-20");
         break;
       }
-      const effectiveMinW =
-        stillNeedsTotal && hasCompletedWords
-          ? Math.max(minW ?? 0, 10000 - (params.completedChapterWords as number))
-          : (minW ?? 0);
+      const effectiveMinW = minW ?? 0;
       const neededWords = Math.max(40, targetWords - currentWords);
       const perBlockHint = Math.max(40, Math.ceil(neededWords / thinSections.length));
       const y5PromptLines = [
@@ -2664,11 +2639,11 @@ export async function generateWithRetry<TMeta = unknown>(
     }
     const stillShortChapter =
       typeof minW === "number" && chosenStyleAudit.wordCount < minW;
-    const stillShortTotal = isFinalChapterTotalUnder(chosenStyleAudit.wordCount);
-    if (stillShortChapter || stillShortTotal) {
-      const totalAfter = hasCompletedWords
-        ? (params.completedChapterWords as number) + chosenStyleAudit.wordCount
-        : chosenStyleAudit.wordCount;
+    if (stillShortChapter) {
+      const totalAfter =
+        typeof params.completedChapterWords === "number" && Number.isFinite(params.completedChapterWords)
+          ? params.completedChapterWords + chosenStyleAudit.wordCount
+          : chosenStyleAudit.wordCount;
       console.warn(
         `[Y5] Hết trần mở rộng cuối (${params.verifyOptions.sectionId ?? params.chapterMode}): giữ bản tốt nhất ${chosenStyleAudit.wordCount} từ (tổng=${totalAfter}, valid=${y5ValidCalls}, netErr=${y5NetworkErrors}).`,
       );

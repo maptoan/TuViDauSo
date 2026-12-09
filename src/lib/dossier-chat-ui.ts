@@ -2,8 +2,10 @@ import type { Palace, SiHua, ZiweiChart } from './ziwei/types';
 import {
   buildDossierSectionFactSheetVi,
   buildMultiYearHorizonContext,
+  getDossierDynamicYears,
   type DossierSectionId,
 } from './ziwei/dossier-context';
+import { DOSSIER_V3_CHAPTER_MAP } from './dossier-v3/chapter-map';
 import {
   buildChartIdentityKey as buildCanonicalChartIdentityKey,
   buildYunxianPeriodContext,
@@ -278,7 +280,8 @@ export function sanitizeDossierChapterText(
     (chapterId === 'year_2026' || chapterId === 'year_2027') &&
     cleaned.trim()
   ) {
-    const periodYear = chapterId === 'year_2026' ? 2026 : 2027;
+    const { currentYear, nextYear } = getDossierDynamicYears();
+    const periodYear = chapterId === 'year_2026' ? currentYear : nextYear;
     const periodCtx = buildYunxianPeriodContext(chart, {
       mode: 'liunian',
       year: periodYear,
@@ -1107,76 +1110,90 @@ export interface DossierChapterSpec {
 
 export const DOSSIER_INTER_CHAPTER_PACING_MS = 1_200;
 
+const _dynamicYears = getDossierDynamicYears();
+const _v3Title = (v3Id: string, fallback: string): string =>
+  DOSSIER_V3_CHAPTER_MAP.find((c) => c.id === v3Id)?.title ?? fallback;
+
+export const DOSSIER_QUICK_CONCLUSION_SPEC = {
+  order: 0,
+  id: "quick_conclusion" as const,
+  shortLabelVi: "0. Kết Luận Nhanh",
+  titleVi: _v3Title("quick_conclusion", "Kết Luận Nhanh"),
+  descriptionVi: "Chương phụ thuộc, sinh sau cùng từ văn bản 8 chương.",
+  mode: "dossier_section" as const,
+  sectionId: "quick_conclusion" as DossierSectionId,
+};
+
 export const DOSSIER_CHAPTER_SPECS: readonly DossierChapterSpec[] = [
   {
     order: 1,
     id: 'chapter_overview',
-    shortLabelVi: '1. Tổng quan Mệnh cục',
-    titleVi: 'Chương 1 — Tổng Quan Mệnh Cục & Cách Cục Tiên Thiên',
-    descriptionVi: 'Ngũ Hành Cục, Âm Dương, Mệnh Thân, Cách cục & Dòng Tứ Hóa Tiên Thiên.',
+    shortLabelVi: "1. " + _v3Title("chapter_1", "Tổng Quan Mệnh Cục"),
+    titleVi: "Chương 1 — " + _v3Title("chapter_1", "Tổng Quan Mệnh Cục"),
+    descriptionVi: "Mệnh Cung, Thân Cung, trục Phúc Đức, Ngũ Hành Cục & Tứ Hóa Tiên Thiên.",
     mode: 'dossier_section',
     sectionId: 'chapter_overview',
   },
   {
     order: 2,
     id: 'palaces_core',
-    shortLabelVi: '2. Trục Mệnh · Quan · Tài · Di',
-    titleVi: 'Chương 2 — Nhóm Cung Cốt Lõi: Mệnh · Quan Lộc · Tài Bạch · Thiên Di',
-    descriptionVi: 'Phân tích chuyên sâu 4 cung trụ cột bản ngã, công danh, tài chính & xuất hành.',
+    shortLabelVi: "2. " + _v3Title("chapter_2", "Công Việc, Tiền Bạc và Di Chuyển"),
+    titleVi: "Chương 2 — " + _v3Title("chapter_2", "Công Việc, Tiền Bạc và Di Chuyển"),
+    descriptionVi: "Quan Lộc, Tài Bạch (kèm Điền Trạch lồng trong Tài Bạch) & Thiên Di.",
     mode: 'dossier_section',
     sectionId: 'palaces_core',
   },
   {
     order: 3,
     id: 'palaces_family',
-    shortLabelVi: '3. Trục Phu · Tử · Điền · Phúc',
-    titleVi: 'Chương 3 — Nhóm Cung Gia Đạo & Nội Lực: Phu Thê · Tử Nữ · Điền Trạch · Phúc Đức',
-    descriptionVi: 'Hôn nhân phối ngẫu, con cái hậu duệ, điền sản tích lũy và phúc phần tinh thần.',
+    shortLabelVi: "3. " + _v3Title("chapter_3", "Gia Đạo và Nội Lực"),
+    titleVi: "Chương 3 — " + _v3Title("chapter_3", "Gia Đạo và Nội Lực"),
+    descriptionVi: "Phu Thê, Tử Nữ và Phúc Đức theo trục gia đạo & nội lực.",
     mode: 'dossier_section',
     sectionId: 'palaces_family',
   },
   {
     order: 4,
     id: 'palaces_social_health',
-    shortLabelVi: '4. Trục Phụ · Huynh · Hữu · Tật',
-    titleVi: 'Chương 4 — Nhóm Cung Quan Hệ & Thể Chất: Phụ Mẫu · Huynh Đệ · Giao Hữu · Tật Ách',
-    descriptionVi: 'Trưởng bối, anh em đồng trang lứa, đội ngũ giao hữu và cơ địa sức khỏe.',
+    shortLabelVi: "4. " + _v3Title("chapter_4", "Quan Hệ và Sức Khỏe"),
+    titleVi: "Chương 4 — " + _v3Title("chapter_4", "Quan Hệ và Sức Khỏe"),
+    descriptionVi: "Phụ Mẫu, Huynh Đệ + Giao Hữu và Tật Ách.",
     mode: 'dossier_section',
     sectionId: 'palaces_social_health',
   },
   {
     order: 5,
     id: 'year_2026',
-    shortLabelVi: '5. Lưu Niên 2026',
-    titleVi: 'Chương 5 — Vận Hạn Lưu Niên Năm Hiện Tại (2026)',
-    descriptionVi: 'Dùng chung bộ nhớ đệm 2 chiều với tab Vận Hạn cho năm Bính Ngọ 2026.',
+    shortLabelVi: "5. Vận Hạn Năm " + _dynamicYears.currentYear,
+    titleVi: "Chương 5 — " + _v3Title("chapter_5", "Vận Hạn Năm Hiện Tại") + " (" + _dynamicYears.currentYear + ")",
+    descriptionVi: "Dùng chung bộ nhớ đệm 2 chiều với tab Vận Hạn cho năm hiện tại (" + _dynamicYears.currentYear + ").",
     mode: 'period',
-    year: 2026,
+    year: _dynamicYears.currentYear,
   },
   {
     order: 6,
     id: 'year_2027',
-    shortLabelVi: '6. Lưu Niên 2027',
-    titleVi: 'Chương 6 — Vận Hạn Lưu Niên Năm Sau (2027)',
-    descriptionVi: 'Dùng chung bộ nhớ đệm 2 chiều với tab Vận Hạn cho năm Đinh Mùi 2027.',
+    shortLabelVi: "6. Vận Hạn Năm " + _dynamicYears.nextYear,
+    titleVi: "Chương 6 — " + _v3Title("chapter_6", "Vận Hạn Năm Kế") + " (" + _dynamicYears.nextYear + ")",
+    descriptionVi: "Dùng chung bộ nhớ đệm 2 chiều với tab Vận Hạn cho năm kế (" + _dynamicYears.nextYear + ").",
     mode: 'period',
-    year: 2027,
+    year: _dynamicYears.nextYear,
   },
   {
     order: 7,
     id: 'horizon_5y',
-    shortLabelVi: '7. Mốc 5 Năm (2026–2030)',
-    titleVi: 'Chương 7 — Chiến Lược Trung Hạn 5 Năm (2026–2030)',
-    descriptionVi: 'Ma trận 5 năm xác định đủ 4 Lưu Hóa & Đại Hạn chủ quản từng năm.',
+    shortLabelVi: "7. Giai Đoạn " + _dynamicYears.horizonStartYear + "–" + _dynamicYears.horizonEndYear,
+    titleVi: "Chương 7 — Giai Đoạn Năm " + _dynamicYears.horizonStartYear + "–" + _dynamicYears.horizonEndYear + " và Mốc Chuyển Đại Hạn",
+    descriptionVi: "Các năm +2…+9 và mốc chuyển đại hạn lấy từ daXianTransitions.",
     mode: 'dossier_section',
     sectionId: 'horizon_5y',
   },
   {
     order: 8,
     id: 'horizon_10y',
-    shortLabelVi: '8. Mốc 10 Năm (2026–2035)',
-    titleVi: 'Chương 8 — Đại Cục Tầm Nhìn 10 Năm (2026–2035)',
-    descriptionVi: 'Toàn cảnh 10 năm kèm mốc chuyển giao Đại Hạn và điểm rơi cơ hội/rủi ro.',
+    shortLabelVi: "8. " + _v3Title("chapter_8", "Việc Nên Làm và Điều Cần Nhớ"),
+    titleVi: "Chương 8 — " + _v3Title("chapter_8", "Việc Nên Làm và Điều Cần Nhớ"),
+    descriptionVi: "Checklist hành động, chương phụ thuộc sinh từ chương 1–7.",
     mode: 'dossier_section',
     sectionId: 'horizon_10y',
   },
@@ -1218,14 +1235,18 @@ const ALL_TWELVE_PALACES_VI: readonly string[] = [
 /**
  * Ánh xạ tĩnh 8 chương -> phạm vi cung chuẩn hóa phục vụ kiểm KP-3 gợi ý (§3.4(b), ĐK-HD2-01).
  */
+const _v3Palaces = (v3Id: string, fallback: readonly string[]): readonly string[] =>
+  DOSSIER_V3_CHAPTER_MAP.find((c) => c.id === v3Id)?.palaces ?? fallback;
+
 export const DOSSIER_CHAPTER_SCOPE_PALACES_VI: Record<
-  DossierChapterId,
+  DossierChapterId | "quick_conclusion",
   readonly string[]
 > = {
-  chapter_overview: ALL_TWELVE_PALACES_VI,
-  palaces_core: ['Mệnh Cung', 'Quan Lộc', 'Tài Bạch', 'Thiên Di'],
-  palaces_family: ['Phu Thê', 'Tử Nữ', 'Điền Trạch', 'Phúc Đức'],
-  palaces_social_health: ['Phụ Mẫu', 'Huynh Đệ', 'Giao Hữu', 'Tật Ách'],
+  quick_conclusion: _v3Palaces("quick_conclusion", []),
+  chapter_overview: _v3Palaces("chapter_1", ["Mệnh Cung", "Thân Cung", "Phúc Đức"]),
+  palaces_core: _v3Palaces("chapter_2", ["Quan Lộc", "Tài Bạch", "Điền Trạch", "Thiên Di"]),
+  palaces_family: _v3Palaces("chapter_3", ["Phu Thê", "Tử Nữ", "Phúc Đức"]),
+  palaces_social_health: _v3Palaces("chapter_4", ["Phụ Mẫu", "Huynh Đệ", "Giao Hữu", "Tật Ách"]),
   year_2026: ALL_TWELVE_PALACES_VI,
   year_2027: ALL_TWELVE_PALACES_VI,
   horizon_5y: ALL_TWELVE_PALACES_VI,
@@ -2950,8 +2971,9 @@ export function buildMultiYearMatrixTableHtml(
   chart: ZiweiChart,
   span: 5 | 10,
 ): string {
-  const endYear = span === 5 ? 2030 : 2035;
-  const horizon = buildMultiYearHorizonContext(chart, 2026, endYear);
+  const { currentYear } = getDossierDynamicYears();
+  const endYear = span === 5 ? currentYear + 4 : currentYear + 9;
+  const horizon = buildMultiYearHorizonContext(chart, currentYear, endYear);
 
   const rowsHtml = horizon.rows
     .map((r) => {

@@ -48,6 +48,7 @@ import {
   verifyAndEnsureCompletePeriodSiHua,
 } from './src/lib/ziwei/text-sanitizer.ts';
 import { PROJECTED_FLOOR_WORDS_THRESHOLD, PROJECTED_TOTAL_WORDS_THRESHOLD } from './server/knowledge-base/style-audit.ts';
+import { DOSSIER_V3_WORD_BANDS } from './src/lib/dossier-v3/word-bands.ts';
 import { keyPoolManager } from './server/key-pool/index.ts';
 import {
   PoolExhaustedError,
@@ -519,25 +520,27 @@ export interface InterpretDossierSectionBody {
 }
 
 const DOSSIER_SECTION_MAX_WORDS: Record<string, number> = {
-  chapter_overview: 1150,
-  palaces_core: 1100,
-  palaces_family: 1100,
-  palaces_social_health: 1100,
-  period_current: 1300,
-  period_next: 1300,
-  horizon_5y: 1900,
-  horizon_10y: 1800,
+  quick_conclusion: DOSSIER_V3_WORD_BANDS.quick_conclusion.max,
+  chapter_overview: DOSSIER_V3_WORD_BANDS.chapter_1.max,
+  palaces_core: DOSSIER_V3_WORD_BANDS.chapter_2.max,
+  palaces_family: DOSSIER_V3_WORD_BANDS.chapter_3.max,
+  palaces_social_health: DOSSIER_V3_WORD_BANDS.chapter_4.max,
+  period_current: DOSSIER_V3_WORD_BANDS.chapter_5.max,
+  period_next: DOSSIER_V3_WORD_BANDS.chapter_6.max,
+  horizon_5y: DOSSIER_V3_WORD_BANDS.chapter_7.max,
+  horizon_10y: DOSSIER_V3_WORD_BANDS.chapter_8.max,
 };
 
 const DOSSIER_SECTION_MID_WORDS: Record<string, number> = {
-  chapter_overview: 1075,
-  palaces_core: 1050,
-  palaces_family: 1050,
-  palaces_social_health: 1050,
-  period_current: 1150,
-  period_next: 1150,
-  horizon_5y: 1800,
-  horizon_10y: 1700,
+  quick_conclusion: DOSSIER_V3_WORD_BANDS.quick_conclusion.mid,
+  chapter_overview: DOSSIER_V3_WORD_BANDS.chapter_1.mid,
+  palaces_core: DOSSIER_V3_WORD_BANDS.chapter_2.mid,
+  palaces_family: DOSSIER_V3_WORD_BANDS.chapter_3.mid,
+  palaces_social_health: DOSSIER_V3_WORD_BANDS.chapter_4.mid,
+  period_current: DOSSIER_V3_WORD_BANDS.chapter_5.mid,
+  period_next: DOSSIER_V3_WORD_BANDS.chapter_6.mid,
+  horizon_5y: DOSSIER_V3_WORD_BANDS.chapter_7.mid,
+  horizon_10y: DOSSIER_V3_WORD_BANDS.chapter_8.mid,
 };
 
 function computeProjectedWordsWithMap(
@@ -592,6 +595,47 @@ export function computeProjectedMidTotalWords(
     currentSectionId,
     DOSSIER_SECTION_MID_WORDS,
   );
+}
+
+export function assertProjectedWordComputations(): {
+  zeroDone: { max: number | undefined; mid: number | undefined };
+  fourDone: { max: number | undefined; mid: number | undefined };
+  eightDone: { max: number | undefined; mid: number | undefined };
+} {
+  const zeroMax = computeProjectedTotalWords(0, [], "quick_conclusion");
+  const zeroMid = computeProjectedMidTotalWords(0, [], "quick_conclusion");
+  if (zeroMax !== 6500 || zeroMid !== 5650) {
+    throw new Error("Projected 0-done mismatch: max=" + zeroMax + ", mid=" + zeroMid);
+  }
+
+  const fourIds = ["chapter_overview", "palaces_core", "palaces_family", "palaces_social_health"];
+  const fourMax = computeProjectedTotalWords(2800, fourIds, "period_current");
+  const fourMid = computeProjectedMidTotalWords(2800, fourIds, "period_current");
+  if (fourMax !== 5950 || fourMid !== 5500) {
+    throw new Error("Projected 4-done mismatch: max=" + fourMax + ", mid=" + fourMid);
+  }
+
+  const eightIds = [
+    "chapter_overview",
+    "palaces_core",
+    "palaces_family",
+    "palaces_social_health",
+    "period_current",
+    "period_next",
+    "horizon_5y",
+    "horizon_10y",
+  ];
+  const eightMax = computeProjectedTotalWords(5200, eightIds, "quick_conclusion");
+  const eightMid = computeProjectedMidTotalWords(5200, eightIds, "quick_conclusion");
+  if (eightMax !== 5650 || eightMid !== 5600) {
+    throw new Error("Projected 8-done mismatch: max=" + eightMax + ", mid=" + eightMid);
+  }
+
+  return {
+    zeroDone: { max: zeroMax, mid: zeroMid },
+    fourDone: { max: fourMax, mid: fourMid },
+    eightDone: { max: eightMax, mid: eightMid },
+  };
 }
 
 export function computeIsLastRemainingChapter(

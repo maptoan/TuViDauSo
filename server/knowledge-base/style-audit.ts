@@ -13,9 +13,10 @@ import {
 } from "../../src/lib/ziwei/chapter-normalize.ts";
 export { resolveDaXianKyTargets };
 import { countAuditWords } from "./verifier.ts";
+import { DOSSIER_V3_TOTAL_MAX_WORDS, DOSSIER_V3_TOTAL_MIN_WORDS } from "../../src/lib/dossier-v3/word-bands.ts";
 
-export const PROJECTED_TOTAL_WORDS_THRESHOLD = 10700;
-export const PROJECTED_FLOOR_WORDS_THRESHOLD = 10100;
+export const PROJECTED_TOTAL_WORDS_THRESHOLD = DOSSIER_V3_TOTAL_MAX_WORDS;
+export const PROJECTED_FLOOR_WORDS_THRESHOLD = DOSSIER_V3_TOTAL_MIN_WORDS;
 
 export interface ChapterStyleAuditOptions {
   sectionId?: string;
