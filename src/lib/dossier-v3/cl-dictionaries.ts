@@ -1,0 +1,221 @@
+export const CL_MODAL_VERBS: readonly string[] = [
+  "nên",
+  "cần",
+  "hãy",
+  "đừng",
+  "tránh",
+  "phải",
+  "không nên",
+  "khuyến nghị",
+  "là bắt buộc",
+] as const;
+
+export const CL_ACTION_VERBS: readonly string[] = [
+  "ghi",
+  "hỏi",
+  "kiểm tra",
+  "đọc lại",
+  "ký",
+  "hoãn",
+  "đặt",
+  "dành",
+  "khám",
+  "xác nhận",
+  "lưu",
+  "soát",
+  "lập",
+  "chia",
+  "tách",
+  "gửi",
+  "hẹn",
+  "chốt",
+  "dừng",
+  "giảm",
+  "tăng",
+  "ngủ",
+  "tập",
+  "trao đổi",
+  "đối chiếu",
+  "kê",
+  "trích",
+  "giữ lại",
+] as const;
+
+export const CL_ABSTRACT_ATTITUDE_VERBS: readonly string[] = [
+  "phân biệt",
+  "cân nhắc",
+  "chuẩn bị",
+  "tôn trọng",
+  "quan tâm",
+  "chăm sóc",
+  "tận dụng",
+  "giữ",
+  "chủ động",
+  "định hướng",
+] as const;
+
+export const CL_ABSTRACT_NOUNS: readonly string[] = [
+  "áp lực",
+  "hòa khí",
+  "cân bằng",
+  "kỷ luật",
+  "tâm tĩnh",
+  "nội lực",
+  "nhịp sống",
+  "sự ổn định",
+  "lo nghĩ thái quá",
+  "tâm lý",
+  "tinh thần",
+  "bình an",
+  "nền tảng",
+  "bước ngoặt",
+] as const;
+
+export const CL_LIFE_DOMAIN_NOUNS: readonly string[] = [
+  "giấy tờ",
+  "văn bản",
+  "tiền",
+  "quỹ",
+  "sức khỏe",
+  "giấc ngủ",
+  "hợp đồng",
+  "tài khoản",
+  "hóa đơn",
+  "sổ sách",
+  "lịch",
+  "ngày",
+  "tuần",
+  "tháng",
+  "giờ",
+  "bác sĩ",
+  "bệnh viện",
+  "nhà cửa",
+  "đất đai",
+  "lương",
+  "thưởng",
+  "nợ",
+  "thuế",
+  "bảo hiểm",
+  "biên bản",
+  "chữ ký",
+  "hạn chót",
+  "người thân",
+  "cha mẹ",
+  "con cái",
+  "vợ chồng",
+  "đối tác",
+  "đồng nghiệp",
+  "công việc",
+  "dự án",
+] as const;
+
+export const CL_OPPOSITION_PAIRS: readonly string[] = [
+  "việc cần quyết ngay/việc có thể chờ",
+  "việc lớn/việc nhỏ",
+  "nhanh/chắc chắn",
+  "thuận/vướng",
+] as const;
+
+export const CL_QUANTITY_WORDS: readonly string[] = [
+  "lớn",
+  "nhiều",
+  "kỹ",
+  "đáng kể",
+  "rõ rệt",
+] as const;
+
+export const CL_COMPARISON_WORDS: readonly string[] = [
+  "kỹ hơn",
+  "tốt hơn",
+  "nhiều hơn",
+] as const;
+
+export const CL08_METAPHORS: readonly string[] = [
+  "giằng co",
+  "va chạm",
+  "mở vận",
+  "sóng gió",
+] as const;
+
+export const CL01_OPENING_FRAMES: readonly string[] = [
+  "điểm cần lưu ý là",
+  "điều cần lưu ý là",
+  "cần chú ý",
+  "cần lưu tâm",
+  "điểm cần canh",
+] as const;
+
+export const CL02_DEFINITION_EXCLUSIONS: readonly string[] = [
+  "là sao",
+  "chủ về",
+  "tức là",
+] as const;
+
+export type Cl00MatchType = "literal" | "regex" | "verb_class";
+
+export interface Cl00CapitalizedVariant {
+  readonly pattern: string;
+  readonly replacement: string;
+}
+
+export interface Cl00RegressionCase {
+  readonly input: string;
+  readonly expected: string;
+}
+
+export interface Cl00ReplacementEntry {
+  readonly id: string;
+  readonly forbidden: string;
+  readonly replacement: string;
+  readonly matchType: Cl00MatchType;
+  readonly scope: "main_body";
+  readonly capitalizedVariant?: Cl00CapitalizedVariant;
+  readonly reason: string;
+  readonly mustReplaceCase: Cl00RegressionCase;
+  readonly mustPreserveCase: Cl00RegressionCase;
+}
+
+export const CL00_REPLACEMENTS: readonly Cl00ReplacementEntry[] = [
+  {
+    id: "CL00-01",
+    forbidden: "điểm cần canh(?=\\s+(là|của)\\b)",
+    replacement: "điểm cần lưu ý",
+    matchType: "regex",
+    scope: "main_body",
+    capitalizedVariant: {
+      pattern: "Điểm cần canh(?=\\s+(là|của)\\b)",
+      replacement: "Điểm cần lưu ý",
+    },
+    reason:
+      "Đính chính từ vựng Saint 10/12/2026: thay cụm mở đầu \"điểm cần canh là/của\" bằng \"điểm cần lưu ý\"; họ \"cần canh\" còn lại xử lý qua CL-01/CL-02.",
+    mustReplaceCase: {
+      input: "Điểm cần canh là chi tiêu bất ngờ.",
+      expected: "Điểm cần lưu ý là chi tiêu bất ngờ.",
+    },
+    mustPreserveCase: {
+      input: "Cần canh hòa khí trong nhà.",
+      expected: "Cần canh hòa khí trong nhà.",
+    },
+  },
+  {
+    id: "CL00-02",
+    forbidden: "(lo nghĩ|suy nghĩ|nghĩ) quá tay",
+    replacement: "$1 thái quá",
+    matchType: "verb_class",
+    scope: "main_body",
+    capitalizedVariant: {
+      pattern: "(Lo nghĩ|Suy nghĩ|Nghĩ) quá tay",
+      replacement: "$1 thái quá",
+    },
+    reason:
+      "Đính chính từ vựng Saint 10/12/2026: \"lo nghĩ quá tay\" là diễn đạt sai, chuẩn hóa thành \"lo nghĩ thái quá\".",
+    mustReplaceCase: {
+      input: "Đương số dễ lo nghĩ quá tay về việc cũ.",
+      expected: "Đương số dễ lo nghĩ thái quá về việc cũ.",
+    },
+    mustPreserveCase: {
+      input: "Tránh dồn sức quá tay trong một tuần.",
+      expected: "Tránh dồn sức quá tay trong một tuần.",
+    },
+  },
+] as const;

@@ -23,6 +23,7 @@
     "verify:library": "tsx scripts/verify-chart-library.ts",
     "verify:kb": "tsx scripts/verify-knowledge-base.ts",
     "verify:security": "tsx scripts/verify-security.ts",
+    "measure:dossier-v3": "tsx scripts/measure-dossier-v3.ts",
     "verify:all": "npm run verify:key-pool && npm run verify:dossier-context && npm run verify:dossier-ui && npm run verify:yunxian && npm run verify:library && npm run verify:kb && npm run verify:security"
   },
   "dependencies": {
