@@ -70,7 +70,16 @@ import {
   TpmGuardSkipError,
 } from './server/key-pool/executor.ts';
 import { KEY_POOL_BACKUP_MAX_BYTES } from './server/key-pool/types.ts';
-import { initKnowledgeBase } from './server/knowledge-base/loader.ts';
+import { getKnowledgeBaseSnapshot, initKnowledgeBase } from './server/knowledge-base/loader.ts';
+import {
+  buildAppendixB1,
+  buildAppendixB2,
+  buildAppendixB3Examples,
+  collectAppendixB4Ids,
+  type AppendixB4Item,
+  type DossierAppendixPayload,
+} from './src/lib/dossier-v3/appendix-builders.ts';
+import { B3_TERMINOLOGY_TEMPLATE } from './src/lib/dossier-v3/b3-terminology-template.ts';
 import {
   retrieveKnowledgeForChat,
   retrieveKnowledgeForDossierSection,
@@ -2382,6 +2391,75 @@ export function registerApiRoutes(
       reauditedForVersion: APP_VERSION,
       reauditedAt: Date.now(),
     });
+  });
+
+  // POST /api/dossier-appendix — Sinh Phụ lục kỹ thuật B1–B4 theo yêu cầu (không gọi LLM, không cần PIN)
+  app.post('/api/dossier-appendix', (req, res) => {
+    const body = req.body as {
+      chart?: ZiweiChart;
+      chapterTexts?: unknown;
+      referenceYear?: unknown;
+    } | undefined;
+
+    if (
+      !body ||
+      !body.chart ||
+      !Array.isArray(body.chart.palaces) ||
+      body.chart.palaces.length !== 12 ||
+      !body.chart.lunarInfo
+    ) {
+      res.status(400).json({
+        error: 'INVALID_INPUT',
+        message: 'Thiếu dữ liệu lá số Tử Vi 12 cung hợp lệ.',
+      });
+      return;
+    }
+
+    const rawTexts: string | string[] =
+      typeof body.chapterTexts === 'string'
+        ? body.chapterTexts
+        : Array.isArray(body.chapterTexts)
+          ? body.chapterTexts.filter((t): t is string => typeof t === 'string')
+          : [];
+
+    const refYear =
+      typeof body.referenceYear === 'number' && Number.isInteger(body.referenceYear)
+        ? body.referenceYear
+        : undefined;
+
+    const b1 = buildAppendixB1(body.chart);
+    const b2 = buildAppendixB2(body.chart, refYear);
+    const examples = buildAppendixB3Examples(body.chart);
+    const ids = collectAppendixB4Ids(rawTexts);
+
+    const kbSnapshot = getKnowledgeBaseSnapshot();
+    const items: AppendixB4Item[] = [];
+    const missingIds: string[] = [];
+    for (const id of ids) {
+      const entry = kbSnapshot.indices.byId.get(id);
+      if (entry) {
+        items.push({ id, sourceRef: entry.sourceRef });
+      } else {
+        missingIds.push(id);
+      }
+    }
+
+    const payload: DossierAppendixPayload = {
+      b1,
+      b2,
+      b3: {
+        template: B3_TERMINOLOGY_TEMPLATE,
+        examples,
+      },
+      b4: {
+        ids,
+        items,
+        missingIds,
+      },
+    };
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(payload);
   });
 
   // POST /api/interpret-chat — Chat Hỏi Đáp Chuyên Sâu (Stateless server, ghim dữ kiện lá số)

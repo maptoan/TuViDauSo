@@ -22,6 +22,7 @@
     "verify:dossier-v3-bands": "tsx scripts/verify-dossier-v3-bands.ts",
     "verify:dossier-v3-prompts": "tsx scripts/verify-dossier-v3-prompts.ts",
     "verify:dossier-v3-clarity": "tsx scripts/verify-dossier-v3-clarity.ts",
+    "verify:dossier-v3-appendix": "tsx scripts/verify-dossier-v3-appendix.ts",
     "verify:yunxian": "tsx scripts/verify-yunxian.ts",
     "verify:library": "tsx scripts/verify-chart-library.ts",
     "verify:kb": "tsx scripts/verify-knowledge-base.ts",
