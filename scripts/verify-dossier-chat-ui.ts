@@ -1087,20 +1087,21 @@ runTest('[PHA 3 · TEST-8] Server Prompt Builders chứa luật Cung Lưu, đủ
   assert.ok(periodBuilt.systemInstruction.includes('[Tự Hóa Can Cung'));
   assert.ok(periodBuilt.systemInstruction.includes('Cung Lưu <Tên Cung>'));
   assert.ok(periodBuilt.systemInstruction.includes('TUYỆT ĐỐI CẤM lược bỏ chữ "Lưu"'));
-  assert.ok(periodBuilt.systemInstruction.includes('ĐỦ CẢ 4 SAO TỨ HÓA CỦA KỲ HẠN'));
+  assert.ok(periodBuilt.systemInstruction.includes('Căn cứ ngắn:'));
+  assert.ok(periodBuilt.systemInstruction.includes('Phụ lục B2'));
   assert.ok(periodBuilt.prompt.includes('[Bảng Ánh Xạ Đầy Đủ 12 Cung Kỳ Hạn'));
 
   const dossierGroupBuilt = buildStrictDossierSectionPrompt(anChart, 'palaces_social_health');
-  assert.ok(dossierGroupBuilt.systemInstruction.includes('### Cung <Tên Cung> (<Can Chi>)'));
-  assert.ok(dossierGroupBuilt.systemInstruction.includes('chuẩn hóa hậu kiểm'));
+  assert.ok(dossierGroupBuilt.systemInstruction.includes('N. Cung <Tên Cung> (<Can Chi>)'));
+  assert.ok(dossierGroupBuilt.systemInstruction.includes('Căn cứ:'));
   assert.ok(dossierGroupBuilt.systemInstruction.includes('Canh Thìn'));
   assert.ok(dossierGroupBuilt.systemInstruction.includes('Canh Dần'));
   assert.ok(dossierGroupBuilt.systemInstruction.includes('TUYỆT ĐỐI KHÔNG viết dạng thường hóa sai quy chuẩn'));
 
   const horizonBuilt = buildStrictDossierSectionPrompt(anChart, 'horizon_5y');
-  assert.ok(horizonBuilt.systemInstruction.includes('Cung Lưu {A}'));
-  assert.ok(horizonBuilt.systemInstruction.includes('Mỗi khối năm nêu đủ 4 Hóa'));
-  assert.ok(horizonBuilt.systemInstruction.includes('mỗi Hóa đúng 1 câu văn xuôi ngắn (≤ 40 từ, không chứa Hóa khác, không bảng liệt kê)'));
+  assert.ok(horizonBuilt.systemInstruction.includes('Căn cứ ngắn:'));
+  assert.ok(horizonBuilt.systemInstruction.includes('Phụ lục B2'));
+  assert.ok(horizonBuilt.systemInstruction.includes('KHÔNG yêu cầu chép đủ 4 câu Hóa vào thân bài'));
 });
 
 runTest('[BỔ SUNG QĐ-G5 · TEST-9] Nối dây origInput trong formToBirthInfo (10:30, unknownTime, Tý muộn 23:30)', () => {
