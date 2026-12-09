@@ -44,6 +44,54 @@ import {
 import { hasValidCachedPeriodEntry } from './key-pool-ui';
 import { APP_VERSION } from './app-version';
 import { STAR_DESCRIPTIONS } from './ziwei/constants';
+import {
+  DOSSIER_TEMPLATE_VERSION_V3,
+  DOSSIER_PERIOD_PROMPT_VERSION_V3,
+  QC_SOURCE_CHAPTER_IDS,
+  CHECKLIST_SOURCE_CHAPTER_IDS,
+  computeDossierSourceHash,
+  classifyDossierRecord,
+  getDossierRecordKindLabel,
+  isQuickConclusionStale,
+  canGenerateQuickConclusion,
+  canGenerateChecklistChapter8,
+  getChapterTitleForRecordKind,
+  type DossierTemplateVersion,
+  type DossierRecordKind,
+  type SummaryAuditResult,
+  type StoredQuickConclusionState,
+} from './dossier-v3/migration';
+import {
+  renderAppendixMarkdown,
+  renderAppendixHtml,
+} from './dossier-v3/appendix-render';
+import {
+  buildAppendixB1,
+  buildAppendixB2,
+  buildAppendixB3Examples,
+  collectAppendixB4Ids,
+  type DossierAppendixPayload,
+} from './dossier-v3/appendix-builders';
+import { B3_TERMINOLOGY_TEMPLATE } from './dossier-v3/b3-terminology-template';
+
+export {
+  DOSSIER_TEMPLATE_VERSION_V3,
+  DOSSIER_PERIOD_PROMPT_VERSION_V3,
+  QC_SOURCE_CHAPTER_IDS,
+  CHECKLIST_SOURCE_CHAPTER_IDS,
+  computeDossierSourceHash,
+  classifyDossierRecord,
+  getDossierRecordKindLabel,
+  isQuickConclusionStale,
+  canGenerateQuickConclusion,
+  canGenerateChecklistChapter8,
+  getChapterTitleForRecordKind,
+  type DossierTemplateVersion,
+  type DossierRecordKind,
+  type SummaryAuditResult,
+  type StoredQuickConclusionState,
+  type DossierAppendixPayload,
+};
 
 export { APP_VERSION };
 
@@ -101,6 +149,7 @@ export interface AiPeriodEntry {
   deterministicRepairs?: DeterministicRepairRecord[];
   reauditedForVersion?: string;
   reauditedAt?: number;
+  templateVersion?: string;
   error?: string;
   errorCode?: string;
   errorCategory?: string;
@@ -115,7 +164,7 @@ export function buildChartIdentityKey(chart: ZiweiChart): string {
 }
 
 export function buildPeriodCacheKeyForYear(chart: ZiweiChart, year: number): string {
-  return `${buildChartIdentityKey(chart)}__liunian__liunian_${year}`;
+  return `${buildChartIdentityKey(chart)}__liunian__liunian_${year}__${DOSSIER_PERIOD_PROMPT_VERSION_V3}`;
 }
 
 export function buildDossierChapterCacheKey(
@@ -719,6 +768,7 @@ export function saveDossierSectionToCache(
   const normalizedChapterState: DossierChapterState = {
     ...chapterState,
     chapterId,
+    templateVersion: chapterState.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
     text: sanitizedText,
     incompleteText: sanitizedIncomplete,
     updatedAt: chapterState.updatedAt ?? Date.now(),
@@ -748,7 +798,37 @@ export function saveDossierSectionToCache(
   const record: StoredDossierRecord = {
     chartIdentityKey,
     updatedAt: Date.now(),
+    templateVersion:
+      existing?.templateVersion ??
+      normalizedChapterState.templateVersion ??
+      DOSSIER_TEMPLATE_VERSION_V3,
+    ...(existing?.quickConclusion
+      ? { quickConclusion: existing.quickConclusion }
+      : {}),
     sections: nextSections,
+  };
+  return upsertLruSessionEntry(
+    storage,
+    DOSSIER_LRU_INDEX_KEY,
+    dossierStorageKey,
+    record,
+    MAX_DOSSIERS_IN_SESSION,
+  ).ok;
+}
+
+export function saveDossierQuickConclusionToCache(
+  storage: StorageLike | null,
+  dossierStorageKey: string,
+  quickConclusion: StoredQuickConclusionState,
+  chart?: ZiweiChart,
+): boolean {
+  const existing = readDossierCacheEntry(storage, dossierStorageKey, chart);
+  if (!existing) return false;
+  const record: StoredDossierRecord = {
+    ...existing,
+    updatedAt: Math.max(existing.updatedAt || 0, quickConclusion.updatedAt || Date.now()),
+    templateVersion: existing.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
+    quickConclusion,
   };
   return upsertLruSessionEntry(
     storage,
@@ -1320,6 +1400,7 @@ export interface DossierChapterState {
   deterministicRepairs?: DeterministicRepairRecord[];
   reauditedForVersion?: string;
   reauditedAt?: number;
+  templateVersion?: string;
   sourceBadge?: DossierSourceBadge;
   updatedAt?: number;
 }
@@ -1329,7 +1410,12 @@ export function shouldAutoReauditChapter(params: {
   text?: string | null;
   reauditedForVersion?: string | null;
   currentVersion?: string;
+  templateVersion?: string | null;
 }): boolean {
+  // Mục 3 B-5: Chương legacy (không có templateVersion v3-2tier) miễn kiểm chứng lại khi APP_VERSION đổi
+  if (params.templateVersion !== DOSSIER_TEMPLATE_VERSION_V3) {
+    return false;
+  }
   const version = params.currentVersion ?? APP_VERSION;
   return (
     params.status === 'completed' &&
@@ -1781,6 +1867,8 @@ export async function runDossierSequentialWithDualFuse(
 export interface StoredDossierRecord {
   chartIdentityKey: string;
   updatedAt: number;
+  templateVersion?: DossierTemplateVersion | string;
+  quickConclusion?: StoredQuickConclusionState;
   sections: Partial<Record<DossierChapterId, DossierChapterState>>;
 }
 
@@ -1852,6 +1940,8 @@ export function resolveDossierChapterFromCaches(
         reauditedForVersion:
           periodEntry.reauditedForVersion ?? matchingLocal?.reauditedForVersion,
         reauditedAt: periodEntry.reauditedAt ?? matchingLocal?.reauditedAt,
+        templateVersion:
+          periodEntry.templateVersion ?? matchingLocal?.templateVersion,
         restoredFromLongerPartial: matchingLocal?.restoredFromLongerPartial,
         restoredNoticeVi: matchingLocal?.restoredNoticeVi,
         sourceBadge:
@@ -1881,6 +1971,8 @@ export function resolveDossierChapterFromCaches(
         reauditedForVersion:
           periodEntry.reauditedForVersion ?? matchingLocal?.reauditedForVersion,
         reauditedAt: periodEntry.reauditedAt ?? matchingLocal?.reauditedAt,
+        templateVersion:
+          periodEntry.templateVersion ?? matchingLocal?.templateVersion,
         sourceBadge: matchingLocal?.sourceBadge,
       };
     }
@@ -1901,6 +1993,8 @@ export function resolveDossierChapterFromCaches(
         reauditedForVersion:
           periodEntry.reauditedForVersion ?? matchingLocal?.reauditedForVersion,
         reauditedAt: periodEntry.reauditedAt ?? matchingLocal?.reauditedAt,
+        templateVersion:
+          periodEntry.templateVersion ?? matchingLocal?.templateVersion,
       };
     }
   }
@@ -3489,6 +3583,10 @@ export interface DossierExportOptions {
   includeManualFlagWarningsForChapters?:
     | ReadonlySet<DossierChapterId>
     | readonly DossierChapterId[];
+  templateVersion?: string;
+  recordKind?: DossierRecordKind;
+  quickConclusion?: StoredQuickConclusionState | null;
+  appendixPayload?: DossierAppendixPayload | null;
 }
 
 export function collectCriticalChaptersForExport(
@@ -3719,9 +3817,14 @@ export function buildDossierMarkdownExport(
     `- **Tiến độ hoàn thiện**: ${completedCount}/8 chương · **Xuất lúc**: ${exportedAt.toLocaleString('vi-VN')}`,
   );
 
-  lines.push('\n## Kết Luận Nhanh — Cốt Tủy Lá Số (5 Câu)');
-  for (const sLine of summaryLines) {
-    lines.push(`- ${sLine}`);
+  if ((options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || options?.recordKind === "v3-2tier") && options?.quickConclusion?.text?.trim()) {
+    lines.push("\n## Kết Luận Nhanh (Tầng 1)");
+    lines.push(options.quickConclusion.text.trim());
+  } else {
+    lines.push("\n## Kết Luận Nhanh — Cốt Tủy Lá Số (5 Câu)");
+    for (const sLine of summaryLines) {
+      lines.push(`- ${sLine}`);
+    }
   }
 
   lines.push('\n' + buildBodyGlossaryMarkdown(chart));
@@ -3745,7 +3848,8 @@ export function buildDossierMarkdownExport(
     lines.push(item.bodyMarkdown);
   }
 
-  lines.push('\n---\n\n' + buildDossierAppendicesMarkdown(chart, allRefs));
+  const isV3Md = options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || options?.recordKind === "v3-2tier";
+  lines.push("\n---\n\n" + (isV3Md && options?.appendixPayload ? renderAppendixMarkdown(options.appendixPayload) : buildDossierAppendicesMarkdown(chart, allRefs)));
 
   lines.push(
     '\n---\n*Lưu ý: Hồ sơ phục vụ tham khảo nghiên cứu mệnh lý Tử Vi Đẩu Số theo hệ thống Thiên Kỷ.*',
@@ -3820,7 +3924,9 @@ export function buildDossierStandaloneHtmlExport(
     })
     .join('\n');
 
-  const appendicesHtml = `<section class="appendices-section">${simpleMarkdownToHtml(buildDossierAppendicesMarkdown(chart, allRefs))}</section>`;
+  const isV3Export = options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || options?.recordKind === "v3-2tier";
+  const qcHtml = isV3Export && options?.quickConclusion?.text?.trim() ? `<section class="qc-section"><h2>Kết Luận Nhanh (Tầng 1)</h2>${simpleMarkdownToHtml(options.quickConclusion.text.trim())}</section>` : "";
+  const appendicesHtml = isV3Export && options?.appendixPayload ? `<section class="appendices-section">${renderAppendixHtml(options.appendixPayload)}</section>` : `<section class="appendices-section">${simpleMarkdownToHtml(buildDossierAppendicesMarkdown(chart, allRefs))}</section>`;
 
   return `<!DOCTYPE html>
 <html lang="vi">
@@ -3853,6 +3959,7 @@ export function buildDossierStandaloneHtmlExport(
 </head>
 <body>
   <article class="sheet ziwei-editorial-root">
+    ${qcHtml}
     ${pageOneHtml}
     ${glossaryHtml}
     <nav class="toc">

@@ -1,0 +1,323 @@
+import type { ZiweiChart } from '../src/lib/ziwei/types.ts';
+import { formatChartSummaryVi } from '../src/lib/ziwei/vi-i18n.ts';
+import {
+  CHECKLIST_SOURCE_CHAPTER_IDS,
+  QC_SOURCE_CHAPTER_IDS,
+  type SummaryAuditResult,
+} from '../src/lib/dossier-v3/migration.ts';
+import {
+  MAX_STAR_PALACE_WORD_RATIO,
+  STAR_PALACE_TOKENS_VI,
+  countWords,
+} from '../src/lib/dossier-v3/measure-spec.ts';
+import { DOSSIER_V3_WORD_BANDS } from '../src/lib/dossier-v3/word-bands.ts';
+import { CAN_CU_MAX_WORDS, CAN_CU_PREFIX, CAN_CU_SYNTAX_SPEC } from '../src/lib/dossier-v3/can-cu-syntax.ts';
+import { BRIGHTNESS_4_LEVELS } from '../src/lib/dossier-v3/brightness-map.ts';
+import { CL00_REPLACEMENTS } from '../src/lib/dossier-v3/cl-dictionaries.ts';
+import { lintClarity } from './knowledge-base/clarity-gate.ts';
+import {
+  extractKyLinesS3,
+  extractKySentencesForLabelAudit,
+  measureCh8ChecklistViolations,
+} from './knowledge-base/style-audit.ts';
+
+export type DossierSummaryKind = 'qc' | 'checklist';
+
+export interface DossierSummaryChapterInput {
+  id: string;
+  text: string;
+}
+
+export interface DossierSummaryRequestBody {
+  chart?: ZiweiChart;
+  chapters?: unknown;
+  kind?: unknown;
+}
+
+export type DossierSummaryValidationResult =
+  | {
+      ok: true;
+      chart: ZiweiChart;
+      kind: DossierSummaryKind;
+      chapters: DossierSummaryChapterInput[];
+    }
+  | {
+      ok: false;
+      status: 400;
+      error: 'INVALID_INPUT' | 'MISSING_SOURCE_CHAPTERS';
+      message: string;
+      missingChapterIds?: string[];
+    };
+
+export function validateDossierSummaryInput(
+  body: DossierSummaryRequestBody | undefined,
+): DossierSummaryValidationResult {
+  if (
+    !body ||
+    !body.chart ||
+    !Array.isArray(body.chart.palaces) ||
+    body.chart.palaces.length !== 12 ||
+    !body.chart.lunarInfo
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'INVALID_INPUT',
+      message: 'Thiếu dữ liệu lá số Tử Vi 12 cung hợp lệ.',
+    };
+  }
+
+  if (body.kind !== 'qc' && body.kind !== 'checklist') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'INVALID_INPUT',
+      message: 'Trường kind phải là "qc" hoặc "checklist".',
+    };
+  }
+
+  const kind: DossierSummaryKind = body.kind;
+  const requiredIds: readonly string[] =
+    kind === 'qc' ? QC_SOURCE_CHAPTER_IDS : CHECKLIST_SOURCE_CHAPTER_IDS;
+
+  const chapterMap = new Map<string, string>();
+  if (Array.isArray(body.chapters)) {
+    for (const item of body.chapters) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof (item as { id?: unknown }).id === 'string' &&
+        typeof (item as { text?: unknown }).text === 'string'
+      ) {
+        const id = (item as { id: string }).id.trim();
+        const text = (item as { text: string }).text.trim();
+        if (id && text) {
+          chapterMap.set(id, text);
+        }
+      }
+    }
+  }
+
+  const missingChapterIds = requiredIds.filter((id) => !chapterMap.has(id));
+  if (missingChapterIds.length > 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'MISSING_SOURCE_CHAPTERS',
+      message:
+        'Thiếu chương nguồn bắt buộc cho ' +
+        (kind === 'qc' ? 'Kết Luận Nhanh' : 'Checklist hành động') +
+        ': ' +
+        missingChapterIds.join(', '),
+      missingChapterIds,
+    };
+  }
+
+  const chapters: DossierSummaryChapterInput[] = requiredIds.map((id) => ({
+    id,
+    text: chapterMap.get(id) ?? '',
+  }));
+
+  return {
+    ok: true,
+    chart: body.chart,
+    kind,
+    chapters,
+  };
+}
+
+function buildSummaryClGuidance(): string {
+  const lines = CL00_REPLACEMENTS.map(
+    (entry) =>
+      '   - [' +
+      entry.id +
+      '] CẤM "' +
+      entry.forbidden +
+      '" -> thay bằng "' +
+      entry.replacement +
+      '"',
+  );
+  return [
+    'QUY TẮC RÕ NGHĨA & CỤM CẤM (CL-00):',
+    ...lines,
+    '   - Mỗi câu tư vấn phải có động từ hành vi + tân ngữ cụ thể (không viết lời khuyên chung chung).',
+    '   - Câu chứa cặp đối lập phải nêu tiêu chí phân tách rõ ràng (hạn chót, con số, người liên quan).',
+  ].join("\n");
+}
+
+export function buildDossierSummaryPrompt(params: {
+  chart: ZiweiChart;
+  chapters: DossierSummaryChapterInput[];
+  kind: DossierSummaryKind;
+}): { systemInstruction: string; prompt: string; minWords: number; maxWords: number } {
+  const chartSummary = formatChartSummaryVi(params.chart);
+  const clGuidance = buildSummaryClGuidance();
+  const canCuRule =
+    'Dòng "' +
+    CAN_CU_PREFIX +
+    '" (nếu viện dẫn sao/cung): tối đa ' +
+    CAN_CU_MAX_WORDS +
+    ' từ, gồm ' +
+    CAN_CU_SYNTAX_SPEC.requiredComponents.join('; ') +
+    ' (độ sáng 4 mức: ' +
+    BRIGHTNESS_4_LEVELS.join(' / ') +
+    ').';
+
+  const band =
+    params.kind === 'qc'
+      ? DOSSIER_V3_WORD_BANDS.quick_conclusion
+      : DOSSIER_V3_WORD_BANDS.chapter_8;
+
+  const roleText =
+    params.kind === 'qc'
+      ? 'Bạn đang tổng hợp Kết Luận Nhanh (QC) tầng 1 cho Hồ Sơ Toàn Diện Tử Vi Thiên Kỷ v3.'
+      : 'Bạn đang tổng hợp Chương 8 — Checklist Hành Động thực tế từ Chương 1–7 cho Hồ Sơ Toàn Diện Tử Vi Thiên Kỷ v3.';
+
+  const modeRules =
+    params.kind === 'qc'
+      ? [
+          '1. ĐỘ DÀI MỤC TIÊU: ' + band.min + '–' + band.max + ' từ (trọng tâm ' + band.mid + ' từ).',
+          '2. KHÔNG KHẲNG ĐỊNH KỸ THUẬT MỚI: Chỉ tổng hợp, cô đọng lại các kết luận, sao, cung, Tứ Hóa và nhận định ĐÃ CÓ trong 8 chương nguồn bên dưới. CẤM tự suy diễn thêm sao, cung hoặc luận điểm kỹ thuật mới chưa xuất hiện ở chương nguồn.',
+          '3. TRÍCH DẪN KẾ THỪA: Nếu giữ lại luận điểm có mã nguồn [Nguồn: ...] hoặc [KB:...] từ chương nguồn thì kế thừa đúng mã đó, tuyệt đối không bịa mã mới.',
+          '4. KỲ MỨC 0: KHÔNG viết dòng Kỳ Đại Hạn hay nhãn [Tứ Hóa Đại Hạn Kỳ...] trong Kết Luận Nhanh.',
+          '5. CẤU TRÚC: Trình bày theo các đề mục đánh số "N. <Trọng tâm>: ...", nói đời sống trước, kết mỗi mục bằng "Tóm lại:" hoặc "Khuyên:" (<= 40 từ). ' + canCuRule,
+        ].join("\n")
+      : [
+          '1. ĐỘ DÀI MỤC TIÊU: ' + band.min + '–' + band.max + ' từ (trọng tâm ' + band.mid + ' từ).',
+          '2. MỖI MỤC MỘT HÀNH ĐỘNG CỤ THỂ: Tổng hợp từ Chương 1–7 thành các mục đánh số "N. <Nhóm việc>: ...". Mỗi mục phải có động từ hành vi + tân ngữ cụ thể (việc nên làm, ngưỡng thời gian hoặc dấu hiệu kiểm chứng), không viết lời khuyên mơ hồ.',
+          '3. KHÔNG KHẲNG ĐỊNH KỸ THUẬT MỚI: Mọi sao/cung/Tứ Hóa nhắc tới phải có trong Chương 1–7 nguồn.',
+          '4. KẾT MỤC: Kết mỗi mục bằng dòng "Khuyên:" hoặc "Tóm lại:" (<= 40 từ) và dòng "' + CAN_CU_PREFIX + '" khi viện dẫn sao/cung. ' + canCuRule,
+        ].join("\n");
+
+  const systemInstruction = [
+    'Bạn là chuyên gia Tử Vi Đẩu Số hệ thống Thiên Kỷ (Nghê Hải Hạ).',
+    roleText,
+    'NGUYÊN TẮC BẮT BUỘC:',
+    modeRules,
+    clGuidance,
+    'Chỉ xuất văn bản tiếng Việt chuẩn mực, không chữ Hán, không mở đầu rào đón.',
+  ].join("\n\n");
+
+  const chaptersBlock = params.chapters
+    .map((c) => "=== CHƯƠNG NGUỒN: " + c.id + " ===\n" + c.text)
+    .join("\n\n");
+
+  const prompt = [
+    '=== TÓM TẮT LÁ SỐ XÁC ĐỊNH ===',
+    chartSummary,
+    '=== NỘI DUNG CÁC CHƯƠNG NGUỒN ===',
+    chaptersBlock,
+    '=== YÊU CẦU XUẤT BẢN ===',
+    params.kind === 'qc'
+      ? 'Hãy viết Kết Luận Nhanh (' + band.min + '–' + band.max + ' từ) tổng hợp trung thực từ 8 chương nguồn trên.'
+      : 'Hãy viết Checklist Hành Động (' + band.min + '–' + band.max + ' từ) tổng hợp trung thực từ Chương 1–7 trên.',
+  ].join("\n\n");
+
+  return {
+    systemInstruction,
+    prompt,
+    minWords: band.min,
+    maxWords: band.max,
+  };
+}
+
+const SI_HUA_TOKENS_VI: readonly string[] = [
+  'Hóa Lộc',
+  'Hóa Quyền',
+  'Hóa Khoa',
+  'Hóa Kỵ',
+];
+
+function escapeRegexLiteral(s: string): string {
+  const specials = new Set(['.', '*', '+', '?', '^', '(', ')', '{', '}', '|', '[', ']', '\\']);
+  let out = '';
+  for (const ch of s) {
+    out += specials.has(ch) ? '\\' + ch : ch;
+  }
+  return out;
+}
+
+function buildTokenRegex(tokens: readonly string[]): RegExp {
+  const escaped = tokens.map((t) => escapeRegexLiteral(t.normalize('NFC')));
+  return new RegExp('(?<!\\p{L})(?:' + escaped.join('|') + ')(?!\\p{L})', 'giu');
+}
+
+export function auditDossierSummaryText(
+  text: string,
+  chapters: ReadonlyArray<{ id: string; text: string }>,
+  kind: DossierSummaryKind,
+): SummaryAuditResult {
+  const normalizedText = text.normalize('NFC').trim();
+  const wordCount = countWords(normalizedText);
+
+  const clarity = lintClarity(normalizedText, {
+    sectionId: kind === 'qc' ? 'quick_conclusion' : 'horizon_10y',
+  });
+
+  const starPalaceRe = buildTokenRegex(STAR_PALACE_TOKENS_VI);
+  const starPalaceMatches = normalizedText.match(starPalaceRe) ?? [];
+  const starPalaceRatio = Number(
+    (starPalaceMatches.length / Math.max(1, wordCount)).toFixed(4),
+  );
+
+  const sourceConcat = chapters
+    .map((c) => c.text.normalize('NFC'))
+    .join("\n")
+    .toLowerCase();
+
+  const factTokens = [...STAR_PALACE_TOKENS_VI, ...SI_HUA_TOKENS_VI];
+  const factRe = buildTokenRegex(factTokens);
+  const foundTokens = normalizedText.match(factRe) ?? [];
+  const seenLower = new Set<string>();
+  const unmatchedSourceTokens: string[] = [];
+
+  for (const tok of foundTokens) {
+    const lower = tok.normalize('NFC').toLowerCase();
+    if (seenLower.has(lower)) continue;
+    seenLower.add(lower);
+    const singleRe = buildTokenRegex([tok]);
+    if (!singleRe.test(sourceConcat)) {
+      unmatchedSourceTokens.push(tok);
+    }
+  }
+
+  let kyViolations = 0;
+  if (kind === 'qc') {
+    const kySet = new Set<string>([
+      ...extractKyLinesS3(normalizedText),
+      ...extractKySentencesForLabelAudit(normalizedText),
+    ]);
+    kyViolations = kySet.size;
+  }
+
+  const checklistViolations =
+    kind === 'checklist' ? measureCh8ChecklistViolations(normalizedText).length : 0;
+
+  const band =
+    kind === 'qc'
+      ? DOSSIER_V3_WORD_BANDS.quick_conclusion
+      : DOSSIER_V3_WORD_BANDS.chapter_8;
+
+  const passed =
+    wordCount >= band.min &&
+    wordCount <= band.max &&
+    clarity.violations.length === 0 &&
+    starPalaceRatio <= MAX_STAR_PALACE_WORD_RATIO &&
+    unmatchedSourceTokens.length === 0 &&
+    (kind === 'qc' ? kyViolations === 0 : checklistViolations === 0);
+
+  return {
+    passed,
+    kind,
+    wordCount,
+    starPalaceRatio,
+    clarityIssueCount: clarity.violations.length,
+    clarityIssues: clarity.violations.map((v) => ({
+      ruleId: v.rule,
+      message: v.reason,
+    })),
+    unmatchedSourceTokens,
+    kyViolations,
+    checklistViolations,
+  };
+}

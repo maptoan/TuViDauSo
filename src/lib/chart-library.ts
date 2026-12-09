@@ -7,6 +7,7 @@ import { VI_BRANCHES, VI_SHICHEN, VI_STEMS, translateStarName, translateWuxingJu
 import type { BirthFormState, ZiweiChart } from './ziwei/types';
 import {
   DOSSIER_CHAPTER_SPECS,
+  DOSSIER_TEMPLATE_VERSION_V3,
   DOSSIER_LRU_INDEX_KEY,
   buildDossierHeaderMetadata,
   buildDossierStorageKey,
@@ -22,6 +23,7 @@ import {
   type DossierChapterState,
   type StorageLike,
   type StoredDossierRecord,
+  type StoredQuickConclusionState,
 } from './dossier-chat-ui';
 
 // ─── 1. HẰNG SỐ & KHÓA LƯU TRỮ (POST-PANEL V2 + ĐC-1..ĐC-5) ─────────────────
@@ -971,6 +973,8 @@ function writeSessionMirrorDossier(record: StoredDossierRecord): void {
     {
       chartIdentityKey: record.chartIdentityKey,
       updatedAt: record.updatedAt,
+      ...(record.templateVersion !== undefined ? { templateVersion: record.templateVersion } : {}),
+      ...(record.quickConclusion !== undefined ? { quickConclusion: record.quickConclusion } : {}),
       sections: completedSections,
     } satisfies StoredDossierRecord,
     5,
@@ -1020,6 +1024,8 @@ export function sanitizeFullDossierRecord(
   return {
     chartIdentityKey: canonicalKey,
     updatedAt: record.updatedAt || Date.now(),
+    ...(record.templateVersion !== undefined ? { templateVersion: record.templateVersion } : {}),
+    ...(record.quickConclusion !== undefined ? { quickConclusion: record.quickConclusion } : {}),
     sections: cleanedSections,
   };
 }
@@ -1086,6 +1092,8 @@ export function mergeDossierRecords(
       chartIdentityKey,
       updatedAt: maxUpdatedAt,
       sections: mergedSections,
+      ...(localRecord.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || incomingRecord.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 ? { templateVersion: DOSSIER_TEMPLATE_VERSION_V3 } : (localRecord.templateVersion ?? incomingRecord.templateVersion) !== undefined ? { templateVersion: localRecord.templateVersion ?? incomingRecord.templateVersion } : {}),
+      ...(localRecord.quickConclusion || incomingRecord.quickConclusion ? { quickConclusion: localRecord.quickConclusion && incomingRecord.quickConclusion ? (incomingRecord.quickConclusion.updatedAt > localRecord.quickConclusion.updatedAt ? incomingRecord.quickConclusion : localRecord.quickConclusion) : (localRecord.quickConclusion ?? incomingRecord.quickConclusion) } : {}),
     },
     chartIdentityKey,
     chart,
@@ -2641,6 +2649,8 @@ export function removeSingleDossierChapterFromLibrary(
     ? {
         chartIdentityKey,
         updatedAt: nowMs,
+        ...(existingRecord.templateVersion !== undefined ? { templateVersion: existingRecord.templateVersion } : {}),
+        ...(existingRecord.quickConclusion !== undefined ? { quickConclusion: existingRecord.quickConclusion } : {}),
         sections: nextSections,
       }
     : null;
@@ -2841,6 +2851,7 @@ export function saveDossierSectionToLibrary(
     chapterId,
     sectionCacheKey: `${chartIdentityKey}::${chapterId}`,
     text: sanitizedText,
+    templateVersion: chapterState.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
     incompleteText: sanitizedIncomplete,
     updatedAt: now,
   };
@@ -2848,6 +2859,8 @@ export function saveDossierSectionToLibrary(
   const nextRecord: StoredDossierRecord = {
     chartIdentityKey,
     updatedAt: now,
+    templateVersion: existingRecord?.templateVersion ?? nextChapter.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
+    ...(existingRecord?.quickConclusion ? { quickConclusion: existingRecord.quickConclusion } : {}),
     sections: {
       ...(existingRecord?.sections ?? {}),
       [chapterId]: nextChapter,
@@ -2870,6 +2883,30 @@ export function saveDossierSectionToLibrary(
     writeLibraryIndexStore({ ...store, entries: nextEntries });
   }
 
+  notifyLibraryListeners();
+  return true;
+}
+
+export function saveDossierQuickConclusionToLibrary(
+  chart: ZiweiChart,
+  quickConclusion: StoredQuickConclusionState,
+): boolean {
+  if (isHistoryDisabledOnDevice()) return false;
+  const chartIdentityKey = buildChartIdentityKey(chart);
+  const existingRecord =
+    inMemoryDossierMirror.get(chartIdentityKey) ??
+    pendingDossierMutations.get(chartIdentityKey) ??
+    readHotDossierFromLocalStorage(chartIdentityKey);
+  if (!existingRecord) return false;
+  const now = quickConclusion.updatedAt || Date.now();
+  const nextRecord: StoredDossierRecord = {
+    ...existingRecord,
+    chartIdentityKey,
+    updatedAt: Math.max(existingRecord.updatedAt || 0, now),
+    templateVersion: existingRecord.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
+    quickConclusion,
+  };
+  persistDossierToTargets(nextRecord, chart);
   notifyLibraryListeners();
   return true;
 }

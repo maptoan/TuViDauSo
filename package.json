@@ -1,7 +1,7 @@
 {
   "name": "tu-vi-thien-ky",
   "private": true,
-  "version": "1.12.0",
+  "version": "1.13.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -19,6 +19,8 @@
     "verify:key-pool": "tsx scripts/verify-key-pool.ts",
     "verify:dossier-context": "tsx scripts/verify-dossier-context.ts",
     "verify:dossier-ui": "tsx scripts/verify-dossier-chat-ui.ts",
+    "verify:dossier-readability": "tsx scripts/verify-dossier-readability.ts",
+    "verify:dossier-v3-migration": "tsx scripts/verify-dossier-v3-migration.ts",
     "verify:dossier-v3-bands": "tsx scripts/verify-dossier-v3-bands.ts",
     "verify:dossier-v3-prompts": "tsx scripts/verify-dossier-v3-prompts.ts",
     "verify:dossier-v3-clarity": "tsx scripts/verify-dossier-v3-clarity.ts",

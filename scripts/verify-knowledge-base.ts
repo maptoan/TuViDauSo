@@ -1977,7 +1977,7 @@ async function runVerification() {
 
         // 3) Ca Lưu Niên 2026 qua periodContext với cacheKey đầy đủ (${chartIdentityKey}__liunian__liunian_2026) — xác nhận sửa P05
         const ctx2026 = buildYunxianPeriodContext(chart1977, { mode: 'liunian', year: 2026 })!;
-        assert.ok(ctx2026.cacheKey.endsWith('__liunian_2026'));
+        assert.ok(ctx2026.cacheKey.endsWith('__liunian_2026__v3'));
         const rPeriodZero = await fetch(`${baseUrl}/api/audit-dossier-section`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

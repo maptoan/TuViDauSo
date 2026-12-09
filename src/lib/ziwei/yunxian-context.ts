@@ -1,3 +1,4 @@
+import { DOSSIER_PERIOD_PROMPT_VERSION_V3 } from '../dossier-v3/migration.ts';
 import type { Palace, SiHua, ZiweiChart } from './types.ts';
 import { LUCUN_TABLE, PALACE_NAMES_ORDER, STAR_DESCRIPTIONS, TIANMA_TABLE } from './constants.ts';
 import { SCHOOL_AX } from './school-tables.generated.ts';
@@ -700,7 +701,7 @@ export function buildYunxianPeriodContext(
 
   return {
     mode: input.mode,
-    cacheKey: `${chartIdentityKey}__${input.mode}__${periodId}`,
+    cacheKey: `${chartIdentityKey}__${input.mode}__${periodId}__${DOSSIER_PERIOD_PROMPT_VERSION_V3}`,
     periodId,
     periodTitleVi,
     periodScopeNoteVi,

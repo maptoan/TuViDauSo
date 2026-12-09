@@ -152,7 +152,7 @@ import {
   upsertLruSessionEntry,
 } from '../src/lib/dossier-chat-ui';
 
-const EXPECTED_VERSION = '1.12.0';
+const EXPECTED_VERSION = '1.13.0';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
@@ -2169,8 +2169,12 @@ runTest('[BRIEF 1.5.7 · ĐK-157-P06/P07] Truyền reauditedForVersion/reaudited
 
   // 3) Helper tự động kiểm chứng lại & định dạng ngày
   assert.equal(
-    shouldAutoReauditChapter({ status: 'completed', text: 'abc', reauditedForVersion: '1.5.4' }),
+    shouldAutoReauditChapter({ status: 'completed', text: 'abc', reauditedForVersion: '1.5.4', templateVersion: 'v3-2tier' }),
     true,
+  );
+  assert.equal(
+    shouldAutoReauditChapter({ status: 'completed', text: 'abc', reauditedForVersion: '1.5.4' }),
+    false,
   );
   assert.equal(
     shouldAutoReauditChapter({ status: 'completed', text: 'abc', reauditedForVersion: APP_VERSION }),

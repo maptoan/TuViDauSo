@@ -80,6 +80,14 @@ import {
   type DossierAppendixPayload,
 } from './src/lib/dossier-v3/appendix-builders.ts';
 import { B3_TERMINOLOGY_TEMPLATE } from './src/lib/dossier-v3/b3-terminology-template.ts';
+import { computeDossierSourceHash } from './src/lib/dossier-v3/migration.ts';
+import {
+  auditDossierSummaryText,
+  buildDossierSummaryPrompt,
+  validateDossierSummaryInput,
+  type DossierSummaryRequestBody,
+} from './server/dossier-summary.ts';
+import { applyCl00Normalize } from './server/knowledge-base/clarity-gate.ts';
 import {
   retrieveKnowledgeForChat,
   retrieveKnowledgeForDossierSection,
@@ -2391,6 +2399,102 @@ export function registerApiRoutes(
       reauditedForVersion: APP_VERSION,
       reauditedAt: Date.now(),
     });
+  });
+
+  // POST /api/interpret-dossier-summary — Sinh QC (350-450 từ) hoặc Checklist Ch.8 (300-500 từ) từ các chương nguồn
+  app.post('/api/interpret-dossier-summary', async (req, res) => {
+    if (!enforceAiRateLimit(req, res, 'chapter', limiter)) return;
+    const validated = validateDossierSummaryInput(
+      req.body as DossierSummaryRequestBody | undefined,
+    );
+    if (!validated.ok) {
+      res.status(validated.status).json({
+        error: validated.error,
+        message: validated.message,
+        ...(validated.missingChapterIds
+          ? { missingChapterIds: validated.missingChapterIds }
+          : {}),
+      });
+      return;
+    }
+
+    const { systemInstruction, prompt } = buildDossierSummaryPrompt({
+      chart: validated.chart,
+      chapters: validated.chapters,
+      kind: validated.kind,
+    });
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    let accumulatedText = '';
+    let interruptedInfo = null as {
+      reason?: string;
+      errorCategory?: string;
+    } | null;
+
+    try {
+      await keyPoolManager.executeStream({
+        prompt,
+        systemInstruction,
+        signal: abortController.signal,
+        onChunk: (text) => {
+          const safeChunk = sanitizeLayer3AOnly(text);
+          if (safeChunk) {
+            accumulatedText += safeChunk;
+          }
+        },
+        onInterrupted: (ev) => {
+          interruptedInfo = {
+            reason: ev.reason,
+            errorCategory: ev.errorCategory,
+          };
+        },
+      });
+
+      if (interruptedInfo || !accumulatedText.trim()) {
+        res.status(503).json({
+          error: 'SUMMARY_GENERATION_INTERRUPTED',
+          message:
+            interruptedInfo?.reason ||
+            'Không nhận được nội dung tổng hợp từ mô hình AI.',
+          ...(interruptedInfo?.errorCategory
+            ? { errorCategory: interruptedInfo.errorCategory }
+            : {}),
+        });
+        return;
+      }
+
+      const normalizedText = applyCl00Normalize(
+        normalizeChapterBody(accumulatedText),
+      ).text;
+      const sourceHash = computeDossierSourceHash(validated.chapters);
+      const audit = auditDossierSummaryText(
+        normalizedText,
+        validated.chapters,
+        validated.kind,
+      );
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        text: normalizedText,
+        sourceHash,
+        audit,
+      });
+    } catch (err) {
+      if (res.writableEnded) return;
+      const payload = buildStructuredStreamErrorPayload(err);
+      res.status(payload.httpStatus).json({
+        error: payload.error,
+        errorCategory: payload.errorCategory,
+        minRemainingCooldownSec: payload.minRemainingCooldownSec,
+        message: payload.message,
+      });
+    }
   });
 
   // POST /api/dossier-appendix — Sinh Phụ lục kỹ thuật B1–B4 theo yêu cầu (không gọi LLM, không cần PIN)
