@@ -83,7 +83,8 @@ export type ChapterRetryReason =
   | "critical_flags+style"
   | "citations+critical_flags+style"
   | "opening_rewrite"
-  | "long_sentence_rewrite";
+  | "long_sentence_rewrite"
+  | "clarity_sentence_rewrite";
 
 export interface ChapterAttemptResult<TMeta = unknown> {
   rawText: string;
@@ -703,12 +704,37 @@ function evaluateU3PostTransform(args: {
 }
 
 interface U4bTargetItem {
-  kind: "long_bullet" | "long_prose_sentence" | "long_bullet_sentence";
+  kind: "long_bullet" | "long_prose_sentence" | "long_bullet_sentence" | "clarity_sentence";
   originalText: string;
   wordCount: number;
   lineIndex?: number;
   boldLabel?: string;
   hadStarInBullet?: boolean;
+  clarityRule?: string;
+  clarityReason?: string;
+}
+
+function collectClarityTargets(
+  bodyText: string,
+  styleAudit: ChapterStyleAuditResult,
+  maxItems = 12,
+): U4bTargetItem[] {
+  const seen = new Set<string>();
+  const targets: U4bTargetItem[] = [];
+  for (const v of styleAudit.clarityViolations) {
+    if (seen.has(v.sentence)) continue;
+    if (!bodyText.includes(v.sentence)) continue;
+    seen.add(v.sentence);
+    targets.push({
+      kind: "clarity_sentence",
+      originalText: v.sentence,
+      wordCount: countAuditWords(v.sentence),
+      clarityRule: v.rule,
+      clarityReason: v.reason,
+    });
+    if (targets.length >= maxItems) break;
+  }
+  return targets;
 }
 
 function collectU4bTargets(bodyText: string, maxItems = 12): U4bTargetItem[] {
@@ -954,7 +980,23 @@ function applyU4bItems(
       continue;
     }
 
-    if (t.kind === "long_prose_sentence") {
+    if (t.kind === "clarity_sentence") {
+      if (!rep.trim()) {
+        itemReasons.push({
+          code: "U4B_ITEM_SHAPE",
+          message: "Mục [" + (i + 1) + "] (sửa CL) trả về rỗng.",
+        });
+        continue;
+      }
+      if (!bodyText.includes(t.originalText)) {
+        itemReasons.push({
+          code: "ITEM_NOT_FOUND",
+          message: "Không tìm thấy câu gốc của mục [" + (i + 1) + "] trong văn bản.",
+        });
+        continue;
+      }
+      validProseEdits.push({ original: t.originalText, rep: rep.trim() });
+    } else if (t.kind === "long_prose_sentence") {
       const sents = splitProseSents(rep);
       const maxW = sents.length > 0 ? Math.max(...sents.map((st) => countAuditWords(st))) : 0;
       if (sents.length === 0 || maxW > 60) {
@@ -2146,6 +2188,109 @@ export async function generateWithRetry<TMeta = unknown>(
     if (u4bAcceptedAny) {
       retryCount += 1;
       retryReasons.push("long_sentence_rewrite");
+    }
+  }
+
+  // CL: Pha sửa câu trượt cổng rõ nghĩa (tái dùng máy móc U4b, tối đa 2 vòng trong trần 8 lượt gọi)
+  if (
+    styleEnabled &&
+    maxRetries > 0 &&
+    llmCallCount < MAX_CHAPTER_LLM_CALLS &&
+    !(params.isAborted?.() ?? false) &&
+    chosenStyleAudit &&
+    chosenStyleAudit.clarityViolations.length > 0
+  ) {
+    let clAcceptedAny = false;
+    let clTargets = collectClarityTargets(chosenBodyText, chosenStyleAudit, 12);
+    const clMaxTries = 2;
+    for (let clTry = 1; clTry <= clMaxTries; clTry += 1) {
+      if (
+        clTargets.length === 0 ||
+        llmCallCount >= MAX_CHAPTER_LLM_CALLS ||
+        (params.isAborted?.() ?? false)
+      ) {
+        break;
+      }
+      const clLines = [
+        "[SỬA CÂU RÕ NGHĨA (CL) — " + (params.verifyOptions.sectionId ?? params.chapterMode) + "]:",
+        "Các câu tư vấn sau chưa đạt cổng rõ nghĩa (CL-00..CL-05, CL-07). Hãy viết lại từng câu theo đúng chuẩn:",
+        "- Dùng động từ hành vi cụ thể (ghi, hỏi, kiểm tra, đọc lại, ký, hoãn, đặt, hẹn, chốt...) kèm đối tượng đời sống và số/mốc thời gian cụ thể.",
+        "- Nếu có cặp đối lập, nêu tiêu chí phân loại bằng số/hạn chót/người liên quan.",
+        "- Mỗi câu tư vấn <= 35 từ (mỗi vế sau ; <= 25 từ; dòng Khuyên <= 20 từ/vế).",
+        "- Giữ nguyên 100% dữ kiện cứng: [Nguồn: ...], can-chi, năm/tuổi/số, tên sao, tên cung, độ sáng, Hóa.",
+        ...(chosenStyleAudit.cl00RewriteRecommended
+          ? ["- Lưu ý: chương có >= 3 lần thay CL-00, cần viết lại các câu trên tự nhiên, tuyệt đối không dùng cụm cấm."]
+          : []),
+        "- Trả về đúng thứ tự theo định dạng [1] ..., [2] ...:",
+        "",
+        ...clTargets.map(
+          (item, idx) =>
+            "[" + (idx + 1) + "] (" + (item.clarityRule ?? "CL") + ": " + (item.clarityReason ?? "") + ") " + item.originalText,
+        ),
+      ];
+
+      const clAttemptIdx = llmCallCount;
+      llmCallCount += 1;
+      params.onRetrying?.({
+        attemptIndex: clAttemptIdx,
+        reason: "clarity_sentence_rewrite",
+        retryingForCitations: false,
+        retryingForFlags: false,
+        retryingForStyle: true,
+        message: "Đang sửa các câu chưa đạt cổng rõ nghĩa (CL)...",
+      });
+
+      let clAttempt: ChapterAttemptResult<TMeta>;
+      try {
+        clAttempt = await params.executeAttempt({
+          prompt: clLines.join("\n"),
+          attemptIndex: clAttemptIdx,
+          reason: "clarity_sentence_rewrite",
+        });
+      } catch (err) {
+        clAttempt = { rawText: "", wasInterrupted: true, error: err };
+      }
+
+      if (params.isAborted?.() ?? false) break;
+      if (clAttempt.wasInterrupted || clAttempt.error !== undefined || !clAttempt.rawText.trim()) {
+        continue;
+      }
+
+      const cleanedCl = stripRewriteFences(clAttempt.rawText);
+      const applied = applyU4bItems(chosenBodyText, clTargets, cleanedCl);
+      if (applied.appliedCount === 0) continue;
+
+      const clTransformed = transform(applied.candidateRaw);
+      const clAudit = verifyAcademicCitationsAndClaims(
+        clTransformed.bodyText,
+        params.allowedEntries,
+        params.verifyOptions,
+      );
+      const clWordCount = countAuditWords(clTransformed.bodyText);
+      attemptWordCounts.push(clWordCount);
+      const clStyleAudit = auditChapterStyle(clTransformed.bodyText, styleAuditOptions);
+
+      if (
+        clAudit.auditFlags.filter((f) => f.severity === "critical").length <= chosenAudit.auditFlags.filter((f) => f.severity === "critical").length &&
+        clStyleAudit.clarityViolations.length < chosenStyleAudit.clarityViolations.length
+      ) {
+        chosenBodyText = clTransformed.bodyText;
+        chosenMeta = clAttempt.meta ?? chosenMeta;
+        chosenAudit = clAudit;
+        chosenStyleAudit = clStyleAudit;
+        chosenNormalizedChanged = Boolean(clTransformed.bodyChangedByNormalization);
+        replacedFromInitial = true;
+        pendingAddendumToStream = "";
+        chosenWordCount = clWordCount;
+        clAcceptedAny = true;
+
+        if (chosenStyleAudit.clarityViolations.length === 0) break;
+        clTargets = collectClarityTargets(chosenBodyText, chosenStyleAudit, 12);
+      }
+    }
+    if (clAcceptedAny) {
+      retryCount += 1;
+      retryReasons.push("clarity_sentence_rewrite");
     }
   }
 
