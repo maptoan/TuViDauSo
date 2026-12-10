@@ -114,7 +114,7 @@ async function postJsonRetry(path: string, body: unknown, label: string) {
 
 function stripTail(text: string): string {
   const marker = '*Lưu ý: Nội dung tham khảo';
-  const i = text.indexOf(marker);
+  const i = text.lastIndexOf(marker);
   if (i < 0) return text;
   const lineEnd = text.indexOf('\n', i);
   return lineEnd < 0 ? text : text.slice(0, lineEnd);

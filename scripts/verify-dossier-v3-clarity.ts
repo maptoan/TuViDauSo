@@ -264,6 +264,83 @@ runCheck("B6-fix3: action verb rèn luyện, numbered heading N. <Title>:, multi
   const res = lintClarity(text);
   assert.equal(res.violations.length, 0, "Expected 0 clarity violations, got: " + JSON.stringify(res.violations));
 });
+
+runCheck("B6-fix4: standard heading on same line as prose & lone Căn cứ with blank line", () => {
+  const text = [
+    "3. Điểm Cần Lưu Ý & Trục Xung Chiếu Đương số nên ghi lại hạn chót thanh toán 15 ngày trước khi ký hợp đồng.",
+    "**Điểm Thuận Lợi & Động Lực Đời Sống:** Đương số nên đặt lịch họp 30 phút mỗi tuần với đối tác.",
+    "Căn cứ:",
+    "",
+    "Cung Mệnh có áp lực nhưng cần giữ tâm tĩnh và kỷ luật.",
+    "",
+    "Khuyên:",
+    "",
+    "Ghi rõ 2 mục hạn mức và điều kiện rút lui trước ngày 15.",
+  ].join("\n");
+  const res = lintClarity(text);
+  assert.equal(res.violations.length, 0, "Expected 0 clarity violations, got: " + JSON.stringify(res.violations));
+});
+runCheck("B6-fix5: starPalaceSentenceWordRatio gate for ch.7 (horizon_5y 0.16)", () => {
+  const denseProse = [
+    "Giai đoạn 2028–2035 mở ra chu kỳ tái cơ cấu công việc và tài chính rõ rệt cho đương số.",
+    "",
+    "### 1. Tổng quan chuyển dịch & mốc Đại Hạn",
+    "Nhịp vận chuyển từ mở rộng sang tích lũy bền vững nhờ Tử Vi và Thiên Phủ giữ trục ổn định.",
+    "Đương số nên rà soát hợp đồng dài hạn 6 tháng một lần để tránh phát sinh chi phí ngoài dự kiến.",
+    "",
+    "### 2. Nhịp từng nhóm năm (2028–2035)",
+    "Giai đoạn đầu có biến động nhân sự do Thái Dương và Cự Môn tác động trực tiếp vào cung Quan Lộc.",
+    "Đến nửa sau chu kỳ, nguồn thu chính ổn định trở lại nhờ Vũ Khúc và Thiên Tướng chiếu về cung Tài Bạch.",
+    "",
+    "### 3. Điểm rơi cơ hội & rủi ro",
+    "Cơ hội mở rộng đối tác xuất hiện rõ vào năm 2030 khi Thiên Cơ kích hoạt dòng tiền mới tại cung Thiên Di.",
+    "Căn cứ: Tử Vi tại Quan Lộc.",
+    "",
+    "### 4. Khuyến nghị hành động",
+    "Đương số cần giữ quỹ dự phòng 12 tháng chi tiêu trước khi ký cam kết vốn lớn do Tham Lang tại cung Phúc Đức.",
+    "Căn cứ: Thái Dương tại Tài Bạch.",
+  ].join("\n");
+
+  const movedToCanCu = [
+    "Giai đoạn 2028–2035 mở ra chu kỳ tái cơ cấu công việc và tài chính rõ rệt cho đương số.",
+    "",
+    "### 1. Tổng quan chuyển dịch & mốc Đại Hạn",
+    "Đương số nên ghi sổ thu chi hàng tuần và đối chiếu số dư vào ngày 25 mỗi tháng.",
+    "Đương số nên đặt hạn mức chi tiêu cố định dưới 60% thu nhập vào đầu mỗi quý từ năm 2028.",
+    "",
+    "### 2. Nhịp từng nhóm năm (2028–2035)",
+    "Giai đoạn đầu có biến động nhân sự và thay đổi đầu mối phối hợp trong công việc chuyên môn.",
+    "Đương số nên tách bạch tài khoản vận hành với tài khoản dự phòng ngay từ quý đầu năm 2028.",
+    "Đến nửa sau chu kỳ, nguồn thu chính ổn định trở lại nhờ tập trung đúng mảng việc cốt lõi và giữ nhịp bàn giao đúng hạn.",
+    "",
+    "### 3. Điểm rơi cơ hội & rủi ro",
+    "Cơ hội mở rộng đối tác xuất hiện rõ vào năm 2030 khi đương số chuẩn bị sẵn hồ sơ năng lực và quy trình kiểm soát chất lượng.",
+    "Đương số nên lập biên bản nghiệm thu theo từng mốc 30 ngày để giảm rủi ro chậm thanh toán.",
+    "Căn cứ: Tử Vi tại Quan Lộc.",
+    "",
+    "### 4. Khuyến nghị hành động",
+    "Đương số nên lập quỹ dự phòng đủ 12 tháng chi tiêu trước khi mở rộng quy mô kinh doanh.",
+    "Đương số nên ghi rõ 2 mục là số tiền và thời hạn thanh toán trên biên bản 15 ngày trước khi giao dịch.",
+    "Căn cứ: Thái Dương tại Tài Bạch.",
+  ].join("\n");
+
+  const denseAudit = auditChapterStyle(denseProse, { sectionId: "horizon_5y", chapterMode: "horizon" });
+  assert.equal(denseAudit.starPalaceRatioThreshold, 0.16);
+  assert.ok(
+    denseAudit.starPalaceSentenceWordRatio > 0.16,
+    "Dense prose ratio should exceed 0.16, got " + denseAudit.starPalaceSentenceWordRatio,
+  );
+  assert.equal(denseAudit.passed, false, "Dense prose exceeding ch.7 threshold 0.16 must fail passed");
+
+  const cleanAudit = auditChapterStyle(movedToCanCu, { sectionId: "horizon_5y", chapterMode: "horizon" });
+  assert.equal(cleanAudit.starPalaceRatioThreshold, 0.16);
+  assert.ok(
+    cleanAudit.starPalaceSentenceWordRatio <= 0.16,
+    "Moved-to-Can-Cu ratio should be <= 0.16, got " + cleanAudit.starPalaceSentenceWordRatio,
+  );
+  assert.equal(cleanAudit.passed, true, "Equivalent text with stars in Can cu must pass, got styleScore=" + cleanAudit.styleScore + " clarity=" + JSON.stringify(cleanAudit.clarityViolations) + " ch7R04=" + cleanAudit.ch7R04Count);
+});
+
 console.log("\nSummary: " + passCount + " PASS, " + failCount + " FAIL");
 if (failCount > 0) {
   process.exit(1);

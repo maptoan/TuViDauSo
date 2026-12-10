@@ -22,9 +22,71 @@ import {
 export { resolveDaXianKyTargets };
 import { countAuditWords } from "./verifier.ts";
 import { DOSSIER_V3_TOTAL_MAX_WORDS, DOSSIER_V3_TOTAL_MIN_WORDS } from "../../src/lib/dossier-v3/word-bands.ts";
+import {
+  STAR_PALACE_TOKENS_VI,
+  countWords as countMeasureWords,
+  splitSentences as splitMeasureSentences,
+} from "../../src/lib/dossier-v3/measure-spec.ts";
+import { getDossierDynamicYears } from "../../src/lib/ziwei/dossier-context.ts";
 
 export const PROJECTED_TOTAL_WORDS_THRESHOLD = DOSSIER_V3_TOTAL_MAX_WORDS;
 export const PROJECTED_FLOOR_WORDS_THRESHOLD = DOSSIER_V3_TOTAL_MIN_WORDS;
+
+const STAR_PALACE_SENTENCE_RE = new RegExp(
+  "(?<!\\p{L})(?:" +
+    STAR_PALACE_TOKENS_VI.map((t) => t.replace(/[.*+?^()|[\]\\{}]/g, "\\&")).join("|") +
+    ")(?!\\p{L})",
+  "u",
+);
+
+export const STAR_PALACE_RATIO_THRESHOLDS: Record<string, number> = {
+  quick_conclusion: 0.37,
+  chapter_overview: 0.45,
+  palaces_core: 0.36,
+  palaces_family: 0.26,
+  palaces_social_health: 0.30,
+  year_current: 0.26,
+  year_next: 0.19,
+  horizon_5y: 0.16,
+  horizon_10y: 0.16,
+};
+
+export function resolveStarPalaceRatioThreshold(
+  sectionId?: string,
+  chapterMode?: string,
+): number | null {
+  if (!sectionId) return null;
+  if (sectionId in STAR_PALACE_RATIO_THRESHOLDS) {
+    return STAR_PALACE_RATIO_THRESHOLDS[sectionId];
+  }
+  const yearMatch = /^year_(\d{4})$/.exec(sectionId);
+  if (yearMatch) {
+    const year = Number(yearMatch[1]);
+    const dyn = getDossierDynamicYears();
+    return year <= dyn.currentYear
+      ? STAR_PALACE_RATIO_THRESHOLDS.year_current
+      : STAR_PALACE_RATIO_THRESHOLDS.year_next;
+  }
+  if (chapterMode === "period") {
+    return STAR_PALACE_RATIO_THRESHOLDS.year_current;
+  }
+  return null;
+}
+
+export function measureStarPalaceSentenceWordRatio(
+  text: string,
+  wordCount: number,
+): number {
+  if (!text || wordCount <= 0) return 0;
+  const sentences = splitMeasureSentences(text);
+  let starPalaceWords = 0;
+  for (const sent of sentences) {
+    if (STAR_PALACE_SENTENCE_RE.test(sent)) {
+      starPalaceWords += countMeasureWords(sent);
+    }
+  }
+  return Number((starPalaceWords / wordCount).toFixed(4));
+}
 
 export interface ChapterStyleAuditOptions {
   sectionId?: string;
@@ -124,6 +186,8 @@ export interface ChapterStyleAuditResult {
   cl00RewriteRecommended: boolean;
   omissionViolations: OmissionViolationDetail[];
   ch8ChecklistViolations: Ch8ChecklistViolationDetail[];
+  starPalaceSentenceWordRatio: number;
+  starPalaceRatioThreshold: number | null;
   styleScore: number;
   passed: boolean;
 }
@@ -1679,6 +1743,20 @@ export function auditChapterStyle(
   const r05Penalty = Math.min(12, r05Violations * 3);
   const ch7R04Penalty = ch7R04Failed ? 3 : 0;
 
+  const starPalaceSentenceWordRatio = measureStarPalaceSentenceWordRatio(
+    normalized,
+    wordCount,
+  );
+  const starPalaceRatioThreshold = resolveStarPalaceRatioThreshold(
+    options?.sectionId,
+    options?.chapterMode,
+  );
+  const starPalaceRatioExceeded =
+    starPalaceRatioThreshold !== null &&
+    starPalaceSentenceWordRatio > starPalaceRatioThreshold;
+  const starPalaceRatioPenalty = starPalaceRatioExceeded
+    ? Math.ceil((starPalaceSentenceWordRatio - starPalaceRatioThreshold!) * 20)
+    : 0;
   const styleScore =
     missingCh8Sections.length * 10 +
     extraKyLines * 5 +
@@ -1698,7 +1776,7 @@ export function auditChapterStyle(
     (r01Violations + r03Violations) * 2 +
     clarityViolations.length * 3 +
     omissionViolations.length * 4 +
-    ch8ChecklistViolations.length * 2;
+    ch8ChecklistViolations.length * 2 + starPalaceRatioPenalty;
 
   const passed =
     r01Violations === 0 &&
@@ -1720,6 +1798,7 @@ export function auditChapterStyle(
     !ch56R04Missing &&
     clarityViolations.length === 0 &&
     omissionViolations.length === 0 &&
+    !starPalaceRatioExceeded &&
     ch8ChecklistViolations.length === 0 &&
     styleScore <= 3;
 
@@ -1769,6 +1848,8 @@ export function auditChapterStyle(
     cl00RewriteRecommended,
     omissionViolations,
     ch8ChecklistViolations,
+    starPalaceSentenceWordRatio,
+    starPalaceRatioThreshold,
     styleScore,
     passed,
   };
@@ -2012,6 +2093,18 @@ export function buildStyleRetryAddendum(
         " từ, vượt trần " +
         options.expectedMaxWords +
         " từ: rút gọn xuống không vượt trần, ưu tiên cắt câu lặp và phân tích sao thừa, giữ đủ dữ kiện cứng 1.4, dòng Căn cứ và dòng Tóm lại/Khuyên.",
+    );
+  }
+  if (
+    audit.starPalaceRatioThreshold !== null &&
+    audit.starPalaceSentenceWordRatio > audit.starPalaceRatioThreshold
+  ) {
+    issues.push(
+      "- Tỉ lệ câu chứa tên sao/cung hiện tại " +
+        audit.starPalaceSentenceWordRatio.toFixed(2) +
+        " vượt ngưỡng " +
+        audit.starPalaceRatioThreshold.toFixed(2) +
+        ": chuyển nhắc tên sao/cung trong văn xuôi vào dòng Căn cứ, văn xuôi chỉ giữ luận giải đời sống và tối đa 1 câu vì-sao mỗi mục.",
     );
   }
   if (issues.length === 0) return "";

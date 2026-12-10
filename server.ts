@@ -479,6 +479,8 @@ function buildCl00PromptGuidance(): string {
     "   - Câu khuyên tối đa 35 từ; mỗi vế của dòng \"Khuyên:\" ngăn bởi dấu chấm phẩy tối đa 20 từ.",
     "   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).",
     "   - Câu mẫu đạt cổng: \"" + CL_GATE_SAMPLE_SENTENCE + "\"",
+    "   - Cấm mở đầu câu văn xuôi bằng \"Điểm cần lưu ý là\": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.",
+    "   - Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).",
   ].join("\n");
 }
 
@@ -545,6 +547,7 @@ export function buildStrictPeriodAiPrompt(
     "   - Khối Tứ Hóa xác định của kỳ hạn là dữ kiện tham chiếu cho Phụ lục B2, KHÔNG đếm vào số từ chương và KHÔNG yêu cầu chép đủ 4 Hóa vào thân bài.",
     "4. KHUNG V3 & ĐỘ DÀI KỲ HẠN (NEO NĂM ĐỘNG " + dyn.currentYear + "/" + dyn.nextYear + ", GIAI ĐOẠN " + dyn.horizonStartYear + "–" + dyn.horizonEndYear + "):",
     "   - Thân bài nói đời sống trước; tên sao/cung không rải tràn trong đoạn văn xuôi. Thân bài mỗi năm dùng tối đa " + CAN_CU_NGAN_MAX_SENTENCES + " câu \"" + CAN_CU_NGAN_PREFIX + "\" nêu Hóa chi phối (Kỵ, hoặc Song Lộc/Song Kỵ khi có cờ xung hợp); 4 Hóa đầy đủ nằm ở Phụ lục B2.",
+    "   - Kỷ luật tỉ lệ: văn xuôi mỗi mục tối đa 1 câu nhắc tên sao (câu vì-sao), mọi nhắc sao/cung còn lại dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\") cuối mục.",
     "   - Độ dài mục tiêu thân bài: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
     "   - Ngôi xưng duy nhất là \"đương số\", CẤM dùng \"bạn\" (trừ \"bạn bè\"). Câu mở đầu <= 25 từ, mở bằng kết luận (Đúng: \"Năm " + dyn.currentYear + " mở trục...\" | Sai: \"Xét về tổng quan năm " + dyn.currentYear + " thì...\").",
     "   - Dùng \"sao tốt / sao xấu\"; độ sáng dùng 4 mức (" + BRIGHTNESS_4_LEVELS.join(" / ") + "); giữ Can Chi định danh cung (ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi \"Năm YYYY (tuổi âm)\", KHÔNG ghi can năm; không in thô nhãn [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...] ra văn xuôi; \"tự hóa\" chỉ dùng dạng chuẩn (<Sao> tự hóa <Hóa>, nêu cung).",
@@ -999,6 +1002,7 @@ export function buildStrictDossierSectionPrompt(
     sectionRules,
     "5. VĂN PHONG & THUẬT NGỮ V3:",
     "   - Ngôi xưng duy nhất là \"đương số\", CẤM dùng \"bạn\" (trừ \"bạn bè\"). Câu mở đầu chương <= 25 từ, mở bằng kết luận. Thân bài nói đời sống trước; tên sao/cung dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\" với khối năm).",
+    "   - Kỷ luật tỉ lệ: văn xuôi mỗi mục tối đa 1 câu nhắc tên sao (câu vì-sao), mọi nhắc sao/cung còn lại dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\" với khối năm) cuối mục.",
     "   - Dùng \"sao tốt / sao xấu\"; độ sáng dùng chuẩn 4 mức (" + BRIGHTNESS_4_LEVELS.join(" / ") + "); cách cục dùng 1 tên duy nhất.",
     "6. " + clGuidance,
     "7. KỶ LUẬT TRÍCH DẪN NGUỒN HỌC THUẬT (LỚP 1 & LỚP 3):",

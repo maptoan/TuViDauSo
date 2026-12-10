@@ -144,6 +144,8 @@ function buildSummaryClGuidance(): string {
     '   - Câu chứa cặp đối lập phải nêu tiêu chí phân tách rõ ràng (hạn chót, con số, người liên quan).',
     '   - Câu khuyên tối đa 35 từ; mỗi vế của dòng "Khuyên:" ngăn bởi dấu chấm phẩy tối đa 20 từ.',
     '   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).',
+    '   - Cấm mở đầu câu văn xuôi bằng "Điểm cần lưu ý là": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.',
+    '   - Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).',
   ].join("\n");
 }
 
@@ -181,7 +183,7 @@ export function buildDossierSummaryPrompt(params: {
           '1. ĐỘ DÀI MỤC TIÊU: ' + band.min + '–' + band.max + ' từ (trọng tâm ' + band.mid + ' từ).',
           '2. KHÔNG KHẲNG ĐỊNH KỸ THUẬT MỚI: Chỉ tổng hợp, cô đọng lại các kết luận, sao, cung, Tứ Hóa và nhận định ĐÃ CÓ trong 8 chương nguồn bên dưới. CẤM tự suy diễn thêm sao, cung hoặc luận điểm kỹ thuật mới chưa xuất hiện ở chương nguồn.',
           '3. TRÍCH DẪN KẾ THỪA: Nếu giữ lại luận điểm có mã nguồn [Nguồn: ...] hoặc [KB:...] từ chương nguồn thì kế thừa đúng mã đó, tuyệt đối không bịa mã mới.',
-          '4. KỲ MỨC 0: KHÔNG viết dòng Kỳ Đại Hạn hay nhãn [Tứ Hóa Đại Hạn Kỳ...] trong Kết Luận Nhanh.',
+          '4. KỲ MỨC 0: KHÔNG viết dòng Kỳ Đại Hạn, nhãn [Tứ Hóa Đại Hạn Kỳ...] hay nhãn Kỳ/Đại Hạn dạng "Kỳ ..." trong Kết Luận Nhanh (nêu năm và tuổi cụ thể thay cho nhãn kỳ).',
           '6. ĐỊNH DẠNG CĂN CỨ: Dòng Căn cứ viết trọn trên một dòng bắt đầu bằng "Căn cứ:", không xuống dòng giữa chừng.',
           '5. CẤU TRÚC: Trình bày theo các đề mục đánh số "N. <Trọng tâm>: ...", nói đời sống trước, kết mỗi mục bằng "Tóm lại:" hoặc "Khuyên:" (<= 40 từ). ' + canCuRule,
         ].join("\n")
@@ -351,6 +353,71 @@ export async function convergeDossierSummaryBand(params: {
   let currentText = applyCl00Normalize(params.normalizeBody(params.initialText)).text;
   let currentAudit = auditDossierSummaryText(currentText, params.chapters, params.kind);
 
+  // Vòng sửa QC: khi kyViolations > 0, viết lại câu chứa nhãn Kỳ thành mốc năm/tuổi cụ thể
+  for (let kyRound = 1; kyRound <= 2 && params.kind === "qc" && currentAudit.kyViolations > 0; kyRound += 1) {
+    const kySet = Array.from(
+      new Set<string>(
+        [
+          ...extractKyLinesS3(currentText),
+          ...extractKySentencesForLabelAudit(currentText),
+        ]
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
+    ).slice(0, 12);
+    if (kySet.length === 0) break;
+
+    const kyPrompt = [
+      "[SỬA NHÃN KỲ Ở KẾT LUẬN NHANH (QC) — BẮT BUỘC]:",
+      "Kết Luận Nhanh (QC) không được dùng nhãn Kỳ/Đại Hạn dạng \"Kỳ ...\" hay \"[Tứ Hóa Đại Hạn Kỳ...]\".",
+      "Hãy viết lại CHỈ các câu dưới đây thành mốc năm và tuổi cụ thể (ví dụ \"Giai đoạn 2026–2035 (49–58 tuổi)...\") mà không chứa nhãn \"Kỳ ...\" hay dòng Kỳ Đại Hạn:",
+      "- Giữ nguyên ý nghĩa đời sống, tên sao/cung, độ sáng, Tứ Hóa và thẻ [Nguồn: ...] / [KB:...].",
+      "- Trả về đúng thứ tự theo định dạng [1] ..., [2] ...:",
+      "",
+      ...kySet.map((s, idx) => "[" + (idx + 1) + "] " + s),
+    ].join("\n");
+
+    const rawKyRewrite = await params.generateRewrite(kyPrompt, params.systemInstruction);
+    if (!rawKyRewrite || !rawKyRewrite.trim()) continue;
+
+    const cleanedKy = rawKyRewrite.replace(/^```[a-zA-Z]*\s*|```$/g, "").trim();
+    const kyLineItems = new Map<number, string>();
+    const kyItemRe = /^\[(\d+)\]\s*(.+)$/gm;
+    let kyMatch: RegExpExecArray | null;
+    while ((kyMatch = kyItemRe.exec(cleanedKy)) !== null) {
+      const idxNum = Number(kyMatch[1]);
+      const body = kyMatch[2].trim();
+      if (idxNum >= 1 && idxNum <= kySet.length && body) {
+        kyLineItems.set(idxNum, body);
+      }
+    }
+    if (kyLineItems.size === 0) continue;
+
+    let candidateRaw = currentText;
+    let replacedAny = false;
+    for (let i = 0; i < kySet.length; i += 1) {
+      const rep = kyLineItems.get(i + 1);
+      if (!rep) continue;
+      const orig = kySet[i];
+      if (candidateRaw.includes(orig)) {
+        candidateRaw = candidateRaw.replace(orig, rep);
+        replacedAny = true;
+      }
+    }
+    if (!replacedAny) continue;
+
+    const candText = applyCl00Normalize(params.normalizeBody(candidateRaw)).text;
+    const candAudit = auditDossierSummaryText(candText, params.chapters, params.kind);
+    if (
+      candAudit.kyViolations < currentAudit.kyViolations &&
+      candAudit.clarityIssueCount <= currentAudit.clarityIssueCount &&
+      candAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length
+    ) {
+      currentText = candText;
+      currentAudit = candAudit;
+    }
+  }
+
   // Việc 5 (B6-fix3): Pha sửa CL theo câu (tối đa 2 vòng) trước hội tụ dải
   for (let clRound = 1; clRound <= 2 && currentAudit.clarityIssueCount > 0; clRound += 1) {
     const clRes = lintClarity(currentText, {
@@ -373,6 +440,8 @@ export async function convergeDossierSummaryBand(params: {
       '- Dùng động từ hành vi cụ thể kèm đối tượng đời sống, số/ngày hoặc mốc thời gian cụ thể.',
       '- Giữ nguyên 100% token dữ kiện: số, ngày, tên sao/cung, độ sáng, Tứ Hóa và thẻ [Nguồn: ...] / [KB:...].',
       '- Mỗi câu tư vấn <= 35 từ (mỗi vế dòng Khuyên <= 20 từ).',
+      '- Cấm mở đầu câu văn xuôi bằng "Điểm cần lưu ý là": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.',
+      '- Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).',
       '- Trả về đúng thứ tự theo định dạng [1] ..., [2] ...:',
       '',
       ...targets.map((t, idx) => '[' + (idx + 1) + '] (' + t.rule + ': ' + t.reason + ') ' + t.sentence),
@@ -482,6 +551,121 @@ export async function convergeDossierSummaryBand(params: {
     ) {
       currentText = candText;
       currentAudit = candAudit;
+    }
+  }
+
+
+  if (currentAudit.wordCount > band.max) {
+    const starPalaceRe = buildTokenRegex(STAR_PALACE_TOKENS_VI);
+    const rawLines = currentText.split(/\r?\n/);
+    const lineSentences: Array<string[] | null> = [];
+    const candidates: Array<{ lineIdx: number; sentIdx: number; words: number }> = [];
+    let skipCanCuTrim = false;
+
+    for (let li = 0; li < rawLines.length; li += 1) {
+      const trimmed = rawLines[li].trim();
+      if (!trimmed) {
+        skipCanCuTrim = false;
+        lineSentences.push(null);
+        continue;
+      }
+      if (skipCanCuTrim) {
+        lineSentences.push(null);
+        continue;
+      }
+      if (/^(?:Căn cứ|Căn cứ ngắn):\s*$/iu.test(trimmed)) {
+        skipCanCuTrim = true;
+        lineSentences.push(null);
+        continue;
+      }
+      const isExcludedLine =
+        /^#{1,6}\s/.test(trimmed) ||
+        /^\d+\.\s*Cung\s+/iu.test(trimmed) ||
+        (/^\d+\.\s+/.test(trimmed) && trimmed.split(/\s+/).length <= 10 && ![".", "!", "?", "…"].includes(trimmed.slice(-1))) ||
+        /^\*\*[^*\n]+\*\*:?\s*$/u.test(trimmed) ||
+        /^\|/.test(trimmed) ||
+        /^(?:Căn cứ|Căn cứ ngắn|Tóm lại|Khuyên):/iu.test(trimmed) ||
+        /^(?:[-*•]|\d+\.)\s+/.test(trimmed);
+      if (isExcludedLine) {
+        lineSentences.push(null);
+        continue;
+      }
+      const maskedTags: string[] = [];
+      const safeLine = trimmed
+        .replace(/\[(?:Nguồn|KB):[^\]]*\]/giu, (m) => {
+          const idx = maskedTags.length;
+          maskedTags.push(m);
+          return "\uE002TRIMTAG_" + idx + "\uE003";
+        })
+        .replace(/(\d)\.(\d)/g, (_m, a, b) => "\uE004TRIMDEC_" + a + "_" + b + "\uE005");
+      const sents = safeLine
+        .split(/(?<=[.!?…])\s+/)
+        .map((x) =>
+          x
+            .replace(/\uE004TRIMDEC_1_2\uE005/g, (_m) => ".")
+            .replace(/\uE002TRIMTAG_(\d+)\uE003/g, (_m, idx) => maskedTags[Number(idx)] ?? "")
+            .trim(),
+        )
+        .filter(Boolean);
+      lineSentences.push(sents);
+      for (let si = 0; si < sents.length; si += 1) {
+        const s = sents[si];
+        if (/\[(?:Nguồn|KB):/iu.test(s)) continue;
+        if (/\d/.test(s)) continue;
+        starPalaceRe.lastIndex = 0;
+        if (starPalaceRe.test(s)) continue;
+        const wc = countWords(s);
+        if (wc < 2) continue;
+        candidates.push({ lineIdx: li, sentIdx: si, words: wc });
+      }
+    }
+
+    candidates.sort((a, b) => b.words - a.words);
+    const removedKeys = new Set<string>();
+    let trimText = currentText;
+    let trimAudit = currentAudit;
+    let trimmedCount = 0;
+
+    for (const cand of candidates) {
+      if (trimAudit.wordCount <= band.max) break;
+      const candKey = cand.lineIdx + ":" + cand.sentIdx;
+      removedKeys.add(candKey);
+      const rebuiltLines: string[] = [];
+      for (let li = 0; li < rawLines.length; li += 1) {
+        const sents = lineSentences[li];
+        if (!sents) {
+          rebuiltLines.push(rawLines[li]);
+          continue;
+        }
+        const kept = ((sents ?? []).filter)((_, si) => !removedKeys.has(li + ":" + si));
+        if (kept.length > 0) {
+          rebuiltLines.push(kept.join(" "));
+        }
+      }
+      const candText = rebuiltLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+      const candAudit = auditDossierSummaryText(candText, params.chapters, params.kind);
+      const checklistPreserved =
+        params.kind !== "checklist" ||
+        (candAudit.checklistViolations <= trimAudit.checklistViolations &&
+          countNumberedChecklistItems(candText) >= countNumberedChecklistItems(trimText));
+      if (
+        candAudit.clarityIssueCount <= trimAudit.clarityIssueCount &&
+        candAudit.unmatchedSourceTokens.length <= trimAudit.unmatchedSourceTokens.length &&
+        candAudit.kyViolations <= trimAudit.kyViolations &&
+        checklistPreserved &&
+        candAudit.wordCount < trimAudit.wordCount
+      ) {
+        trimText = candText;
+        trimAudit = candAudit;
+        trimmedCount += 1;
+      } else {
+        removedKeys.delete(candKey);
+      }
+    }
+
+    if (trimmedCount > 0 && trimAudit.wordCount < currentAudit.wordCount) {
+      currentText = trimText;
+      currentAudit = trimAudit;
     }
   }
 

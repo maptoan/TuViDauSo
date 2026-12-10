@@ -42,7 +42,7 @@ import {
   type ChapterStyleAuditResult,
 } from "./knowledge-base/style-audit.ts";
 
-export const MAX_CHAPTER_LLM_CALLS = 8;
+export const MAX_CHAPTER_LLM_CALLS = 10;
 
 export function computeExpansionTargetWords(
   minW: number,
@@ -1207,6 +1207,30 @@ function evaluateU4bPhase(args: {
   }
   return reasons;
 }
+function moveDisclaimerToEnd(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const disclaimerRe = /^\s*\*?Lưu ý:\s*Nội dung tham khảo[^\n]*\*?\s*$/iu;
+  let lastDisclaimerIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (disclaimerRe.test(lines[i])) lastDisclaimerIdx = i;
+  }
+  if (lastDisclaimerIdx < 0) return text;
+  const hasContentAfter = lines.slice(lastDisclaimerIdx + 1).some((l) => l.trim().length > 0);
+  if (!hasContentAfter) return text;
+  const kept: string[] = [];
+  const disclaimers: string[] = [];
+  for (const line of lines) {
+    if (disclaimerRe.test(line)) {
+      disclaimers.push(line.trim());
+    } else {
+      kept.push(line);
+    }
+  }
+  const body = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!body) return text;
+  return body + "\n\n" + disclaimers[disclaimers.length - 1];
+}
+
 
 export async function generateWithRetry<TMeta = unknown>(
   params: GenerateWithRetryParams<TMeta>,
@@ -1230,12 +1254,13 @@ export async function generateWithRetry<TMeta = unknown>(
         : null,
     });
     const glossStripped = stripSelfHuaGlossOutsideBrackets(repaired.text);
-    if (glossStripped === base.bodyText) {
+    const disclaimerMoved = moveDisclaimerToEnd(glossStripped);
+    if (disclaimerMoved === base.bodyText) {
       return base;
     }
     return {
       ...base,
-      bodyText: glossStripped,
+      bodyText: disclaimerMoved,
       bodyChangedByNormalization: true,
     };
   };
@@ -1314,7 +1339,9 @@ export async function generateWithRetry<TMeta = unknown>(
   let usedCriticalFlagRetry = false;
   let styleRetryCount = 0;
   const reserveForBandConverge = styleEnabled && (typeof params.expectedMinWords === "number" || typeof params.expectedMaxWords === "number") ? 3 : 0;
-  const preBandLlmCeiling = Math.max(1, MAX_CHAPTER_LLM_CALLS - reserveForBandConverge);
+  const reserveForClarity = styleEnabled ? 2 : 0;
+  const clarityLlmCeiling = Math.max(1, MAX_CHAPTER_LLM_CALLS - reserveForBandConverge);
+  const preBandLlmCeiling = Math.max(1, MAX_CHAPTER_LLM_CALLS - reserveForBandConverge - reserveForClarity);
   const reserveForU3Now = (): number => {
     if (!styleEnabled || !chosenStyleAudit) return 0;
     const span = locateOpeningSentenceSpan(chosenBodyText);
@@ -2199,7 +2226,7 @@ export async function generateWithRetry<TMeta = unknown>(
   if (
     styleEnabled &&
     maxRetries > 0 &&
-    llmCallCount < preBandLlmCeiling &&
+    llmCallCount < clarityLlmCeiling &&
     !(params.isAborted?.() ?? false) &&
     chosenStyleAudit &&
     chosenStyleAudit.clarityViolations.length > 0
@@ -2210,7 +2237,7 @@ export async function generateWithRetry<TMeta = unknown>(
     for (let clTry = 1; clTry <= clMaxTries; clTry += 1) {
       if (
         clTargets.length === 0 ||
-        llmCallCount >= preBandLlmCeiling ||
+        llmCallCount >= clarityLlmCeiling ||
         (params.isAborted?.() ?? false)
       ) {
         break;
@@ -2222,6 +2249,8 @@ export async function generateWithRetry<TMeta = unknown>(
         "- Nếu có cặp đối lập, nêu tiêu chí phân loại bằng số/hạn chót/người liên quan.",
         "- Mỗi câu tư vấn <= 35 từ (mỗi vế sau ; <= 25 từ; dòng Khuyên <= 20 từ/vế).",
         "- Giữ nguyên 100% dữ kiện cứng: [Nguồn: ...], can-chi, năm/tuổi/số, tên sao, tên cung, độ sáng, Hóa.",
+        "- Cấm mở đầu câu văn xuôi bằng \"Điểm cần lưu ý là\": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.",
+        "- Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).",
         ...(chosenStyleAudit.cl00RewriteRecommended
           ? ["- Lưu ý: chương có >= 3 lần thay CL-00, cần viết lại các câu trên tự nhiên, tuyệt đối không dùng cụm cấm."]
           : []),
@@ -2257,12 +2286,12 @@ export async function generateWithRetry<TMeta = unknown>(
 
       if (params.isAborted?.() ?? false) break;
       if (clAttempt.wasInterrupted || clAttempt.error !== undefined || !clAttempt.rawText.trim()) {
-        continue;
+        break;
       }
 
       const cleanedCl = stripRewriteFences(clAttempt.rawText);
       const applied = applyU4bItems(chosenBodyText, clTargets, cleanedCl);
-      if (applied.appliedCount === 0) continue;
+      if (applied.appliedCount === 0) break;
 
       const clTransformed = transform(applied.candidateRaw);
       const clAudit = verifyAcademicCitationsAndClaims(
@@ -2290,6 +2319,8 @@ export async function generateWithRetry<TMeta = unknown>(
 
         if (chosenStyleAudit.clarityViolations.length === 0) break;
         clTargets = collectClarityTargets(chosenBodyText, chosenStyleAudit, 12);
+      } else {
+        break;
       }
     }
     if (clAcceptedAny) {
@@ -2827,7 +2858,8 @@ export async function generateWithRetry<TMeta = unknown>(
       "–" +
       (typeof bandMax === "number" ? String(bandMax) : "?");
     let bandConvergeAcceptedAny = false;
-    const bandMaxTries = Math.min(3, MAX_CHAPTER_LLM_CALLS - llmCallCount);
+    const initialIsBelowMin = typeof bandMin === "number" && chosenStyleAudit.wordCount < bandMin;
+    const bandMaxTries = Math.min(initialIsBelowMin ? 4 : 3, MAX_CHAPTER_LLM_CALLS - llmCallCount);
 
     for (let bcTry = 1; bcTry <= bandMaxTries; bcTry += 1) {
       const currentWords = chosenStyleAudit.wordCount;
@@ -2856,6 +2888,7 @@ export async function generateWithRetry<TMeta = unknown>(
             "- GIỮ NGUYÊN toàn bộ đề mục, các dòng Căn cứ / Căn cứ ngắn / Tóm lại / Khuyên và mọi dữ kiện cứng ([Nguồn: ...], can-chi, năm/tuổi/số, tên sao, tên cung, độ sáng, Tứ Hóa).",
             "- KHÔNG tự suy diễn sao/Tứ Hóa mới ngoài dữ kiện hiện có; mỗi câu tư vấn <= 35 từ (mỗi vế dòng Khuyên <= 20 từ).",
             "",
+            "- Ngân sách từng mục: mỗi mục hiện có bổ sung đúng 1 đoạn 40–60 từ chi tiết đời sống, không viết lại mục đã đủ.",
             "--- BẢN THẢO HIỆN TẠI ---",
             chosenBodyText,
           ];

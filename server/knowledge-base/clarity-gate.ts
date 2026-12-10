@@ -14,6 +14,7 @@ import {
   type Cl00ReplacementEntry,
 } from "../../src/lib/dossier-v3/cl-dictionaries.ts";
 import { countAuditWords } from "./verifier.ts";
+import { DOSSIER_V3_CHAPTER_MAP } from "../../src/lib/dossier-v3/chapter-map.ts";
 
 export type ClarityRuleId =
   | "CL-00"
@@ -292,8 +293,68 @@ function stripNumberedHeadingPrefix(sent: string): string {
   return (m[2] ?? "").trim();
 }
 
+const STANDARD_HEADING_TITLES: string[] = Array.from(
+  new Set([
+    "Chủ Đề Kỳ Hạn",
+    "Điểm Thuận Lợi & Động Lực Đời Sống",
+    "Điểm Cần Lưu Ý & Trục Xung Chiếu",
+    "Khuyến Nghị Hành Động Cụ Thể",
+    ...DOSSIER_V3_CHAPTER_MAP.flatMap((c) =>
+      c.title.includes("…") ? [c.title, c.title.replace(/…/g, "...")] : [c.title],
+    ),
+  ]),
+).sort((a, b) => b.length - a.length);
+
+const STANDARD_HEADING_PREFIX_RE = new RegExp(
+  "^\\s*(?:#{1,6}\\s*)?(?:\\*{1,2})?\\s*(?:\\d+\\s*[.):-]?\\s*)?(?:\\*{1,2})?\\s*(?:" +
+    STANDARD_HEADING_TITLES.map((t) => escapeRegExpSafe(t.normalize("NFC"))).join("|") +
+    ")\\s*(?:\\*{1,2})?\\s*(?:[:.\\-–—]\\s*(?:\\*{1,2})?\\s*|\\s+|$)",
+  "iu",
+);
+
+function stripStandardHeadingPrefix(line: string): string {
+  const norm = line.normalize("NFC");
+  const m = STANDARD_HEADING_PREFIX_RE.exec(norm);
+  if (!m) return line;
+  return norm.slice(m[0].length).trim();
+}
+
+function mergeLoneLabelLines(rawLines: string[]): string[] {
+  const merged: string[] = [];
+  const loneLabelRe = /^(?:Căn cứ|Căn cứ ngắn|Khuyên|Tóm lại):\s*$/iu;
+  const nextLabelRe = /^(?:Căn cứ|Căn cứ ngắn|Khuyên|Tóm lại):/iu;
+  let i = 0;
+  while (i < rawLines.length) {
+    const trimmed = rawLines[i].trim();
+    if (!loneLabelRe.test(trimmed)) {
+      merged.push(rawLines[i]);
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    while (j < rawLines.length && rawLines[j].trim() === "") {
+      j += 1;
+    }
+    const bodyParts: string[] = [];
+    while (j < rawLines.length) {
+      const nextTrimmed = rawLines[j].trim();
+      if (nextTrimmed === "" || nextLabelRe.test(nextTrimmed)) break;
+      bodyParts.push(nextTrimmed);
+      j += 1;
+    }
+    if (bodyParts.length > 0) {
+      merged.push(trimmed + " " + bodyParts.join(" "));
+      i = j;
+    } else {
+      merged.push(rawLines[i]);
+      i += 1;
+    }
+  }
+  return merged;
+}
+
 function extractProseSentences(nfcText: string): ExtractedSentence[] {
-  const lines = nfcText.split(/\r?\n/);
+  const lines = mergeLoneLabelLines(nfcText.split(/\r?\n/));
   const result: ExtractedSentence[] = [];
   let paraBuf: string[] = [];
   let skipCanCuBlock = false;
@@ -332,7 +393,7 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
   };
 
   for (const raw of lines) {
-    const s = raw.trim();
+    let s = raw.trim();
     if (!s) {
       skipCanCuBlock = false;
       flushPara();
@@ -357,6 +418,12 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
     ) {
       flushPara();
       continue;
+    }
+    const afterStdHeading = stripStandardHeadingPrefix(s);
+    if (afterStdHeading !== s) {
+      flushPara();
+      if (!afterStdHeading) continue;
+      s = afterStdHeading;
     }
     const isKhuyen = /^Khuyên:/iu.test(s);
     const isTomLai = /^Tóm lại:/iu.test(s);
