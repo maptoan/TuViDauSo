@@ -73,13 +73,36 @@ export function resolveStarPalaceRatioThreshold(
   return null;
 }
 
+function stripNetExcludedBlocks(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const keptLines: string[] = [];
+  let inPinBlock = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^>\s*📌\s*\*\*\[Tổng Hợp Đầy Đủ Tứ Hóa Kỳ Hạn/iu.test(trimmed)) {
+      inPinBlock = true;
+      continue;
+    }
+    if (inPinBlock) {
+      if (trimmed.startsWith(">")) continue;
+      inPinBlock = false;
+    }
+    if (/^\*\s*Lưu ý(?:\s|:|$)/iu.test(trimmed)) {
+      break;
+    }
+    keptLines.push(line);
+  }
+  return keptLines.join("\n");
+}
+
 export function measureStarPalaceSentenceWordRatio(
   text: string,
   wordCount: number,
 ): number {
   if (!text || wordCount <= 0) return 0;
-  const sentences = splitMeasureSentences(text);
   let starPalaceWords = 0;
+  const netText = stripNetExcludedBlocks(text);
+  const sentences = splitMeasureSentences(netText);
   for (const sent of sentences) {
     if (STAR_PALACE_SENTENCE_RE.test(sent)) {
       starPalaceWords += countMeasureWords(sent);
@@ -1101,26 +1124,7 @@ function measureOpeningSentence(text: string): { words: number; preview: string 
 const CH7_HUA_TERMS = ["Hóa Lộc", "Hóa Quyền", "Hóa Khoa", "Hóa Kỵ"] as const;
 
 function countNetChapterWords(text: string): number {
-  const lines = text.split(/\r?\n/);
-  const keptLines: string[] = [];
-  let inPinBlock = false;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (/^>\s*📌\s*\*\*\[Tổng Hợp Đầy Đủ Tứ Hóa Kỳ Hạn/iu.test(trimmed)) {
-      inPinBlock = true;
-      continue;
-    }
-    if (inPinBlock) {
-      if (trimmed.startsWith(">")) continue;
-      inPinBlock = false;
-    }
-    if (/^\*Lưu ý: Nội dung tham khảo[^\n]*\*$/iu.test(trimmed)) {
-      continue;
-    }
-    keptLines.push(line);
-  }
-  const stripped = keptLines
-    .join("\n")
+  const stripped = stripNetExcludedBlocks(text)
     .replace(/`(\[Nguồn:[^\]]*\])`/giu, "$1")
     .replace(/\[Nguồn:[^\]]*\]/giu, " ")
     .replace(/\[(?:Tứ Hóa|Tự Hóa|Phi Tinh)[^\]]*\]/giu, " ")
@@ -1218,10 +1222,36 @@ function extractNumberedPalaceSections(normalized: string): Array<{
     const m = matches[i];
     const start = m.index ?? 0;
     const end = i + 1 < matches.length ? (matches[i + 1].index ?? normalized.length) : normalized.length;
-    const palaceRaw = (m[1] ?? "").trim();
-    const palaceNorm = normalizePalaceAlias(palaceRaw);
+    const rawHeadingPart = (m[1] ?? "").trim();
+    const knownPalaces = [
+      "Mệnh Cung", "Phụ Mẫu", "Phúc Đức", "Điền Trạch", "Quan Lộc", "Giao Hữu",
+      "Thiên Di", "Tật Ách", "Tài Bạch", "Tử Nữ", "Phu Thê", "Huynh Đệ",
+      "Nô Bộc", "Mệnh",
+    ].sort((a, b) => b.length - a.length);
+    const matchedPalaces: Array<{ raw: string; norm: string }> = [];
+    const seenNorms = new Set<string>();
+    let remaining = rawHeadingPart;
+    for (const kp of knownPalaces) {
+      const kpRe = new RegExp("(?<!\\p{L})" + kp + "(?!\\p{L})", "iu");
+      if (kpRe.test(remaining)) {
+        const norm = normalizePalaceAlias(kp);
+        if (!seenNorms.has(norm)) {
+          seenNorms.add(norm);
+          matchedPalaces.push({ raw: kp, norm });
+        }
+        remaining = remaining.replace(kpRe, " ");
+      }
+    }
     const body = normalized.slice(start, end);
-    out.push({ palaceRaw, palaceNorm, body });
+    if (matchedPalaces.length > 0) {
+      for (const mp of matchedPalaces) {
+        out.push({ palaceRaw: mp.raw, palaceNorm: mp.norm, body });
+      }
+    } else {
+      const palaceRaw = rawHeadingPart;
+      const palaceNorm = normalizePalaceAlias(palaceRaw);
+      out.push({ palaceRaw, palaceNorm, body });
+    }
   }
   return out;
 }
@@ -1264,10 +1294,14 @@ function measureR03Violations(
       }
     }
   }
-
+  const LEGACY_R03_EXPECTED_PALACES: Record<string, readonly string[]> = {
+    palaces_core: ["Mệnh Cung", "Mệnh", "Quan Lộc", "Tài Bạch", "Thiên Di"],
+    palaces_family: ["Phu Thê", "Tử Nữ", "Điền Trạch", "Phúc Đức"],
+    palaces_social_health: ["Phụ Mẫu", "Huynh Đệ", "Giao Hữu", "Tật Ách"],
+  };
   const expectedRaw =
-    sectionId && SECTION_EXPECTED_PALACES[sectionId]
-      ? SECTION_EXPECTED_PALACES[sectionId]
+    sectionId && LEGACY_R03_EXPECTED_PALACES[sectionId]
+      ? LEGACY_R03_EXPECTED_PALACES[sectionId]
       : null;
 
   if (sections.length === 0 && /^### Cung /mu.test(normalized)) {
@@ -1529,6 +1563,9 @@ const GATE_R04_STAR_THEN_CAUSE_RE = new RegExp(
   `${GATE_R04_STAR_BOUNDED}[^.!?]*${GATE_R04_CAUSE_SOURCE}`,
   "iu",
 );
+export function isR04CausalStarSentence(text: string): boolean {
+  return GATE_R04_CAUSE_THEN_STAR_RE.test(text) || GATE_R04_STAR_THEN_CAUSE_RE.test(text);
+}
 
 export function measurePalaceR04Missing(text: string): string[] {
   const numbered = extractNumberedPalaceSections(text);
@@ -1585,7 +1622,12 @@ export function measurePalaceOmissions(
     );
     if (!palaceObj) continue;
 
-    const matchedSec = numbered.find((sec) => sec.palaceNorm === normTarget);
+    let matchedSec = numbered.find((sec) => sec.palaceNorm === normTarget);
+    if (!matchedSec && normTarget === "Điền Trạch") {
+      matchedSec = numbered.find((sec) => sec.palaceNorm === "Tài Bạch");
+    } else if (!matchedSec && normTarget === "Giao Hữu") {
+      matchedSec = numbered.find((sec) => sec.palaceNorm === "Huynh Đệ");
+    }
     const scopeText = matchedSec ? matchedSec.body : nfc;
 
     const canChi = VI_STEMS[palaceObj.stem] + " " + VI_BRANCHES[palaceObj.branch];

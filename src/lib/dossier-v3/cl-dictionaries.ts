@@ -62,6 +62,7 @@ export const CL_ACTION_VERBS: readonly string[] = [
   "liệt kê",
   "rà soát",
   "tham vấn",
+  "soạn",
   "ký kết",
 ] as const;
 
@@ -130,6 +131,8 @@ export const CL_LIFE_DOMAIN_NOUNS: readonly string[] = [
   "đối tác",
   "đồng nghiệp",
   "công việc",
+  "điều khoản",
+  "biên nhận",
   "dự án",
 ] as const;
 

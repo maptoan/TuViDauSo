@@ -9,6 +9,7 @@ import {
   auditChapterStyle,
   measurePalaceOmissions,
   repairR01R02Deterministic,
+  measureStarPalaceSentenceWordRatio,
 } from "../server/knowledge-base/style-audit.ts";
 import { generateChart } from "../src/lib/ziwei/algorithm.ts";
 import {
@@ -19,10 +20,10 @@ import {
   translateSiHua,
   translateStarName,
 } from "../src/lib/ziwei/vi-i18n.ts";
-import { detectSelfSihua } from "../src/lib/ziwei/sihua.ts";
 import { BRIGHTNESS_9_TO_4, type BrightnessLevel9Vi } from "../src/lib/dossier-v3/brightness-map.ts";
 import { buildAll12PalacesCanCu, injectDeterministicCanCu } from "../src/lib/dossier-v3/can-cu-builder.ts";
-import { repairClarityDeterministicFallback } from "../src/lib/dossier-v3/cl-repair.ts";
+import { detectSelfSihua } from "../src/lib/ziwei/sihua.ts";
+import { DOMAIN_SAMPLE_SENTENCES, repairClarityDeterministicFallback } from "../src/lib/dossier-v3/cl-repair.ts";
 import { STAR_PALACE_TOKENS_VI } from "../src/lib/dossier-v3/measure-spec.ts";
 import { generateWithRetry } from "../server/chapter-retry.ts";
 import { convergeDossierSummaryBand } from "../server/dossier-summary.ts";
@@ -556,6 +557,242 @@ const runAsyncChecks = async () => {
     console.error("FAIL: B6-fix9 Item 2b -> " + (err instanceof Error ? err.message : String(err)));
   }
 
+  // B6-fix10: 18 ca kiem chung vong 3
+  runCheck("B6-fix10 (1): Can cu inline giua doan bi go va builder thay the du token", () => {
+    const raw = [
+      "1. Cung Mệnh (Canh Tý): Đương số có khí chất vững vàng. Căn cứ: Thái Dương (yếu) tại Mệnh. Hết câu.",
+      "Khuyên: Ghi sổ thu chi mỗi ngày.",
+    ].join("\n");
+    const injected = injectDeterministicCanCu(raw, { chart: saintChart, sectionId: "chapter_overview", chapterMode: "overview" });
+    assert.ok(!injected.includes("Thái Dương (yếu)"), "Inline model Can Cu must be stripped");
+    assert.ok(injected.includes("Căn cứ:"), "Builder Can Cu must be injected");
+    const om = measurePalaceOmissions(injected, "chapter_overview", saintChart);
+    assert.equal(om.length, 0, "Builder Can Cu must have 0 omissions");
+  });
+
+  runCheck("B6-fix10 (2): Can cu trong kem cau tiep noi Dien Trach giu duoc cau Khuyen", () => {
+    const raw = [
+      "2. Cung Tài Bạch (Canh Tuất): Quản lý tiền bạc ổn định.",
+      "Căn cứ:",
+      "Thiên Phủ (thế mạnh), Vũ Khúc (khá). Khuyên: Tách riêng 20% thu nhập vào quỹ dự phòng mỗi tháng.",
+    ].join("\n");
+    const injected = injectDeterministicCanCu(raw, { chart: saintChart, sectionId: "palaces_core", chapterMode: "palace_group" });
+    assert.ok(injected.includes("Khuyên: Tách riêng 20% thu nhập"), "Khuyen after continuation star list must be kept");
+    assert.ok(!injected.includes("Thiên Phủ (thế mạnh), Vũ Khúc (khá)."), "Continuation star list must be stripped");
+  });
+
+  runCheck("B6-fix10 (3): Chu can cu trong the Nguon va ngoac kep duoc giu", () => {
+    const raw = [
+      "1. Cung Mệnh: Cổ thư viết: căn cứ: theo mạch sao này cần giữ nhịp độ. Đọc \"căn cứ: tài liệu\" [Nguồn: căn cứ: KB-01].",
+      "Khuyên: Ghi sổ thu chi mỗi ngày.",
+    ].join("\n");
+    const injected = injectDeterministicCanCu(raw, { chart: saintChart, sectionId: "chapter_overview", chapterMode: "overview" });
+    assert.ok(injected.includes("[Nguồn: căn cứ: KB-01]"), "can cu inside Nguon tag must be kept");
+    assert.ok(injected.includes("\"căn cứ: tài liệu\""), "can cu inside quotes must be kept");
+    assert.ok(injected.includes("Cổ thư viết: căn cứ:"), "can cu after Co thu viet must be kept");
+  });
+
+  runCheck("B6-fix10 (4): Vo Chinh Dieu qua cong bo sot", () => {
+    const anChart = generateChart({ name: "Nguyễn Văn An", year: 1995, month: 8, day: 16, hour: 5, gender: "male", city: "Hà Nội", longitude: 105.85 } as any);
+    const raw = [
+      "1. Cung Quan Lộc: Công việc ổn định.",
+      "2. Cung Tài Bạch: Thu chi rõ ràng.",
+      "3. Cung Thiên Di: Giao tiếp thuận lợi.",
+    ].join("\n");
+    const injected = injectDeterministicCanCu(raw, { chart: anChart, sectionId: "palaces_core", chapterMode: "palace_group" });
+    const om = measurePalaceOmissions(injected, "palaces_core", anChart);
+    assert.equal(om.length, 0, "Vo Chinh Dieu with builder Can Cu must pass omission gate, got: " + JSON.stringify(om));
+  });
+
+  runCheck("B6-fix10 (5): Muc legacy ba dau thang Cung duoc inject", () => {
+    const raw = [
+      "### Cung Mệnh (Giáp Tý)",
+      "Đương số có nền tảng tốt.",
+      "Khuyên: Ghi sổ thu chi mỗi ngày.",
+    ].join("\n");
+    const injected = injectDeterministicCanCu(raw, { chart: saintChart, sectionId: "chapter_overview", chapterMode: "overview" });
+    assert.ok(injected.includes("Căn cứ:"), "Legacy ### Cung heading must receive deterministic Can Cu");
+  });
+
+  runCheck("B6-fix10 (6): horizon_5y chi go nhan trong", () => {
+    const raw = [
+      "### Tổng quan 5 năm",
+      "Căn cứ ngắn:",
+      "Đoạn văn xuôi.",
+      "Căn cứ ngắn: Song Lộc (Thiên Cơ, Thái Âm).",
+      "Khuyên: Lập kế hoạch quý mỗi 3 tháng.",
+    ].join("\n");
+    const injected = injectDeterministicCanCu(raw, { chart: saintChart, sectionId: "horizon_5y", chapterMode: "horizon" });
+    assert.ok(injected.includes("Căn cứ ngắn: Song Lộc (Thiên Cơ, Thái Âm)."), "horizon_5y must keep non-empty Can cu ngan");
+    assert.ok(!/^Căn cứ ngắn:\s*$/mu.test(injected), "horizon_5y must strip empty Can cu ngan");
+  });
+
+  runCheck("B6-fix10 (7): Manh Luu Hoa Ky tran bi loai khoi dien tu van", () => {
+    const adv = classifyAdvisorySentences("Lưu Hóa Kỵ tại cung Tài Bạch gặp Tuần Không.", { sectionId: "year_2026" });
+    assert.equal(adv.length, 0, "Bare Luu Hoa Ky fragment must not be classified as advisory");
+  });
+
+  runCheck("B6-fix10 (8): Cau vi nen co vi ngu bi loai, cau vi nen thieu vi ngu bi bat", () => {
+    const advWithPred = classifyAdvisorySentences("Vì Thiên Cơ tọa Mệnh nên đương số có cơ hội mở rộng công việc.", { sectionId: "palaces_core" });
+    assert.equal(advWithPred.length, 0, "Causal vi..nen with predicate must be excluded");
+    const advNoPred = classifyAdvisorySentences("Vì sao Thủy nên mọi thứ.", { sectionId: "palaces_core" });
+    assert.equal(advNoPred.length, 1, "vi..nen without predicate must still be caught");
+  });
+
+  runCheck("B6-fix10 (9): Kiem tra so tien trong hop dong truot nhanh van ban sau khu trung", () => {
+    const res = lintClarity("Khuyên: Kiểm tra số tiền trong hợp đồng trước thứ Sáu.", { sectionId: "palaces_core" });
+    assert.ok(res.violations.some((v) => v.rule === "CL-03"), "Single doc item so tien (with overlap tien removed) must fail CL-03");
+  });
+
+  runCheck("B6-fix10 (10): Ban sua hai cham kem danh sach muc qua CL-03", () => {
+    const res = lintClarity("Khuyên: Khi ký hợp đồng cần kiểm tra đủ: số tiền, hạn chót và điều kiện rút lui.", { sectionId: "palaces_core" });
+    assert.equal(res.violations.filter((v) => v.rule === "CL-03").length, 0, "Colon followed by doc check items must pass CL-03");
+  });
+
+  runCheck("B6-fix10 (11): Ghi cu the truot CL-03", () => {
+    const res = lintClarity("Khuyên: Ghi cụ thể vào kế hoạch.", { sectionId: "palaces_core" });
+    assert.ok(res.violations.some((v) => v.rule === "CL-03"), "ghi cu the without real time/number must fail CL-03");
+  });
+
+  runCheck("B6-fix10 (12): Tap the duc moi thang qua nhanh suc khoe", () => {
+    const res = lintClarity("Khuyên: Tập thể dục đều đặn mỗi tháng để giữ sức khỏe.", { sectionId: "palaces_social_health" });
+    assert.equal(res.violations.filter((v) => v.rule === "CL-03").length, 0, "moi thang must pass health duration CL-03");
+  });
+
+  runCheck("B6-fix10 (13): Toan bo cau pool mau gan tien to Khuyen deu qua CL-03", () => {
+    for (const [sec, sents] of Object.entries(DOMAIN_SAMPLE_SENTENCES)) {
+      const secOpt = sec === "horizon" ? "horizon_5y" : sec;
+      for (const s of sents) {
+        const res = lintClarity("Khuyên: " + s, { sectionId: secOpt });
+        const cl03 = res.violations.filter((v) => v.rule === "CL-03");
+        assert.equal(cl03.length, 0, sec + " pool sentence failed CL-03: " + s + " -> " + JSON.stringify(cl03));
+      }
+    }
+  });
+
+  try {
+    const fillerPara = Array.from({ length: 24 }, (_, i) =>
+      "Đoạn số " + (i + 1) + " mô tả thói quen làm việc ổn định giúp đương số giữ nhịp độ công việc đều đặn trong quý này.",
+    ).join(" ");
+    const noCanCu = [
+      "1. Cung Mệnh: Đương số có nền tảng ổn định.",
+      fillerPara,
+      "Khuyên: Ghi sổ thu chi mỗi ngày.",
+      "*Lưu ý: Nội dung tham khảo phục vụ tra cứu cá nhân.*",
+    ].join("\n");
+    const retryRes = await generateWithRetry({
+      basePrompt: "test",
+      citationRetryAddendum: "test",
+      allowedEntries: [{ id: "KB-T6-1", title: "Test", content: "Tử Vi", category: "star", tags: [] } as any],
+      verifyOptions: { chart: saintChart, sectionId: "chapter_overview", chapterMode: "overview" },
+      chapterMode: "overview",
+      expectedMinWords: 200,
+      expectedMaxWords: 900,
+      maxRetries: 1,
+      initialAttempt: { rawText: "Đoạn chưa có trích dẫn.", wasInterrupted: false },
+      executeAttempt: async () => ({ rawText: noCanCu, wasInterrupted: false }),
+    });
+    assert.ok(retryRes.chosenBodyText.includes("Căn cứ:"), "Simulated didT6CitationRetry must still have builder Can Cu after final pass");
+    passCount += 1;
+    console.log("PASS: B6-fix10 (14): Mo phong didT6CitationRetry van co dong Can cu builder sau luot cuoi");
+  } catch (err) {
+    failCount += 1;
+    console.error("FAIL: B6-fix10 (14) -> " + (err instanceof Error ? err.message : String(err)));
+  }
+
+  try {
+    const longKhuyen = "Khuyên: Hàng tuần đương số dành 15 phút ghi lại 3 khoản thu chi lớn nhất trong tháng. Đồng thời đương số lập bảng việc cần làm theo tuần, ghi rõ người phối hợp, mốc bàn giao và đối chiếu sổ sách vào mỗi tối thứ Sáu hàng tuần để giữ kỷ luật tài chính.";
+    const body = [
+      "1. Cung Mệnh: Vì Tử Vi tọa Mệnh nên bản mệnh có khí chất vững vàng.",
+      longKhuyen,
+    ].join("\n");
+    const retryRes = await generateWithRetry({
+      basePrompt: "test", citationRetryAddendum: "",
+      allowedEntries: [],
+      verifyOptions: { chart: saintChart, sectionId: "chapter_overview", chapterMode: "overview" },
+      chapterMode: "overview",
+      expectedMinWords: 20,
+      expectedMaxWords: 500,
+      maxRetries: 1,
+      initialAttempt: { rawText: body, wasInterrupted: false },
+      executeAttempt: async () => ({ rawText: "", wasInterrupted: true }),
+    });
+    assert.equal(retryRes.chosenStyleAudit?.r03Violations, 0, "Khuyen > 40w must be repaired to <= 40w");
+    passCount += 1;
+    console.log("PASS: B6-fix10 (15): Dong Khuyen dai hon 40 tu duoc sua ve khong qua 40");
+  } catch (err) {
+    failCount += 1;
+    console.error("FAIL: B6-fix10 (15) -> " + (err instanceof Error ? err.message : String(err)));
+  }
+
+  try {
+    const noR04Body = [
+      "1. Cung Quan Lộc: Công việc đòi hỏi sự tập trung cao độ trong giai đoạn mới. Đương số cần lập kế hoạch rõ ràng từng tuần.",
+      "Khuyên: Chốt đầu việc vào sáng thứ Hai hàng tuần.",
+      "2. Cung Tài Bạch: Dòng tiền ổn định. Đương số tách 20% vào quỹ dự phòng.",
+      "Khuyên: Ghi sổ thu chi mỗi ngày.",
+      "3. Cung Điền Trạch: Chuyện nhà cửa thuận lợi. Đương số giữ quỹ bảo trì riêng.",
+      "Khuyên: Kiểm tra giấy tờ nhà đất mỗi năm.",
+      "4. Cung Thiên Di: Đi lại giao tiếp mở rộng. Đương số xác nhận lịch hẹn trước 24 giờ.",
+      "Khuyên: Chuẩn bị lịch trình trước 3 ngày.",
+    ].join("\n");
+    const retryRes = await generateWithRetry({
+      basePrompt: "test", citationRetryAddendum: "",
+      allowedEntries: [],
+      verifyOptions: { chart: saintChart, sectionId: "palaces_core", chapterMode: "palace_group" },
+      chapterMode: "palace_group",
+      expectedMinWords: 50,
+      expectedMaxWords: 900,
+      maxRetries: 1,
+      initialAttempt: { rawText: noR04Body, wasInterrupted: false },
+      executeAttempt: async () => ({ rawText: "", wasInterrupted: true }),
+    });
+    assert.equal(retryRes.chosenStyleAudit?.palaceR04MissingCount, 0, "Missing R-04 must be repaired deterministically to 0");
+    passCount += 1;
+    console.log("PASS: B6-fix10 (16): Muc cung thieu R-04 duoc chen cau mau va qua R-04");
+  } catch (err) {
+    failCount += 1;
+    console.error("FAIL: B6-fix10 (16) -> " + (err instanceof Error ? err.message : String(err)));
+  }
+
+  runCheck("B6-fix10 (17): Khoi pin khong vao tu so ti le", () => {
+    const prose = "Đương số ghi sổ thu chi mỗi ngày và đi bộ 20 phút mỗi tối.";
+    const withPin = [
+      prose,
+      "> 📌 **[Tổng Hợp Đầy Đủ Tứ Hóa Kỳ Hạn]**",
+      "> - Thiên Cơ Hóa Lộc tại cung Mệnh, Thái Âm Hóa Quyền tại cung Tài Bạch, Thiên Đồng Hóa Khoa tại cung Quan Lộc.",
+    ].join("\n");
+    const audit = auditChapterStyle(withPin, { sectionId: "chapter_overview" });
+    assert.equal(measureStarPalaceSentenceWordRatio(withPin, audit.wordCount), 0, "Pin block must be excluded from numerator of ratio");
+  });
+
+  try {
+    const shortBody = [
+      "1. Cung Mệnh: Vì Tử Vi tọa Mệnh nên bản mệnh có khí chất vững vàng.",
+      "Khuyên: Ghi sổ thu chi mỗi ngày.",
+      "*Lưu ý: Nội dung tham khảo phục vụ tra cứu cá nhân.*",
+    ].join("\n");
+    const retryRes = await generateWithRetry({
+      basePrompt: "test", citationRetryAddendum: "",
+      allowedEntries: [],
+      verifyOptions: { chart: saintChart, sectionId: "chapter_overview", chapterMode: "overview" },
+      chapterMode: "overview",
+      expectedMinWords: 200,
+      expectedMaxWords: 500,
+      maxRetries: 1,
+      initialAttempt: { rawText: shortBody, wasInterrupted: false },
+      executeAttempt: async () => ({ rawText: "", wasInterrupted: true }),
+    });
+    const luuYIdx = retryRes.chosenBodyText.indexOf("*Lưu ý:");
+    assert.ok(luuYIdx > 0, "*Luu y: line must remain");
+    const afterLuuY = retryRes.chosenBodyText.slice(luuYIdx);
+    assert.ok(!afterLuuY.includes("Hàng tuần, đương số"), "Filler must never be placed after *Luu y:");
+    passCount += 1;
+    console.log("PASS: B6-fix10 (18): Filler khong nam sau dong Luu y");
+  } catch (err) {
+    failCount += 1;
+    console.error("FAIL: B6-fix10 (18) -> " + (err instanceof Error ? err.message : String(err)));
+  }
   console.log("\nSummary: " + passCount + " PASS, " + failCount + " FAIL");
   if (failCount > 0) {
     process.exit(1);

@@ -479,8 +479,9 @@ export const PALACE_TO_CHAPTER: Record<string, number> = {
 };
 
 export const SECTION_EXPECTED_PALACES: Record<string, readonly string[]> = {
-  palaces_core: ["Mệnh Cung", "Mệnh", "Quan Lộc", "Tài Bạch", "Thiên Di"],
-  palaces_family: ["Phu Thê", "Tử Nữ", "Điền Trạch", "Phúc Đức"],
+  chapter_overview: ["Mệnh Cung"],
+  palaces_core: ["Quan Lộc", "Tài Bạch", "Điền Trạch", "Thiên Di"],
+  palaces_family: ["Phu Thê", "Tử Nữ", "Phúc Đức"],
   palaces_social_health: ["Phụ Mẫu", "Huynh Đệ", "Giao Hữu", "Tật Ách"],
 };
 
@@ -1707,6 +1708,7 @@ export function normalizeChapterBody(
 ): string {
   if (!text) return text;
   let result = text;
+  result = result.replace(/\[\[\/?MỤC\s+\d+\]\]/giu, "");
   const isPalaceGroup = isPalaceGroupMode(options);
 
   if (isPalaceGroup && options?.chart) {

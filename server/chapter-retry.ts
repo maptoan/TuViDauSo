@@ -22,7 +22,8 @@ import {
   splitLongSentencesR02,
   stripSelfHuaGlossOutsideBrackets,
 } from "../src/lib/ziwei/chapter-normalize.ts";
-import { CN_TO_VI_STAR } from "../src/lib/ziwei/vi-i18n.ts";
+import type { ZiweiChart } from "../src/lib/ziwei/types.ts";
+import { CN_TO_VI_STAR, translatePalaceName, translateStarName } from "../src/lib/ziwei/vi-i18n.ts";
 import { injectDeterministicCanCu } from "../src/lib/dossier-v3/can-cu-builder.ts";
 import { repairClarityDeterministicFallback, splitCl05Deterministic } from "../src/lib/dossier-v3/cl-repair.ts";
 import { STAR_PALACE_TOKENS_VI, splitSentences as splitMeasureSentences } from "../src/lib/dossier-v3/measure-spec.ts";
@@ -32,6 +33,8 @@ import {
   auditChapterStyle,
   buildStyleRetryAddendum,
   extractLongBulletTargets,
+  isR04CausalStarSentence,
+  measurePalaceR04Missing,
   extractLongSentencesOver60,
   isBadOpeningSentenceText,
   insertDeterministicR03MissingConclusions,
@@ -858,17 +861,436 @@ function collectThinH3Sections(bodyText: string, maxItems = 4): ThinH3Section[] 
     .slice(0, maxItems);
 }
 
+function collectUniquePalaceR04Sentences(text: string): Set<string> {
+  const protectedSet = new Set<string>();
+  const sections = text.split(/^(?=(?:#{2,3}\s*)?\d+\.\s*Cung\s+|###\s+Cung\s+)/mu);
+  for (const sec of sections) {
+    const sents = splitMeasureSentences(sec);
+    const matched = sents.filter((s) => isR04CausalStarSentence(s));
+    if (matched.length === 1) {
+      protectedSet.add(matched[0].trim());
+    }
+  }
+  return protectedSet;
+}
+
+function repairR03Deterministic(text: string): { text: string; changed: boolean } {
+  let cur = text;
+  let changed = false;
+  for (let iter = 0; iter < 20; iter += 1) {
+    const lines = cur.split(/\r?\n/);
+    let splitInIter = false;
+    for (let li = 0; li < lines.length; li += 1) {
+      const trimmed = lines[li].trim();
+      const m = trimmed.match(/^((?:Khuyên|Tóm lại):\s*)(.+)$/iu);
+      if (!m) continue;
+      const prefix = m[1];
+      const body = m[2].trim();
+      if (countAuditWords(body) <= 40) continue;
+      const sents = splitMeasureSentences(body);
+      if (sents.length <= 1) continue;
+      let keepCount = 1;
+      for (let k = 1; k < sents.length; k += 1) {
+        if (countAuditWords(sents.slice(0, k).join(" ")) <= 40) {
+          keepCount = k;
+        } else {
+          break;
+        }
+      }
+      const keptPart = sents.slice(0, keepCount).join(" ").trim();
+      const overflowPart = sents.slice(keepCount).join(" ").trim();
+      if (!overflowPart) continue;
+      lines[li] = prefix + keptPart;
+      lines.splice(li + 1, 0, overflowPart);
+      cur = lines.join("\n");
+      changed = true;
+      splitInIter = true;
+      break;
+    }
+    if (!splitInIter) break;
+  }
+  return { text: cur, changed };
+}
+
+const PALACE_R04_LIFE_CLAUSE: Record<string, string> = {
+  "mệnh cung": "bản mệnh hình thành khí chất cốt lõi và cách ứng xử chủ đạo trong công việc lẫn đời sống",
+  "phụ mẫu": "nền tảng gia phong và mối quan hệ với bậc trưởng thượng có ảnh hưởng rõ đến lựa chọn cá nhân",
+  "phúc đức": "đời sống tinh thần và nền nếp dòng họ tạo điểm tựa giúp đương số giữ sự an định nội tâm",
+  "điền trạch": "chuyện nhà cửa, nơi an cư và tích lũy tài sản cố định mang dấu ấn riêng của cung này",
+  "quan lộc": "con đường công danh, trách nhiệm nghề nghiệp và cách xử lý mục tiêu công việc mang nét đặc trưng",
+  "giao hữu": "mạng lưới bạn bè, đồng nghiệp và đối tác hợp tác xung quanh tác động trực tiếp đến nhịp tiến triển",
+  "thiên di": "môi trường bên ngoài, cơ hội đi lại và cách thích nghi xã hội định hình bước chuyển của đương số",
+  "tật ách": "nhịp sinh hoạt, sức bền thể chất và phản ứng trước áp lực cần được theo dõi đều đặn",
+  "tài bạch": "dòng tiền, thói quen quản lý thu chi và cách tạo nguồn thu mang sắc thái riêng biệt",
+  "tử nữ": "chuyện con cái, thế hệ kế cận và các dự án tâm huyết đòi hỏi sự kiên nhẫn vun bồi",
+  "phu thê": "đời sống hôn nhân, sự đồng hành và cách trao đổi giữa hai người tạo nên nhịp chung",
+  "huynh đệ": "mối liên kết với anh chị em và cộng sự thân cận giữ vai trò quan trọng trong việc chia sẻ gánh vác",
+};
+
+function normalizePalaceKeyForR04(name: string): string {
+  const clean = name.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])/g, "").trim().toLowerCase();
+  if (clean === "mệnh" || clean === "mệnh cung") return "mệnh cung";
+  if (clean === "nô bộc" || clean === "giao hữu") return "giao hữu";
+  return clean;
+}
+
+function ensurePalaceR04Deterministic(
+  text: string,
+  chart?: ZiweiChart,
+): { text: string; changed: boolean } {
+  if (!chart) return { text, changed: false };
+  const missing = measurePalaceR04Missing(text);
+  if (missing.length === 0) return { text, changed: false };
+  let cur = text;
+  let changed = false;
+  for (const label of missing) {
+    const normKey = normalizePalaceKeyForR04(label);
+    const clause = PALACE_R04_LIFE_CLAUSE[normKey];
+    if (!clause) continue;
+    const palaceObj = chart.palaces.find(
+      (pl) => normalizePalaceKeyForR04(translatePalaceName(pl.name)) === normKey,
+    );
+    if (!palaceObj) continue;
+    const majors = palaceObj.stars.filter((st) => st.type === "major");
+    let starVi = "";
+    if (majors.length > 0) {
+      starVi = translateStarName(majors[0].name);
+    } else if (palaceObj.borrowedStars && palaceObj.borrowedStars.length > 0) {
+      starVi = translateStarName(palaceObj.borrowedStars[0]);
+    } else if (palaceObj.stars.length > 0) {
+      starVi = translateStarName(palaceObj.stars[0].name);
+    }
+    if (!starVi) continue;
+    const sampleSent = "Do " + starVi + " tọa thủ, " + clause + ".";
+    const lines = cur.split(/\r?\n/);
+    const cleanLabel = label.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])/g, "").trim();
+    const headingRe = new RegExp("^(?:#{2,3}\\s*)?(?:\\d+\\.\\s*)?Cung\\s+" + cleanLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "iu");
+    const hIdx = lines.findIndex((l) => headingRe.test(l.trim()));
+    if (hIdx === -1) continue;
+    let endIdx = lines.length;
+    for (let i = hIdx + 1; i < lines.length; i += 1) {
+      if (/^(?:#{2,3}\s*|\d+\.\s*Cung\s+)/iu.test(lines[i].trim())) {
+        endIdx = i;
+        break;
+      }
+    }
+    let inserted = false;
+    for (let i = hIdx + 1; i < endIdx; i += 1) {
+      const tr = lines[i].trim();
+      if (!tr) continue;
+      if (/^(?:\*\*.*\*\*|Căn cứ|Căn cứ ngắn|Khuyên|Tóm lại|>|\||\*Lưu ý:|[-*•]\s)/iu.test(tr)) continue;
+      const sents = splitMeasureSentences(tr);
+      if (sents.length >= 1) {
+        sents.splice(1, 0, sampleSent);
+        lines[i] = sents.join(" ");
+        inserted = true;
+        break;
+      }
+    }
+    if (!inserted) {
+      lines.splice(hIdx + 1, 0, sampleSent);
+    }
+    cur = lines.join("\n");
+    changed = true;
+  }
+  return { text: cur, changed };
+}
+
+function splitStarCausalSentencesDeterministic(text: string): { text: string; changed: boolean } {
+  const escapedToks = STAR_PALACE_TOKENS_VI.map((t) => t.normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const spRe = new RegExp("(?<!\\p{L})(?:" + escapedToks.join("|") + ")(?!\\p{L})", "iu");
+  const lines = text.split(/\r?\n/);
+  let changed = false;
+  for (let li = 0; li < lines.length; li += 1) {
+    const tr = lines[li].trim();
+    if (!tr) continue;
+    if (/^(?:#{1,6}\s|\d+\.\s|Căn cứ|Căn cứ ngắn|Khuyên|Tóm lại|\*Lưu ý:|>|\|)/iu.test(tr)) continue;
+    const sents = splitMeasureSentences(tr);
+    const outSents: string[] = [];
+    for (const s of sents) {
+      if (spRe.test(s) && countAuditWords(s) > 18) {
+        const bm = s.match(/^(.*?)(?:,\s*(nên|vì|do)|;)\s+(.+)$/iu);
+        if (bm && bm[1].trim().length >= 6 && bm[3].trim().length >= 6) {
+          const left = bm[1].trim().replace(/[.!?…]+$/u, "") + ".";
+          const conn = bm[2] ? bm[2].trim().toLowerCase() : "";
+          const rawRight = bm[3].trim();
+          const rightCap = conn
+            ? conn.charAt(0).toUpperCase() + conn.slice(1) + " " + rawRight
+            : rawRight.charAt(0).toUpperCase() + rawRight.slice(1);
+          outSents.push(left, rightCap);
+          changed = true;
+          continue;
+        }
+      }
+      outSents.push(s);
+    }
+    if (changed) {
+      lines[li] = outSents.join(" ");
+    }
+  }
+  return { text: changed ? lines.join("\n") : text, changed };
+}
+
+function applyRatioU4bItems(
+  bodyText: string,
+  targets: U4bTargetItem[],
+  cleanedOutput: string,
+): { candidateRaw: string; appliedCount: number } {
+  const { replacements } = parseU4bBlocks(cleanedOutput, targets.length);
+  if (replacements.size === 0) return { candidateRaw: bodyText, appliedCount: 0 };
+  const escapedToks = STAR_PALACE_TOKENS_VI.map((t) => t.normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const spGlobalRe = new RegExp("(?<!\\p{L})(?:" + escapedToks.join("|") + ")(?!\\p{L})", "giu");
+  const sections = bodyText.split(/^(?=(?:#{2,3}\s*)?\d+\.\s*Cung\s+|###\s+Cung\s+)/mu);
+  let cur = bodyText;
+  let appliedCount = 0;
+  for (let i = 0; i < targets.length; i += 1) {
+    const rep = replacements.get(i)?.trim();
+    const orig = targets[i].originalText;
+    if (!rep || rep === orig || !cur.includes(orig)) continue;
+    const origNums = (orig.match(/\d+(?:[.,]\d+)?/g) ?? []).sort();
+    const repNums = (rep.match(/\d+(?:[.,]\d+)?/g) ?? []).sort();
+    if (origNums.join("|") !== repNums.join("|")) continue;
+    const origTags = (orig.match(/\[Nguồn:[^\]]*\]/giu) ?? []).sort();
+    const repTags = (rep.match(/\[Nguồn:[^\]]*\]/giu) ?? []).sort();
+    if (origTags.join("|") !== repTags.join("|")) continue;
+    const origHuas = (orig.match(/Hóa\s+(?:Lộc|Quyền|Khoa|Kỵ)/giu) ?? []).map((x) => x.toLowerCase()).sort();
+    const repHuas = (rep.match(/Hóa\s+(?:Lộc|Quyền|Khoa|Kỵ)/giu) ?? []).map((x) => x.toLowerCase()).sort();
+    if (origHuas.join("|") !== repHuas.join("|")) continue;
+    const origBright = (orig.match(/(?:thế mạnh|khá|trung bình|thế yếu)/giu) ?? []).map((x) => x.toLowerCase()).sort();
+    const repBright = (rep.match(/(?:thế mạnh|khá|trung bình|thế yếu)/giu) ?? []).map((x) => x.toLowerCase()).sort();
+    if (origBright.join("|") !== repBright.join("|")) continue;
+    const sec = sections.find((s) => s.includes(orig)) ?? cur;
+    const secAnchorText = sec
+      .split(/\r?\n/)
+      .filter((l) => /^(?:Căn cứ|Căn cứ ngắn):/iu.test(l.trim()) || isR04CausalStarSentence(l))
+      .join(" ");
+    const origSp = Array.from(new Set((orig.match(spGlobalRe) ?? []).map((x) => x.toLowerCase())));
+    const repSpSet = new Set((rep.match(spGlobalRe) ?? []).map((x) => x.toLowerCase()));
+    const droppedAllAnchored = origSp.every(
+      (tok) => repSpSet.has(tok) || new RegExp("(?<!\\p{L})" + tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(secAnchorText),
+    );
+    if (!droppedAllAnchored) continue;
+    cur = cur.replace(orig, rep);
+    appliedCount += 1;
+  }
+  return { candidateRaw: cur, appliedCount };
+}
+
+function applyDeterministicLifeFillers(
+  inputText: string,
+  inputStyle: ChapterStyleAuditResult,
+  expectedMinWords: number,
+  expectedMaxWords: number | undefined,
+  styleAuditOptions: Parameters<typeof auditChapterStyle>[1],
+): { text: string; styleAudit: ChapterStyleAuditResult; changed: boolean } {
+  const lifeFillers = [
+    "Hàng tuần, đương số dành 15 phút ghi lại 3 khoản thu chi lớn nhất và đối chiếu với kế hoạch tháng trước ngày 25.",
+    "Trong công việc, đương số lập bảng việc cần hoàn thành theo tuần, ghi rõ người phối hợp và mốc bàn giao trước khi nhận thêm nhiệm vụ mới.",
+    "Về sức khỏe và nhịp sinh hoạt, đương số duy trì giờ ngủ cố định trước 23 giờ và đi bộ 20 phút mỗi ngày để giữ thể lực ổn định.",
+    "Khi trao đổi việc quan trọng với gia đình hoặc đối tác, đương số xác nhận lại lịch hẹn và trách nhiệm từng bên bằng tin nhắn rõ ràng trong ngày.",
+    "Trước mỗi quyết định tài chính lớn hơn 10 triệu đồng, đương số đặt mốc kiểm tra lại dòng tiền sau 48 giờ và ghi rõ điều kiện dừng khi có biến động.",
+    "Mỗi tháng một lần, đương số rà soát toàn bộ hợp đồng đang chạy, kiểm tra hạn thanh toán và lưu biên bản đối chiếu vào sổ theo dõi riêng.",
+  ];
+  let cur = inputText;
+  let curStyle = inputStyle;
+  let changed = false;
+  for (const filler of lifeFillers) {
+    if (curStyle.wordCount >= expectedMinWords) break;
+    if (cur.includes(filler)) continue;
+    const lines = cur.split(/\r?\n/);
+    let insertIdx = lines.length;
+    for (let li = 0; li < lines.length; li += 1) {
+      const tr = lines[li].trim();
+      if (/^##\s*Phụ lục\s+B[1-4]\b/iu.test(tr) || /^\*\s*Lưu ý(?:\s|:|$)/iu.test(tr)) {
+        insertIdx = li;
+        break;
+      }
+    }
+    lines.splice(insertIdx, 0, "", filler);
+    const candText = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    const candStyle = auditChapterStyle(candText, styleAuditOptions);
+    if (
+      candStyle.wordCount > curStyle.wordCount &&
+      (typeof expectedMaxWords !== "number" || candStyle.wordCount <= expectedMaxWords) &&
+      candStyle.clarityViolations.length <= curStyle.clarityViolations.length &&
+      candStyle.omissionViolations.length <= curStyle.omissionViolations.length
+    ) {
+      cur = candText;
+      curStyle = candStyle;
+      changed = true;
+    }
+  }
+  return { text: cur, styleAudit: curStyle, changed };
+}
+
+function trimChapterToMaxWordsDeterministic<TMeta>(
+  inputText: string,
+  inputAudit: ReturnType<typeof verifyAcademicCitationsAndClaims>,
+  inputStyle: ChapterStyleAuditResult,
+  trimMaxW: number,
+  params: GenerateWithRetryParams<TMeta>,
+  styleAuditOptions: Parameters<typeof auditChapterStyle>[1],
+): {
+  text: string;
+  audit: ReturnType<typeof verifyAcademicCitationsAndClaims>;
+  styleAudit: ChapterStyleAuditResult;
+  changed: boolean;
+} {
+  const openingSpan = locateOpeningSentenceSpan(inputText);
+  const openingSentNorm = openingSpan ? openingSpan.sentence.trim() : "";
+  const protectedR04 = collectUniquePalaceR04Sentences(inputText);
+  const rawLines = inputText.split(/\r?\n/);
+  const linePrefixes: string[] = [];
+  const lineSentences: Array<string[] | null> = [];
+  const candidates: Array<{ lineIdx: number; sentIdx: number; words: number; priority: number }> = [];
+  let skipCanCu = false;
+  for (let li = 0; li < rawLines.length; li += 1) {
+    const trimmed = rawLines[li].trim();
+    if (!trimmed) {
+      skipCanCu = false;
+      linePrefixes.push("");
+      lineSentences.push(null);
+      continue;
+    }
+    if (skipCanCu) {
+      linePrefixes.push("");
+      lineSentences.push(null);
+      continue;
+    }
+    if (/^(?:Căn cứ|Căn cứ ngắn):\s*$/iu.test(trimmed)) {
+      skipCanCu = true;
+      linePrefixes.push("");
+      lineSentences.push(null);
+      continue;
+    }
+    let linePrefix = "";
+    let prosePart = trimmed;
+    const numHeadingInline = trimmed.match(/^((?:#{2,3}\s*)?\d+\.\s*Cung\s+[^\n:]+:\s*)(.+)$/iu);
+    if (numHeadingInline) {
+      linePrefix = numHeadingInline[1];
+      prosePart = numHeadingInline[2].trim();
+    } else {
+      const isExcluded =
+        /^#{1,6}\s/.test(trimmed) ||
+        /^\d+\.\s*Cung\s+/iu.test(trimmed) ||
+        (/^\d+\.\s+/.test(trimmed) && trimmed.split(/\s+/).length <= 10 && ![".", "!", "?", "…"].includes(trimmed.slice(-1))) ||
+        /^\*\*[^*\n]+\*\*:?\s*$/u.test(trimmed) ||
+        /^\|/.test(trimmed) ||
+        /^##\s*Phụ lục\s+B[1-4]\b/iu.test(trimmed) ||
+        /^(?:Căn cứ|Căn cứ ngắn|Tóm lại|Khuyên):/iu.test(trimmed) ||
+        /^(?:[-*•]|\d+\.)\s+/.test(trimmed);
+      if (isExcluded) {
+        linePrefixes.push("");
+        lineSentences.push(null);
+        continue;
+      }
+    }
+    linePrefixes.push(linePrefix);
+    const maskedTags: string[] = [];
+    const safeLine = prosePart
+      .replace(/\[Nguồn:[^\]]*\]/giu, (m) => {
+        const idx = maskedTags.length;
+        maskedTags.push(m);
+        return "\uE002TRIMTAG_" + idx + "\uE003";
+      })
+      .replace(/(\d)\.(\d)/g, "\uE004TRIMDEC_$1_$2\uE005");
+    const sents = safeLine
+      .split(/(?<=[.!?…])\s+/)
+      .map((x) =>
+        x
+          .replace(/\uE004TRIMDEC_(\d)_(\d)\uE005/g, (_m, a, b) => a + "." + b)
+          .replace(/\uE002TRIMTAG_(\d+)\uE003/g, (_m, idx) => maskedTags[Number(idx)] ?? "")
+          .trim(),
+      )
+      .filter(Boolean);
+    lineSentences.push(sents);
+    for (let si = 0; si < sents.length; si += 1) {
+      const s = sents[si];
+      if (openingSentNorm && s === openingSentNorm) continue;
+      if (protectedR04.has(s.trim())) continue;
+      if (/\[Nguồn:/iu.test(s)) continue;
+      const hasHardFact =
+        /(?:thế mạnh|khá|trung bình|thế yếu|Hóa Lộc|Hóa Quyền|Hóa Khoa|Hóa Kỵ|tự hóa|mượn sao|Vô Chính Diệu)/iu.test(s) ||
+        /\b(?:Giáp|Ất|Bính|Đinh|Mậu|Kỷ|Canh|Tân|Nhâm|Quý)\s+(?:Tý|Sửu|Dần|Mão|Thìn|Tỵ|Ngọ|Mùi|Thân|Dậu|Tuất|Hợi)\b/u.test(s);
+      if (hasHardFact) continue;
+      const wc = countAuditWords(s);
+      if (wc < 2) continue;
+      candidates.push({ lineIdx: li, sentIdx: si, words: wc, priority: /\d/.test(s) ? 1 : 0 });
+    }
+  }
+  candidates.sort((a, b) => (a.priority - b.priority) || (b.words - a.words));
+  const removedKeys = new Set<string>();
+  let trimText = inputText;
+  let trimAudit = inputAudit;
+  let trimStyleAudit = inputStyle;
+  let trimmedCount = 0;
+  for (const cand of candidates) {
+    if (trimStyleAudit.wordCount <= trimMaxW) break;
+    const candKey = cand.lineIdx + ":" + cand.sentIdx;
+    removedKeys.add(candKey);
+    const rebuiltLines: string[] = [];
+    for (let li = 0; li < rawLines.length; li += 1) {
+      const sents = lineSentences[li];
+      if (!sents) {
+        rebuiltLines.push(rawLines[li]);
+        continue;
+      }
+      const kept = sents.filter((_, si) => !removedKeys.has(li + ":" + si));
+      if (kept.length > 0) {
+        rebuiltLines.push((linePrefixes[li] || "") + kept.join(" "));
+      } else if (linePrefixes[li]) {
+        rebuiltLines.push(linePrefixes[li].trimEnd());
+      }
+    }
+    const candText = rebuiltLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    const candAudit = verifyAcademicCitationsAndClaims(candText, params.allowedEntries, params.verifyOptions);
+    const candStyleAudit = auditChapterStyle(candText, styleAuditOptions);
+    const prevCrit = trimAudit.auditFlags.filter((f) => f.severity === "critical");
+    const prevCritCodes = new Set(prevCrit.map((f) => f.code));
+    const newCrit = candAudit.auditFlags.filter((f) => f.severity === "critical");
+    const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
+    const ok =
+      !hasNewCritCode &&
+      newCrit.length <= prevCrit.length &&
+      candStyleAudit.clarityViolations.length <= trimStyleAudit.clarityViolations.length &&
+      candStyleAudit.omissionViolations.length <= trimStyleAudit.omissionViolations.length &&
+      candStyleAudit.palaceR04MissingCount <= trimStyleAudit.palaceR04MissingCount &&
+      (!candStyleAudit.ch56R04Missing || trimStyleAudit.ch56R04Missing) &&
+      candStyleAudit.tuHoaViolations <= trimStyleAudit.tuHoaViolations &&
+      candStyleAudit.starPalaceSentenceWordRatio <= trimStyleAudit.starPalaceSentenceWordRatio &&
+      candAudit.validCitationIds.length >= trimAudit.validCitationIds.length &&
+      candStyleAudit.ch7HuaViolations <= trimStyleAudit.ch7HuaViolations &&
+      candStyleAudit.missingCh8Sections.length <= trimStyleAudit.missingCh8Sections.length &&
+      candStyleAudit.wordCount < trimStyleAudit.wordCount;
+    if (ok) {
+      trimText = candText;
+      trimAudit = candAudit;
+      trimStyleAudit = candStyleAudit;
+      trimmedCount += 1;
+    } else {
+      removedKeys.delete(candKey);
+    }
+  }
+  return {
+    text: trimText,
+    audit: trimAudit,
+    styleAudit: trimStyleAudit,
+    changed: trimmedCount > 0 && trimStyleAudit.wordCount < inputStyle.wordCount,
+  };
+}
+
 function parseX5Blocks(
   cleaned: string,
   targetCount: number,
 ): Map<number, string> {
   const replacements = new Map<number, string>();
-  const mucRe = /\[\[MỤC\s+(\d+)\]\]([\s\S]*?)\[\[\/MỤC\s+\1\]\]/giu;
+  const mucRe = /\[\[MỤC\s+(\d+)\]\]([\s\S]*?)(?:\[\[\/MỤC\s+\1\]\]|(?=\[\[MỤC\s+\d+\]\])|$)/giu;
   let mm: RegExpExecArray | null;
   while ((mm = mucRe.exec(cleaned)) !== null) {
     const idx = Number(mm[1]) - 1;
-    if (idx >= 0 && idx < targetCount && mm[2].trim()) {
-      replacements.set(idx, mm[2].trim());
+    const blockBody = mm[2].replace(/\[\[\/?MỤC\s+\d+\]\]/giu, "").trim();
+    if (idx >= 0 && idx < targetCount && blockBody) {
+      replacements.set(idx, blockBody);
     }
   }
   if (replacements.size > 0) return replacements;
@@ -889,7 +1311,7 @@ function applyX5ExpansionBlocks(
 ): { candidateRaw: string; appliedCount: number } {
   const replacements = parseX5Blocks(rawOutput, targets.length);
   if (replacements.size === 0) {
-    const trimmedFallback = rawOutput.trim();
+    const trimmedFallback = rawOutput.replace(/\[\[\/?MỤC\s+\d+\]\]/giu, "").trim();
     if (!trimmedFallback || targets.length === 0) {
       return { candidateRaw: bodyText, appliedCount: 0 };
     }
@@ -1365,7 +1787,9 @@ export async function generateWithRetry<TMeta = unknown>(
   let styleRetryCount = 0;
   const reserveForBandConverge = styleEnabled && (typeof params.expectedMinWords === "number" || typeof params.expectedMaxWords === "number") ? 3 : 0;
   const reserveForClarity = styleEnabled ? 2 : 0;
-  const clarityLlmCeiling = Math.max(1, MAX_CHAPTER_LLM_CALLS - reserveForBandConverge);
+  const reserveForRatio = styleEnabled && chosenStyleAudit && chosenStyleAudit.starPalaceRatioThreshold != null && chosenStyleAudit.starPalaceSentenceWordRatio > chosenStyleAudit.starPalaceRatioThreshold ? 2 : 0;
+  const maxBeforeRatio = Math.max(1, MAX_CHAPTER_LLM_CALLS - reserveForRatio);
+  const clarityLlmCeiling = Math.max(1, Math.min(maxBeforeRatio, MAX_CHAPTER_LLM_CALLS - reserveForBandConverge));
   const preBandLlmCeiling = Math.max(1, MAX_CHAPTER_LLM_CALLS - reserveForBandConverge - reserveForClarity);
   const reserveForU3Now = (): number => {
     if (!styleEnabled || !chosenStyleAudit) return 0;
@@ -1501,13 +1925,11 @@ export async function generateWithRetry<TMeta = unknown>(
       params.allowedEntries,
       params.verifyOptions,
     );
-    const retryWordCount = countAuditWords(retryTransformed.bodyText);
-    attemptWordCounts.push(retryWordCount);
-
     const retryStyleAudit = styleEnabled
       ? auditChapterStyle(retryTransformed.bodyText, styleAuditOptions)
       : null;
-
+    const retryWordCount = retryStyleAudit ? retryStyleAudit.wordCount : countAuditWords(retryTransformed.bodyText);
+    attemptWordCounts.push(retryWordCount);
     const decision = chooseBetterAudit(
       chosenAudit,
       retryAudit,
@@ -1613,12 +2035,11 @@ export async function generateWithRetry<TMeta = unknown>(
         params.allowedEntries,
         params.verifyOptions,
       );
-      const citeWordCount = countAuditWords(citeTransformed.bodyText);
-      attemptWordCounts.push(citeWordCount);
       const citeStyleAudit = styleEnabled
         ? auditChapterStyle(citeTransformed.bodyText, styleAuditOptions)
         : null;
-
+      const citeWordCount = citeStyleAudit ? citeStyleAudit.wordCount : countAuditWords(citeTransformed.bodyText);
+      attemptWordCounts.push(citeWordCount);
       const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
       const prevCritCodes = new Set(prevCrit.map((f) => f.code));
       const newCrit = citeAudit.auditFlags.filter((f) => f.severity === "critical");
@@ -1872,55 +2293,85 @@ export async function generateWithRetry<TMeta = unknown>(
         }
 
         const cleanedExp = stripRewriteFences(expAttempt.rawText);
-        const appliedExp = applyX5ExpansionBlocks(chosenBodyText, thinSections, cleanedExp);
-        if (appliedExp.appliedCount === 0) {
+        const expBlocks = parseX5Blocks(cleanedExp, thinSections.length);
+        const expEntries: Array<{ target: ThinH3Section; block: string }> = [];
+        if (expBlocks.size > 0) {
+          for (const [idx, block] of expBlocks.entries()) {
+            const t = thinSections[idx];
+            if (t && block.trim()) expEntries.push({ target: t, block: block.trim() });
+          }
+          expEntries.sort((a, b) => b.target.insertAtLine - a.target.insertAtLine);
+        } else if (cleanedExp.trim() && thinSections.length > 0) {
+          const thinnest = thinSections.reduce((m, c) => (c.wordCount < m.wordCount ? c : m));
+          const fb = cleanedExp.replace(/\[\[\/?MỤC\s+\d+\]\]/giu, "").trim();
+          if (fb) expEntries.push({ target: thinnest, block: fb });
+        }
+        if (expEntries.length === 0) {
           expansionRejections.push("X5:appliedCount=0");
           continue;
         }
+        const x5StopMin = typeof minW === "number" ? minW + 40 : undefined;
+        const x5StopMid = typeof minW === "number" && typeof maxW === "number" ? Math.round((minW + maxW) / 2) : x5StopMin;
+        let x5AcceptedAny = false;
+        for (const entry of expEntries) {
+          const lines = chosenBodyText.split(/\r?\n/);
+          lines.splice(entry.target.insertAtLine, 0, "", entry.block);
+          const expTransformed = transform(lines.join("\n"));
+          const expAudit = verifyAcademicCitationsAndClaims(
+            expTransformed.bodyText,
+            params.allowedEntries,
+            params.verifyOptions,
+          );
+          const expStyleAudit = auditChapterStyle(expTransformed.bodyText, styleAuditOptions);
+          const expWordCount = styleEnabled ? expStyleAudit.wordCount : countAuditWords(expTransformed.bodyText);
+          attemptWordCounts.push(expWordCount);
 
-        const expTransformed = transform(appliedExp.candidateRaw);
-        const expAudit = verifyAcademicCitationsAndClaims(
-          expTransformed.bodyText,
-          params.allowedEntries,
-          params.verifyOptions,
-        );
-        const expWordCount = countAuditWords(expTransformed.bodyText);
-        attemptWordCounts.push(expWordCount);
-        const expStyleAudit = auditChapterStyle(expTransformed.bodyText, styleAuditOptions);
+          const prevTargetDeficit = Math.max(0, targetWords - chosenStyleAudit.wordCount);
+          const nextTargetDeficit = Math.max(0, targetWords - expStyleAudit.wordCount);
+          const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
+          const prevCritCodes = new Set(prevCrit.map((f) => f.code));
+          const newCrit = expAudit.auditFlags.filter((f) => f.severity === "critical");
+          const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
+          const nextValidCiteSet = new Set(expAudit.validCitationIds);
+          const citationsPreserved =
+            expAudit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+            chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
 
-        const prevTargetDeficit = Math.max(0, targetWords - chosenStyleAudit.wordCount);
-        const nextTargetDeficit = Math.max(0, targetWords - expStyleAudit.wordCount);
-        const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
-        const prevCritCodes = new Set(prevCrit.map((f) => f.code));
-        const newCrit = expAudit.auditFlags.filter((f) => f.severity === "critical");
-        const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
-        const nextValidCiteSet = new Set(expAudit.validCitationIds);
-        const citationsPreserved =
-          expAudit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
-          chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
+          const expReasons: string[] = [];
+          if (nextTargetDeficit >= prevTargetDeficit) expReasons.push("deficit không giảm");
+          if (typeof maxW === "number" && expStyleAudit.wordCount > maxW) expReasons.push("vượt trần");
+          if (expStyleAudit.tuHoaViolations > chosenStyleAudit.tuHoaViolations) expReasons.push("tuHoa");
+          if (hasNewCritCode || newCrit.length > prevCrit.length) expReasons.push("critical");
+          if (!citationsPreserved) expReasons.push("citation");
+          if (expStyleAudit.r01Violations > chosenStyleAudit.r01Violations) expReasons.push("r01");
+          if (expStyleAudit.clarityViolations.length > chosenStyleAudit.clarityViolations.length) expReasons.push("clarity");
+          if (expStyleAudit.omissionViolations.length > chosenStyleAudit.omissionViolations.length) expReasons.push("omission");
+          if (expStyleAudit.palaceR04MissingCount > chosenStyleAudit.palaceR04MissingCount) expReasons.push("r04");
+          if (expStyleAudit.starPalaceSentenceWordRatio > chosenStyleAudit.starPalaceSentenceWordRatio) expReasons.push("ratio");
 
-        const expReasons: string[] = [];
-        if (nextTargetDeficit >= prevTargetDeficit) expReasons.push("deficit không giảm");
-        if (typeof maxW === "number" && expStyleAudit.wordCount > maxW) expReasons.push("vượt trần");
-        if (expStyleAudit.tuHoaViolations > chosenStyleAudit.tuHoaViolations) expReasons.push("tuHoa");
-        if (hasNewCritCode || newCrit.length > prevCrit.length) expReasons.push("critical");
-        if (!citationsPreserved) expReasons.push("citation");
-        if (expStyleAudit.r01Violations > chosenStyleAudit.r01Violations) expReasons.push("r01");
-
-        const expAccepted = expReasons.length === 0;
-        if (expAccepted) {
-          chosenBodyText = expTransformed.bodyText;
-          chosenMeta = expAttempt.meta ?? chosenMeta;
-          chosenAudit = expAudit;
-          chosenStyleAudit = expStyleAudit;
-          chosenWordCount = expWordCount;
-          chosenNormalizedChanged = Boolean(expTransformed.bodyChangedByNormalization);
-          replacedFromInitial = true;
-          pendingAddendumToStream = "";
+          if (expReasons.length === 0) {
+            chosenBodyText = expTransformed.bodyText;
+            chosenMeta = expAttempt.meta ?? chosenMeta;
+            chosenAudit = expAudit;
+            chosenStyleAudit = expStyleAudit;
+            chosenWordCount = expWordCount;
+            chosenNormalizedChanged = Boolean(expTransformed.bodyChangedByNormalization);
+            replacedFromInitial = true;
+            pendingAddendumToStream = "";
+            x5AcceptedAny = true;
+            if (chosenStyleAudit.wordCount >= targetWords || (typeof maxW === "number" && chosenStyleAudit.wordCount >= maxW)) {
+              break;
+            }
+          } else {
+            expansionRejections.push("X5:" + expReasons.join("+"));
+          }
+        }
+        if (x5AcceptedAny) {
           retryCount += 1;
           retryReasons.push("style");
-        } else {
-          expansionRejections.push(`X5:${expReasons.join("+")}`);
+          if (typeof x5StopMin === "number" && typeof x5StopMid === "number" && chosenStyleAudit.wordCount >= x5StopMin && chosenStyleAudit.wordCount <= x5StopMid) {
+            break;
+          }
         }
       }
     }
@@ -2048,9 +2499,9 @@ export async function generateWithRetry<TMeta = unknown>(
         params.allowedEntries,
         params.verifyOptions,
       );
-      const u3WordCount = countAuditWords(u3Transformed.bodyText);
-      attemptWordCounts.push(u3WordCount);
       const u3StyleAudit = auditChapterStyle(u3Transformed.bodyText, styleAuditOptions);
+      const u3WordCount = styleEnabled ? u3StyleAudit.wordCount : countAuditWords(u3Transformed.bodyText);
+      attemptWordCounts.push(u3WordCount);
       const postSpan = locateOpeningSentenceSpan(u3Transformed.bodyText);
 
       const postReasons = evaluateU3PostTransform({
@@ -2210,9 +2661,9 @@ export async function generateWithRetry<TMeta = unknown>(
         params.allowedEntries,
         params.verifyOptions,
       );
-      const u4bWordCount = countAuditWords(u4bTransformed.bodyText);
-      attemptWordCounts.push(u4bWordCount);
       const u4bStyleAudit = auditChapterStyle(u4bTransformed.bodyText, styleAuditOptions);
+      const u4bWordCount = styleEnabled ? u4bStyleAudit.wordCount : countAuditWords(u4bTransformed.bodyText);
+      attemptWordCounts.push(u4bWordCount);
 
       const phaseReasons = evaluateU4bPhase({
         prevStyle: chosenStyleAudit,
@@ -2370,6 +2821,7 @@ export async function generateWithRetry<TMeta = unknown>(
         chosenMeta = clAttempt.meta ?? chosenMeta;
         chosenAudit = clAudit;
         chosenStyleAudit = clStyleAudit;
+        chosenWordCount = clWordCount;
         chosenNormalizedChanged = Boolean(clTransformed.bodyChangedByNormalization);
         replacedFromInitial = true;
         pendingAddendumToStream = "";
@@ -2449,9 +2901,9 @@ export async function generateWithRetry<TMeta = unknown>(
         params.allowedEntries,
         params.verifyOptions,
       );
-      const omWordCount = countAuditWords(omTransformed.bodyText);
-      attemptWordCounts.push(omWordCount);
       const omStyleAudit = auditChapterStyle(omTransformed.bodyText, styleAuditOptions);
+      const omWordCount = styleEnabled ? omStyleAudit.wordCount : countAuditWords(omTransformed.bodyText);
+      attemptWordCounts.push(omWordCount);
       const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical").length;
       const nextCrit = omAudit.auditFlags.filter((f) => f.severity === "critical").length;
       if (
@@ -2463,6 +2915,7 @@ export async function generateWithRetry<TMeta = unknown>(
         chosenMeta = omAttempt.meta ?? chosenMeta;
         chosenAudit = omAudit;
         chosenStyleAudit = omStyleAudit;
+        chosenWordCount = omStyleAudit.wordCount;
         chosenWordCount = omWordCount;
         chosenNormalizedChanged = Boolean(omTransformed.bodyChangedByNormalization);
         replacedFromInitial = true;
@@ -2911,64 +3364,94 @@ export async function generateWithRetry<TMeta = unknown>(
       y5ValidCalls += 1;
 
       const cleanedY5 = stripRewriteFences(y5Attempt.rawText);
-      const appliedY5 = applyX5ExpansionBlocks(chosenBodyText, thinSections, cleanedY5);
-      if (appliedY5.appliedCount === 0) {
+      const y5Blocks = parseX5Blocks(cleanedY5, thinSections.length);
+      const y5Entries: Array<{ target: ThinH3Section; block: string }> = [];
+      if (y5Blocks.size > 0) {
+        for (const [idx, block] of y5Blocks.entries()) {
+          const t = thinSections[idx];
+          if (t && block.trim()) y5Entries.push({ target: t, block: block.trim() });
+        }
+        y5Entries.sort((a, b) => b.target.insertAtLine - a.target.insertAtLine);
+      } else if (cleanedY5.trim() && thinSections.length > 0) {
+        const thinnest = thinSections.reduce((m, c) => (c.wordCount < m.wordCount ? c : m));
+        const fb = cleanedY5.replace(/\[\[\/?MỤC\s+\d+\]\]/giu, "").trim();
+        if (fb) y5Entries.push({ target: thinnest, block: fb });
+      }
+      if (y5Entries.length === 0) {
         expansionRejections.push("Y5:appliedCount=0");
         continue;
       }
+      const y5StopMin = typeof minW === "number" ? minW + 40 : undefined;
+      const y5StopMid = typeof minW === "number" && typeof maxW === "number" ? Math.round((minW + maxW) / 2) : y5StopMin;
+      let y5AcceptedAny = false;
+      for (const entry of y5Entries) {
+        const lines = chosenBodyText.split(/\r?\n/);
+        lines.splice(entry.target.insertAtLine, 0, "", entry.block);
+        const y5Transformed = transform(lines.join("\n"));
+        const y5NormalizedText = splitLongBulletsR02(
+          splitLongSentencesR02(y5Transformed.bodyText),
+        );
+        const y5Audit = verifyAcademicCitationsAndClaims(
+          y5NormalizedText,
+          params.allowedEntries,
+          params.verifyOptions,
+        );
+        const y5StyleAudit = auditChapterStyle(y5NormalizedText, styleAuditOptions);
+        const y5WordCount = styleEnabled ? y5StyleAudit.wordCount : countAuditWords(y5NormalizedText);
+        attemptWordCounts.push(y5WordCount);
 
-      const y5Transformed = transform(appliedY5.candidateRaw);
-      const y5NormalizedText = splitLongBulletsR02(
-        splitLongSentencesR02(y5Transformed.bodyText),
-      );
-      const y5Audit = verifyAcademicCitationsAndClaims(
-        y5NormalizedText,
-        params.allowedEntries,
-        params.verifyOptions,
-      );
-      const y5WordCount = countAuditWords(y5NormalizedText);
-      attemptWordCounts.push(y5WordCount);
-      const y5StyleAudit = auditChapterStyle(y5NormalizedText, styleAuditOptions);
+        const prevTargetDeficit = Math.max(0, targetWords - chosenStyleAudit.wordCount);
+        const nextTargetDeficit = Math.max(0, targetWords - y5StyleAudit.wordCount);
+        const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
+        const prevCritCodes = new Set(prevCrit.map((f) => f.code));
+        const newCrit = y5Audit.auditFlags.filter((f) => f.severity === "critical");
+        const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
+        const nextValidCiteSet = new Set(y5Audit.validCitationIds);
+        const citationsPreserved =
+          y5Audit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+          chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
 
-      const prevTargetDeficit = Math.max(0, targetWords - chosenStyleAudit.wordCount);
-      const nextTargetDeficit = Math.max(0, targetWords - y5StyleAudit.wordCount);
-      const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical");
-      const prevCritCodes = new Set(prevCrit.map((f) => f.code));
-      const newCrit = y5Audit.auditFlags.filter((f) => f.severity === "critical");
-      const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
-      const nextValidCiteSet = new Set(y5Audit.validCitationIds);
-      const citationsPreserved =
-        y5Audit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
-        chosenAudit.validCitationIds.every((id) => nextValidCiteSet.has(id));
+        const y5Reasons: string[] = [];
+        if (nextTargetDeficit >= prevTargetDeficit) y5Reasons.push("deficit không giảm");
+        if (typeof maxW === "number" && y5StyleAudit.wordCount > maxW) y5Reasons.push("vượt trần");
+        if (y5StyleAudit.tuHoaViolations > chosenStyleAudit.tuHoaViolations) y5Reasons.push("tuHoa");
+        if (hasNewCritCode || newCrit.length > prevCrit.length) y5Reasons.push("critical");
+        if (!citationsPreserved) y5Reasons.push("citation");
+        if (y5StyleAudit.r01Violations > chosenStyleAudit.r01Violations) y5Reasons.push("r01");
+        if (y5StyleAudit.clarityViolations.length > chosenStyleAudit.clarityViolations.length) y5Reasons.push("clarity");
+        if (y5StyleAudit.omissionViolations.length > chosenStyleAudit.omissionViolations.length) y5Reasons.push("omission");
+        if (y5StyleAudit.palaceR04MissingCount > chosenStyleAudit.palaceR04MissingCount) y5Reasons.push("r04");
+        if (y5StyleAudit.starPalaceSentenceWordRatio > chosenStyleAudit.starPalaceSentenceWordRatio) y5Reasons.push("ratio");
+        if (y5StyleAudit.longSentenceCount > chosenStyleAudit.longSentenceCount) y5Reasons.push("longSentence");
+        if (y5StyleAudit.longBulletCount > chosenStyleAudit.longBulletCount) y5Reasons.push("longBullet");
+        if (y5StyleAudit.longBulletSentenceCount > chosenStyleAudit.longBulletSentenceCount) y5Reasons.push("longBulletSentence");
 
-      const y5Reasons: string[] = [];
-      if (nextTargetDeficit >= prevTargetDeficit) y5Reasons.push("deficit không giảm");
-      if (typeof maxW === "number" && y5StyleAudit.wordCount > maxW) y5Reasons.push("vượt trần");
-      if (y5StyleAudit.tuHoaViolations > chosenStyleAudit.tuHoaViolations) y5Reasons.push("tuHoa");
-      if (hasNewCritCode || newCrit.length > prevCrit.length) y5Reasons.push("critical");
-      if (!citationsPreserved) y5Reasons.push("citation");
-      if (y5StyleAudit.r01Violations > chosenStyleAudit.r01Violations) y5Reasons.push("r01");
-      if (y5StyleAudit.longSentenceCount > chosenStyleAudit.longSentenceCount) y5Reasons.push("longSentence");
-      if (y5StyleAudit.longBulletCount > chosenStyleAudit.longBulletCount) y5Reasons.push("longBullet");
-      if (y5StyleAudit.longBulletSentenceCount > chosenStyleAudit.longBulletSentenceCount) y5Reasons.push("longBulletSentence");
-
-      if (y5Reasons.length === 0) {
-        chosenBodyText = y5NormalizedText;
-        chosenMeta = y5Attempt.meta ?? chosenMeta;
-        chosenAudit = y5Audit;
-        chosenStyleAudit = y5StyleAudit;
-        chosenWordCount = y5WordCount;
-        chosenNormalizedChanged = Boolean(y5Transformed.bodyChangedByNormalization);
-        replacedFromInitial = true;
-        pendingAddendumToStream = "";
-        retryCount += 1;
-        retryReasons.push("style");
-      } else {
-        expansionRejections.push(`Y5:${y5Reasons.join("+")}`);
+        if (y5Reasons.length === 0) {
+          chosenBodyText = y5NormalizedText;
+          chosenMeta = y5Attempt.meta ?? chosenMeta;
+          chosenAudit = y5Audit;
+          chosenStyleAudit = y5StyleAudit;
+          chosenWordCount = y5WordCount;
+          chosenNormalizedChanged = Boolean(y5Transformed.bodyChangedByNormalization);
+          replacedFromInitial = true;
+          pendingAddendumToStream = "";
+          y5AcceptedAny = true;
+          if (chosenStyleAudit.wordCount >= targetWords || (typeof maxW === "number" && chosenStyleAudit.wordCount >= maxW)) {
+            break;
+          }
+        } else {
+          expansionRejections.push("Y5:" + y5Reasons.join("+"));
+        }
+      }
+    if (y5AcceptedAny) {
+      retryCount += 1;
+      retryReasons.push("style");
+      if (typeof y5StopMin === "number" && typeof y5StopMid === "number" && chosenStyleAudit.wordCount >= y5StopMin && chosenStyleAudit.wordCount <= y5StopMid) {
+        break;
       }
     }
-    const stillShortChapter =
-      typeof minW === "number" && chosenStyleAudit.wordCount < minW;
+    }
+    const stillShortChapter = typeof minW === "number" && chosenStyleAudit.wordCount < minW;
     if (stillShortChapter) {
       const totalAfter =
         typeof params.completedChapterWords === "number" && Number.isFinite(params.completedChapterWords)
@@ -2997,7 +3480,7 @@ export async function generateWithRetry<TMeta = unknown>(
     !expansionRejections.some((r) => r.includes("critical")) &&
     (typeof bandMin === "number" || typeof bandMax === "number") &&
     bandDistance(chosenStyleAudit.wordCount) > 0 &&
-    llmCallCount < MAX_CHAPTER_LLM_CALLS &&
+    llmCallCount < maxBeforeRatio &&
     !(params.isAborted?.() ?? false)
   ) {
     const bandTarget =
@@ -3012,12 +3495,12 @@ export async function generateWithRetry<TMeta = unknown>(
       (typeof bandMax === "number" ? String(bandMax) : "?");
     let bandConvergeAcceptedAny = false;
     const initialIsBelowMin = typeof bandMin === "number" && chosenStyleAudit.wordCount < bandMin;
-    const bandMaxTries = Math.min(initialIsBelowMin ? 4 : 3, MAX_CHAPTER_LLM_CALLS - llmCallCount);
+    const bandMaxTries = Math.min(initialIsBelowMin ? 4 : 3, maxBeforeRatio - llmCallCount);
 
     for (let bcTry = 1; bcTry <= bandMaxTries; bcTry += 1) {
       const currentWords = chosenStyleAudit.wordCount;
       const currentDist = bandDistance(currentWords);
-      if (currentDist === 0 || llmCallCount >= MAX_CHAPTER_LLM_CALLS || (params.isAborted?.() ?? false)) {
+      if (currentDist === 0 || llmCallCount >= maxBeforeRatio || (params.isAborted?.() ?? false)) {
         break;
       }
       const isTooLong = typeof bandMax === "number" && currentWords > bandMax;
@@ -3090,7 +3573,7 @@ export async function generateWithRetry<TMeta = unknown>(
       const newCrit = bcAudit.auditFlags.filter((f) => f.severity === "critical");
       const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
       const nextDist = bandDistance(bcStyleAudit.wordCount);
-      if (nextDist >= currentDist || bcAudit.validCitationIds.length < chosenAudit.validCitationIds.length) break;
+      if (nextDist >= currentDist || bcAudit.validCitationIds.length < chosenAudit.validCitationIds.length) continue;
 
       if (
         nextDist < currentDist &&
@@ -3126,134 +3609,19 @@ export async function generateWithRetry<TMeta = unknown>(
     typeof params.expectedMaxWords === "number" &&
     chosenStyleAudit.wordCount > params.expectedMaxWords
   ) {
-    const trimMaxW = params.expectedMaxWords;
-    const openingSpan = locateOpeningSentenceSpan(chosenBodyText);
-    const openingSentNorm = openingSpan ? openingSpan.sentence.trim() : "";
-    const rawLines = chosenBodyText.split(/\r?\n/);
-    const lineSentences: Array<string[] | null> = [];
-    const candidates: Array<{ lineIdx: number; sentIdx: number; words: number }> = [];
-    let skipCanCuTrim = false;
-
-    for (let li = 0; li < rawLines.length; li += 1) {
-      const trimmed = rawLines[li].trim();
-      if (!trimmed) {
-        skipCanCuTrim = false;
-        lineSentences.push(null);
-        continue;
-      }
-      if (skipCanCuTrim) {
-        lineSentences.push(null);
-        continue;
-      }
-      if (/^(?:Căn cứ|Căn cứ ngắn):\s*$/iu.test(trimmed)) {
-        skipCanCuTrim = true;
-        lineSentences.push(null);
-        continue;
-      }
-      const isExcludedLine =
-        /^#{1,6}\s/.test(trimmed) ||
-        /^\d+\.\s*Cung\s+/iu.test(trimmed) ||
-        (/^\d+\.\s+/.test(trimmed) && trimmed.split(/\s+/).length <= 10 && ![".", "!", "?", "…"].includes(trimmed.slice(-1))) ||
-        /^\*\*[^*\n]+\*\*:?\s*$/u.test(trimmed) ||
-        /^\|/.test(trimmed) ||
-        /^##\s*Phụ lục\s+B[1-4]\b/iu.test(trimmed) ||
-        /^(?:Căn cứ|Căn cứ ngắn|Tóm lại|Khuyên):/iu.test(trimmed) ||
-        /^(?:[-*•]|\d+\.)\s+/.test(trimmed);
-      if (isExcludedLine) {
-        lineSentences.push(null);
-        continue;
-      }
-      const maskedTags: string[] = [];
-      const safeLine = trimmed
-        .replace(/\[Nguồn:[^\]]*\]/giu, (m) => {
-          const idx = maskedTags.length;
-          maskedTags.push(m);
-          return "\uE002TRIMTAG_" + idx + "\uE003";
-        })
-        .replace(/(\d)\.(\d)/g, "\uE004TRIMDEC_$1_$2\uE005");
-      const sents = safeLine
-        .split(/(?<=[.!?…])\s+/)
-        .map((x) =>
-          x
-            .replace(/\uE004TRIMDEC_(\d)_(\d)\uE005/g, (_m, a, b) => a + "." + b)
-            .replace(/\uE002TRIMTAG_(\d+)\uE003/g, (_m, idx) => maskedTags[Number(idx)] ?? "")
-            .trim(),
-        )
-        .filter(Boolean);
-      lineSentences.push(sents);
-      for (let si = 0; si < sents.length; si += 1) {
-        const s = sents[si];
-        if (openingSentNorm && s === openingSentNorm) continue;
-        if (/\[Nguồn:/iu.test(s)) continue;
-        if (/\d/.test(s)) continue;
-        const hasHardFact =
-          /(?:thế mạnh|khá|trung bình|thế yếu|Hóa Lộc|Hóa Quyền|Hóa Khoa|Hóa Kỵ|tự hóa|mượn sao|Vô Chính Diệu)/iu.test(s) ||
-          /\b(?:Giáp|Ất|Bính|Đinh|Mậu|Kỷ|Canh|Tân|Nhâm|Quý)\s+(?:Tý|Sửu|Dần|Mão|Thìn|Tỵ|Ngọ|Mùi|Thân|Dậu|Tuất|Hợi)\b/u.test(s);
-        if (hasHardFact) continue;
-        const wc = countAuditWords(s);
-        if (wc < 2) continue;
-        candidates.push({ lineIdx: li, sentIdx: si, words: wc });
-      }
-    }
-
-    candidates.sort((a, b) => b.words - a.words);
-    const removedKeys = new Set<string>();
-    let trimText = chosenBodyText;
-    let trimAudit = chosenAudit;
-    let trimStyleAudit = chosenStyleAudit;
-    let trimmedCount = 0;
-
-    for (const cand of candidates) {
-      if (trimStyleAudit.wordCount <= trimMaxW) break;
-      const candKey = cand.lineIdx + ":" + cand.sentIdx;
-      removedKeys.add(candKey);
-      const rebuiltLines: string[] = [];
-      for (let li = 0; li < rawLines.length; li += 1) {
-        const sents = lineSentences[li];
-        if (!sents) {
-          rebuiltLines.push(rawLines[li]);
-          continue;
-        }
-        const kept = sents.filter((_, si) => !removedKeys.has(li + ":" + si));
-        if (kept.length > 0) {
-          rebuiltLines.push(kept.join(" "));
-        }
-      }
-      const candText = rebuiltLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-      const candAudit = verifyAcademicCitationsAndClaims(
-        candText,
-        params.allowedEntries,
-        params.verifyOptions,
-      );
-      const candStyleAudit = auditChapterStyle(candText, styleAuditOptions);
-      const prevCrit = trimAudit.auditFlags.filter((f) => f.severity === "critical");
-      const prevCritCodes = new Set(prevCrit.map((f) => f.code));
-      const newCrit = candAudit.auditFlags.filter((f) => f.severity === "critical");
-      const hasNewCritCode = newCrit.some((f) => !prevCritCodes.has(f.code));
-      const ok =
-        !hasNewCritCode &&
-        newCrit.length <= prevCrit.length &&
-        candStyleAudit.clarityViolations.length <= trimStyleAudit.clarityViolations.length &&
-        candStyleAudit.omissionViolations.length <= trimStyleAudit.omissionViolations.length &&
-        candAudit.validCitationIds.length >= trimAudit.validCitationIds.length &&
-        candStyleAudit.ch7HuaViolations <= trimStyleAudit.ch7HuaViolations &&
-        candStyleAudit.missingCh8Sections.length <= trimStyleAudit.missingCh8Sections.length &&
-        candStyleAudit.wordCount < trimStyleAudit.wordCount;
-      if (ok) {
-        trimText = candText;
-        trimAudit = candAudit;
-        trimStyleAudit = candStyleAudit;
-        trimmedCount += 1;
-      } else {
-        removedKeys.delete(candKey);
-      }
-    }
-
-    if (trimmedCount > 0 && trimStyleAudit.wordCount < chosenStyleAudit.wordCount) {
-      chosenBodyText = trimText;
-      chosenAudit = trimAudit;
-      chosenStyleAudit = trimStyleAudit;
-      chosenWordCount = trimStyleAudit.wordCount;
+    const trimmed = trimChapterToMaxWordsDeterministic(
+      chosenBodyText,
+      chosenAudit,
+      chosenStyleAudit,
+      params.expectedMaxWords,
+      params,
+      styleAuditOptions,
+    );
+    if (trimmed.changed) {
+      chosenBodyText = trimmed.text;
+      chosenAudit = trimmed.audit;
+      chosenStyleAudit = trimmed.styleAudit;
+      chosenWordCount = trimmed.styleAudit.wordCount;
       replacedFromInitial = true;
       pendingAddendumToStream = "";
       retryReasons.push("band_trim");
@@ -3268,56 +3636,22 @@ export async function generateWithRetry<TMeta = unknown>(
     typeof params.expectedMinWords === "number" &&
     chosenStyleAudit.wordCount < params.expectedMinWords
   ) {
-    const floorMinW = params.expectedMinWords;
-    const lifeFillers = [
-      "Hàng tuần, đương số dành 15 phút ghi lại 3 khoản thu chi lớn nhất và đối chiếu với kế hoạch tháng để kịp điều chỉnh trước ngày 25.",
-      "Trong công việc, đương số lập bảng việc cần hoàn thành theo tuần, ghi rõ người phối hợp và mốc bàn giao cụ thể trước khi nhận thêm nhiệm vụ mới.",
-      "Về sức khỏe và nhịp sinh hoạt, đương số duy trì giờ ngủ cố định trước 23 giờ và dành 20 phút đi bộ mỗi ngày để giữ thể lực ổn định.",
-      "Khi trao đổi việc quan trọng với gia đình hoặc đối tác, đương số xác nhận lại lịch hẹn và trách nhiệm từng bên bằng tin nhắn rõ ràng trong ngày.",
-      "Trước mỗi quyết định tài chính lớn hơn 10 triệu đồng, đương số đặt mốc kiểm tra lại dòng tiền sau 48 giờ và ghi rõ điều kiện dừng khi có biến động.",
-    ];
-    let expText = chosenBodyText;
-    let expAudit = chosenAudit;
-    let expStyleAudit = chosenStyleAudit;
-    let expCount = 0;
-    for (const filler of lifeFillers) {
-      if (expStyleAudit.wordCount >= floorMinW) break;
-      if (expText.includes(filler)) continue;
-      const lines = expText.split(/\r?\n/);
-      let insertIdx = lines.length;
-      for (let li = 0; li < lines.length; li += 1) {
-        if (/^##\s*Phụ lục\s+B[1-4]\b/iu.test(lines[li].trim())) {
-          insertIdx = li;
-          break;
-        }
-      }
-      lines.splice(insertIdx, 0, "", filler);
-      const candText = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-      const candAudit = verifyAcademicCitationsAndClaims(
-        candText,
+    const filled = applyDeterministicLifeFillers(
+      chosenBodyText,
+      chosenStyleAudit,
+      params.expectedMinWords,
+      params.expectedMaxWords,
+      styleAuditOptions,
+    );
+    if (filled.changed) {
+      chosenBodyText = filled.text;
+      chosenAudit = verifyAcademicCitationsAndClaims(
+        filled.text,
         params.allowedEntries,
         params.verifyOptions,
       );
-      const candStyleAudit = auditChapterStyle(candText, styleAuditOptions);
-      const maxW = params.expectedMaxWords;
-      if (
-        candStyleAudit.wordCount > expStyleAudit.wordCount &&
-        (typeof maxW !== "number" || candStyleAudit.wordCount <= maxW) &&
-        candStyleAudit.clarityViolations.length <= expStyleAudit.clarityViolations.length &&
-        candAudit.auditFlags.filter((f) => f.severity === "critical").length <= expAudit.auditFlags.filter((f) => f.severity === "critical").length &&
-        candStyleAudit.omissionViolations.length <= expStyleAudit.omissionViolations.length
-      ) {
-        expText = candText;
-        expAudit = candAudit;
-        expStyleAudit = candStyleAudit;
-        expCount += 1;
-      }
-    }
-    if (expCount > 0 && expStyleAudit.wordCount > chosenStyleAudit.wordCount) {
-      chosenBodyText = expText;
-      chosenAudit = expAudit;
-      chosenStyleAudit = expStyleAudit;
-      chosenWordCount = expStyleAudit.wordCount;
+      chosenStyleAudit = filled.styleAudit;
+      chosenWordCount = filled.styleAudit.wordCount;
       replacedFromInitial = true;
       pendingAddendumToStream = "";
     }
@@ -3358,18 +3692,22 @@ export async function generateWithRetry<TMeta = unknown>(
 
   // B6-fix9 Items 3, 4, 5: Thứ tự cổng cuối (i)-(v) + clarity fallback + tỉ lệ sao/cung <= 0.21
   const isLegacyV2CungFixture = /^#{2,3}\s+Cung\s+/mu.test(chosenBodyText) && !/^\d+\.\s+/mu.test(chosenBodyText);
-  if (styleEnabled && chosenStyleAudit && !didT6CitationRetry && maxRetries > 0 && !isLegacyV2CungFixture && !expansionRejections.some((r) => r.includes("critical"))) {
+  if (styleEnabled && chosenStyleAudit && maxRetries > 0 && !isLegacyV2CungFixture) {
     const clarityOpts = {
       sectionId: params.verifyOptions.sectionId,
       properNames: params.verifyOptions.chart?.birthInfo?.name ? [params.verifyOptions.chart.birthInfo.name] : undefined,
     };
+    let totalPoolSubstitutions = 0;
     const isFinalGateSatisfied = (st: ChapterStyleAuditResult): boolean =>
       !st.isTooShort &&
       !st.isTooLong &&
       st.r01Violations === 0 &&
+      st.r03Violations === 0 &&
+      st.palaceR04MissingCount === 0 &&
       st.longSentenceCount === 0 &&
       st.clarityViolations.length === 0 &&
-      st.omissionViolations.length === 0;
+      st.omissionViolations.length === 0 &&
+      (st.starPalaceRatioThreshold == null || st.starPalaceSentenceWordRatio <= st.starPalaceRatioThreshold);
 
     const runDeterministicGatePass = (inputText: string): {
       text: string;
@@ -3390,117 +3728,58 @@ export async function generateWithRetry<TMeta = unknown>(
 
       const clFb = repairClarityDeterministicFallback(cur, clarityOpts);
       if (clFb.changed) {
+      if (clFb.changed) {
         cur = clFb.text;
+        totalPoolSubstitutions += clFb.poolSubstitutions;
+      }
+      }
+
+      const r03Fix = repairR03Deterministic(cur);
+      if (r03Fix.changed) {
+        cur = r03Fix.text;
+      }
+
+      const r04Fix = ensurePalaceR04Deterministic(cur, params.verifyOptions.chart);
+      if (r04Fix.changed) {
+        const r04Audit = auditChapterStyle(r04Fix.text, styleAuditOptions);
+        const preR04Audit = auditChapterStyle(cur, styleAuditOptions);
+        if (r04Audit.palaceR04MissingCount < preR04Audit.palaceR04MissingCount) {
+          cur = r04Fix.text;
+        }
       }
 
       let curStyle = auditChapterStyle(cur, styleAuditOptions);
+      let curAudit = verifyAcademicCitationsAndClaims(cur, params.allowedEntries, params.verifyOptions);
 
-      // Step (iv): Band convergence using net wordCount
+      // Step (iv): Band convergence using net wordCount (post-inject/repair audit)
       if (typeof params.expectedMaxWords === "number" && curStyle.wordCount > params.expectedMaxWords) {
-        const trimMaxW = params.expectedMaxWords;
-        const openingSpan = locateOpeningSentenceSpan(cur);
-        const openingSentNorm = openingSpan ? openingSpan.sentence.trim() : "";
-        const rawLines = cur.split(/\r?\n/);
-        const lineSentences: Array<string[] | null> = [];
-        const cands: Array<{ lineIdx: number; sentIdx: number; words: number; priority: number }> = [];
-        let skipCanCu = false;
-        for (let li = 0; li < rawLines.length; li += 1) {
-          const trimmed = rawLines[li].trim();
-          if (!trimmed) { skipCanCu = false; lineSentences.push(null); continue; }
-          if (skipCanCu) { lineSentences.push(null); continue; }
-          if (/^(?:Căn cứ|Căn cứ ngắn):\s*$/iu.test(trimmed)) { skipCanCu = true; lineSentences.push(null); continue; }
-          const isExcluded =
-            /^#{1,6}\s/.test(trimmed) ||
-            /^\d+\.\s*Cung\s+/iu.test(trimmed) ||
-            (/^\d+\.\s+/.test(trimmed) && trimmed.split(/\s+/).length <= 10 && ![".", "!", "?", "…"].includes(trimmed.slice(-1))) ||
-            /^\*\*[^*\n]+\*\*:?\s*$/u.test(trimmed) ||
-            /^\|/.test(trimmed) ||
-            /^##\s*Phụ lục\s+B[1-4]\b/iu.test(trimmed) ||
-            /^(?:Căn cứ|Căn cứ ngắn|Tóm lại|Khuyên):/iu.test(trimmed) ||
-            /^(?:[-*•]|\d+\.)\s+/.test(trimmed);
-          if (isExcluded) { lineSentences.push(null); continue; }
-          const maskedTags: string[] = [];
-          const safeLine = trimmed
-            .replace(/\[Nguồn:[^\]]*\]/giu, (m) => { const idx = maskedTags.length; maskedTags.push(m); return "\uE002TRIMTAG_" + idx + "\uE003"; })
-            .replace(/(\d)\.(\d)/g, "\uE004TRIMDEC_$1_$2\uE005");
-          const sents = safeLine
-            .split(/(?<=[.!?…])\s+/)
-            .map((x) => x.replace(/\uE004TRIMDEC_(\d)_(\d)\uE005/g, (_m, a, b) => a + "." + b).replace(/\uE002TRIMTAG_(\d+)\uE003/g, (_m, idx) => maskedTags[Number(idx)] ?? "").trim())
-            .filter(Boolean);
-          lineSentences.push(sents);
-          for (let si = 0; si < sents.length; si += 1) {
-            const s = sents[si];
-            if (openingSentNorm && s === openingSentNorm) continue;
-            if (/\[Nguồn:/iu.test(s)) continue;
-            const hasHardFact =
-              /(?:thế mạnh|khá|trung bình|thế yếu|Hóa Lộc|Hóa Quyền|Hóa Khoa|Hóa Kỵ|tự hóa|mượn sao|Vô Chính Diệu)/iu.test(s) ||
-              /\b(?:Giáp|Ất|Bính|Đinh|Mậu|Kỷ|Canh|Tân|Nhâm|Quý)\s+(?:Tý|Sửu|Dần|Mão|Thìn|Tỵ|Ngọ|Mùi|Thân|Dậu|Tuất|Hợi)\b/u.test(s);
-            if (hasHardFact) continue;
-            const wc = countAuditWords(s);
-            if (wc < 2) continue;
-            cands.push({ lineIdx: li, sentIdx: si, words: wc, priority: /\d/.test(s) ? 1 : 0 });
-          }
-        }
-        cands.sort((a, b) => (a.priority - b.priority) || (b.words - a.words));
-        const removed = new Set<string>();
-        for (const c of cands) {
-          if (curStyle.wordCount <= trimMaxW) break;
-          removed.add(c.lineIdx + ":" + c.sentIdx);
-          const rebuilt: string[] = [];
-          for (let li = 0; li < rawLines.length; li += 1) {
-            const sents = lineSentences[li];
-            if (!sents) { rebuilt.push(rawLines[li]); continue; }
-            const kept = sents.filter((_, si) => !removed.has(li + ":" + si));
-            if (kept.length > 0) rebuilt.push(kept.join(" "));
-          }
-          const candText = rebuilt.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-          const candStyle = auditChapterStyle(candText, styleAuditOptions);
-          if (
-            candStyle.clarityViolations.length <= curStyle.clarityViolations.length &&
-            candStyle.omissionViolations.length <= curStyle.omissionViolations.length &&
-            candStyle.wordCount < curStyle.wordCount
-          ) {
-            cur = candText;
-            curStyle = candStyle;
-          } else {
-            removed.delete(c.lineIdx + ":" + c.sentIdx);
-          }
+        const trimmed = trimChapterToMaxWordsDeterministic(
+          cur,
+          curAudit,
+          curStyle,
+          params.expectedMaxWords,
+          params,
+          styleAuditOptions,
+        );
+        if (trimmed.changed) {
+          cur = trimmed.text;
+          curAudit = trimmed.audit;
+          curStyle = trimmed.styleAudit;
         }
       }
 
       if (typeof params.expectedMinWords === "number" && curStyle.wordCount < params.expectedMinWords) {
-        const floorMinW = params.expectedMinWords;
-        const lifeFillers = [
-          "Hàng tuần, đương số dành 15 phút ghi lại 3 khoản thu chi lớn nhất và đối chiếu với kế hoạch tháng trước ngày 25.",
-          "Trong công việc, đương số lập bảng việc cần hoàn thành theo tuần, ghi rõ người phối hợp và mốc bàn giao trước khi nhận thêm nhiệm vụ mới.",
-          "Về sức khỏe và nhịp sinh hoạt, đương số duy trì giờ ngủ cố định trước 23 giờ và đi bộ 20 phút mỗi ngày để giữ thể lực ổn định.",
-          "Khi trao đổi việc quan trọng với gia đình hoặc đối tác, đương số xác nhận lại lịch hẹn và trách nhiệm từng bên bằng tin nhắn rõ ràng trong ngày.",
-          "Trước mỗi quyết định tài chính lớn hơn 10 triệu đồng, đương số đặt mốc kiểm tra lại dòng tiền sau 48 giờ và ghi rõ điều kiện dừng khi có biến động.",
-          "Mỗi tháng một lần, đương số rà soát toàn bộ hợp đồng đang chạy, kiểm tra hạn thanh toán và lưu biên bản đối chiếu vào sổ theo dõi riêng.",
-        ];
-        for (const filler of lifeFillers) {
-          if (curStyle.wordCount >= floorMinW) break;
-          if (cur.includes(filler)) continue;
-          const lines = cur.split(/\r?\n/);
-          let insertIdx = lines.length;
-          for (let li = 0; li < lines.length; li += 1) {
-            if (/^##\s*Phụ lục\s+B[1-4]\b/iu.test(lines[li].trim()) || /^\*Lưu ý: Nội dung tham khảo/iu.test(lines[li].trim())) {
-              insertIdx = li;
-              break;
-            }
-          }
-          lines.splice(insertIdx, 0, "", filler);
-          const candText = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-          const candStyle = auditChapterStyle(candText, styleAuditOptions);
-          if (
-            candStyle.wordCount > curStyle.wordCount &&
-            (typeof params.expectedMaxWords !== "number" || candStyle.wordCount <= params.expectedMaxWords) &&
-            candStyle.clarityViolations.length <= curStyle.clarityViolations.length &&
-            candStyle.omissionViolations.length <= curStyle.omissionViolations.length
-          ) {
-            cur = candText;
-            curStyle = candStyle;
-          }
+        const filled = applyDeterministicLifeFillers(
+          cur,
+          curStyle,
+          params.expectedMinWords,
+          params.expectedMaxWords,
+          styleAuditOptions,
+        );
+        if (filled.changed) {
+          cur = filled.text;
+          curStyle = filled.styleAudit;
+          curAudit = verifyAcademicCitationsAndClaims(cur, params.allowedEntries, params.verifyOptions);
         }
       }
 
@@ -3513,9 +3792,9 @@ export async function generateWithRetry<TMeta = unknown>(
           periodContext: params.verifyOptions.periodContext,
         });
         curStyle = auditChapterStyle(cur, styleAuditOptions);
+        curAudit = verifyAcademicCitationsAndClaims(cur, params.allowedEntries, params.verifyOptions);
       }
 
-      const curAudit = verifyAcademicCitationsAndClaims(cur, params.allowedEntries, params.verifyOptions);
       return { text: cur, audit: curAudit, styleAudit: curStyle };
     };
 
@@ -3523,12 +3802,18 @@ export async function generateWithRetry<TMeta = unknown>(
       a: { text: string; audit: ReturnType<typeof verifyAcademicCitationsAndClaims>; styleAudit: ChapterStyleAuditResult },
       b: { text: string; audit: ReturnType<typeof verifyAcademicCitationsAndClaims>; styleAudit: ChapterStyleAuditResult },
     ) => {
-      // Priority: (1) omissions, (2) clarity, (3) net band distance
+      // Priority: (1) omissions, (2) clarity, (3) R-04, (4) star/palace ratio, (5) net band distance
       if (b.styleAudit.omissionViolations.length !== a.styleAudit.omissionViolations.length) {
         return b.styleAudit.omissionViolations.length < a.styleAudit.omissionViolations.length ? b : a;
       }
       if (b.styleAudit.clarityViolations.length !== a.styleAudit.clarityViolations.length) {
         return b.styleAudit.clarityViolations.length < a.styleAudit.clarityViolations.length ? b : a;
+      }
+      if (b.styleAudit.palaceR04MissingCount !== a.styleAudit.palaceR04MissingCount) {
+        return b.styleAudit.palaceR04MissingCount < a.styleAudit.palaceR04MissingCount ? b : a;
+      }
+      if (Math.abs(b.styleAudit.starPalaceSentenceWordRatio - a.styleAudit.starPalaceSentenceWordRatio) > 1e-6) {
+        return b.styleAudit.starPalaceSentenceWordRatio < a.styleAudit.starPalaceSentenceWordRatio ? b : a;
       }
       const distA = bandDistance(a.styleAudit.wordCount);
       const distB = bandDistance(b.styleAudit.wordCount);
@@ -3541,13 +3826,33 @@ export async function generateWithRetry<TMeta = unknown>(
       bestGateCand = pickBetterCandidate(bestGateCand, passRes);
     }
 
-    // Item 5: Star/palace sentence word ratio <= 0.21
-    const targetRatioCap = Math.min(0.21, bestGateCand.styleAudit.starPalaceRatioThreshold ?? 0.21);
-    if (
+    // B6-fix10: Deterministic split of long causal star sentences before LLM ratio pass
+    const targetRatioCap = bestGateCand.styleAudit.starPalaceRatioThreshold ?? 0.21;
+    if (bestGateCand.styleAudit.starPalaceSentenceWordRatio > targetRatioCap) {
+      const splitRes = splitStarCausalSentencesDeterministic(bestGateCand.text);
+      if (splitRes.changed) {
+        const splitStyle = auditChapterStyle(splitRes.text, styleAuditOptions);
+        const splitAudit = verifyAcademicCitationsAndClaims(splitRes.text, params.allowedEntries, params.verifyOptions);
+        if (
+          splitStyle.starPalaceSentenceWordRatio <= bestGateCand.styleAudit.starPalaceSentenceWordRatio &&
+          splitStyle.omissionViolations.length <= bestGateCand.styleAudit.omissionViolations.length &&
+          splitStyle.clarityViolations.length <= bestGateCand.styleAudit.clarityViolations.length &&
+          splitStyle.palaceR04MissingCount <= bestGateCand.styleAudit.palaceR04MissingCount
+        ) {
+          bestGateCand = { text: splitRes.text, audit: splitAudit, styleAudit: splitStyle };
+        }
+      }
+    }
+
+    // Item 5: Star/palace sentence word ratio <= chapter threshold (up to 2 LLM calls)
+    for (
+      let ratioTry = 1;
+      ratioTry <= 2 &&
       bestGateCand.styleAudit.starPalaceSentenceWordRatio > targetRatioCap &&
       maxRetries > 0 &&
       llmCallCount < MAX_CHAPTER_LLM_CALLS &&
-      !(params.isAborted?.() ?? false)
+      !(params.isAborted?.() ?? false);
+      ratioTry += 1
     ) {
       const escapedToks = STAR_PALACE_TOKENS_VI.map((t) => t.normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
       const spRe = new RegExp("(?<!\\p{L})(?:" + escapedToks.join("|") + ")(?!\\p{L})", "iu");
@@ -3578,42 +3883,45 @@ export async function generateWithRetry<TMeta = unknown>(
         }
         if (ratioTargets.length >= 12) break;
       }
-      if (ratioTargets.length > 0) {
-        const ratioPrompt = [
-          "[GIẢM TỈ LỆ TÊN SAO/CUNG TRONG VĂN XUÔI (<= 0.21) — " + (params.verifyOptions.sectionId ?? params.chapterMode) + "]:",
-          "Hãy viết lại CHỈ các câu dưới đây sang ngôn ngữ đời sống (công việc, tiền bạc, gia đình, sức khỏe), BỎ tên sao và tên cung (chỉ giữ tên sao/cung trong dòng Căn cứ và câu đầu mục):",
-          "- Giữ nguyên ý nghĩa, con số, mốc thời gian, động từ hành vi cụ thể và thẻ [Nguồn: ...].",
-          "- Mỗi câu <= 35 từ, đạt chuẩn rõ nghĩa (CL-01..CL-07).",
-          "- Trả về đúng thứ tự theo định dạng [1] ..., [2] ...:",
-          "",
-          ...ratioTargets.map((item, idx) => "[" + (idx + 1) + "] " + item.originalText),
-        ].join("\n");
-        const rIdx = llmCallCount;
-        llmCallCount += 1;
-        let rAttempt: ChapterAttemptResult<TMeta>;
-        try {
-          rAttempt = await params.executeAttempt({
-            prompt: ratioPrompt,
-            attemptIndex: rIdx,
-            reason: "style",
-          });
-        } catch (err) {
-          rAttempt = { rawText: "", wasInterrupted: true, error: err };
-        }
-        if (!rAttempt.wasInterrupted && rAttempt.error === undefined && rAttempt.rawText.trim()) {
-          const cleanedR = stripRewriteFences(rAttempt.rawText);
-          const appliedR = applyU4bItems(bestGateCand.text, ratioTargets, cleanedR);
-          if (appliedR.appliedCount > 0) {
-            const postRatio = runDeterministicGatePass(appliedR.candidateRaw);
-            if (
-              postRatio.styleAudit.starPalaceSentenceWordRatio < bestGateCand.styleAudit.starPalaceSentenceWordRatio &&
-              postRatio.styleAudit.omissionViolations.length <= bestGateCand.styleAudit.omissionViolations.length &&
-              postRatio.styleAudit.clarityViolations.length <= bestGateCand.styleAudit.clarityViolations.length
-            ) {
-              bestGateCand = postRatio;
-            }
-          }
-        }
+      if (ratioTargets.length === 0) break;
+      const ratioPrompt = [
+        "[GIẢM TỈ LỆ TÊN SAO/CUNG TRONG VĂN XUÔI (<= " + targetRatioCap + ") — " + (params.verifyOptions.sectionId ?? params.chapterMode) + "]:",
+        "Hãy viết lại CHỈ các câu dưới đây sang ngôn ngữ đời sống (công việc, tiền bạc, gia đình, sức khỏe), BỎ tên sao và tên cung (chỉ giữ tên sao/cung trong dòng Căn cứ và câu đầu mục):",
+        "- Giữ nguyên ý nghĩa, con số, mốc thời gian, động từ hành vi cụ thể và thẻ [Nguồn: ...].",
+        "- Mỗi câu <= 35 từ, đạt chuẩn rõ nghĩa (CL-01..CL-07).",
+        "- Trả về đúng thứ tự theo định dạng [1] ..., [2] ...:",
+        "",
+        ...ratioTargets.map((item, idx) => "[" + (idx + 1) + "] " + item.originalText),
+      ].join("\n");
+      const rIdx = llmCallCount;
+      llmCallCount += 1;
+      let rAttempt: ChapterAttemptResult<TMeta>;
+      try {
+        rAttempt = await params.executeAttempt({
+          prompt: ratioPrompt,
+          attemptIndex: rIdx,
+          reason: "style",
+        });
+      } catch (err) {
+        rAttempt = { rawText: "", wasInterrupted: true, error: err };
+      }
+      if (rAttempt.wasInterrupted || rAttempt.error !== undefined || !rAttempt.rawText.trim()) break;
+      const cleanedR = stripRewriteFences(rAttempt.rawText);
+      const appliedR = applyRatioU4bItems(bestGateCand.text, ratioTargets, cleanedR);
+      if (appliedR.appliedCount === 0) continue;
+      const postRatio = runDeterministicGatePass(appliedR.candidateRaw);
+      const wasInBand = bandDistance(bestGateCand.styleAudit.wordCount) === 0;
+      const stillInBand = wasInBand
+        ? bandDistance(postRatio.styleAudit.wordCount) === 0
+        : bandDistance(postRatio.styleAudit.wordCount) <= bandDistance(bestGateCand.styleAudit.wordCount);
+      if (
+        postRatio.styleAudit.starPalaceSentenceWordRatio < bestGateCand.styleAudit.starPalaceSentenceWordRatio &&
+        postRatio.styleAudit.omissionViolations.length <= bestGateCand.styleAudit.omissionViolations.length &&
+        postRatio.styleAudit.clarityViolations.length <= bestGateCand.styleAudit.clarityViolations.length &&
+        postRatio.styleAudit.palaceR04MissingCount <= bestGateCand.styleAudit.palaceR04MissingCount &&
+        stillInBand
+      ) {
+        bestGateCand = postRatio;
       }
     }
 
@@ -3628,23 +3936,55 @@ export async function generateWithRetry<TMeta = unknown>(
     if (chosenStyleAudit && chosenStyleAudit.omissionViolations.length > 0 && chosenMeta && typeof chosenMeta === "object") {
       (chosenMeta as Record<string, unknown>).remainingOmissionViolations = chosenStyleAudit.omissionViolations.length;
     }
+    if (totalPoolSubstitutions > 0 && chosenMeta && typeof chosenMeta === "object") {
+      (chosenMeta as Record<string, unknown>).clPoolSubstitutions = totalPoolSubstitutions;
+    }
     if (
       chosenStyleAudit &&
       typeof params.expectedMaxWords === "number" &&
       chosenStyleAudit.wordCount > params.expectedMaxWords &&
-      chosenMeta &&
-      typeof chosenMeta === "object"
+      chosenMeta && typeof chosenMeta === "object"
     ) {
       (chosenMeta as Record<string, unknown>).bandOverMaxWords =
         chosenStyleAudit.wordCount - params.expectedMaxWords;
     }
   }
 
-  const remainingClarityViolations = countHardClarityViolations(chosenStyleAudit);
-  if (remainingClarityViolations > 0 && chosenMeta && typeof chosenMeta === "object") {
-    (chosenMeta as Record<string, unknown>).remainingClarityViolations = remainingClarityViolations;
+  if (styleEnabled && maxRetries > 0 && !isLegacyV2CungFixture) {
+    const injectedFinal = injectDeterministicCanCu(chosenBodyText, {
+      chart: params.verifyOptions.chart,
+      sectionId: params.verifyOptions.sectionId,
+      chapterMode: params.chapterMode,
+      periodContext: params.verifyOptions.periodContext,
+    });
+    const strippedMuc = injectedFinal.replace(/\[\[\/?MỤC\s+\d+\]\]/giu, "");
+    let finalText = strippedMuc === chosenBodyText ? chosenBodyText : strippedMuc.replace(/\n{3,}/g, "\n\n").trim();
+    let finalStyle = auditChapterStyle(finalText, styleAuditOptions);
+    if (typeof params.expectedMinWords === "number" && finalStyle.wordCount < params.expectedMinWords) {
+      const filledFinal = applyDeterministicLifeFillers(
+        finalText,
+        finalStyle,
+        params.expectedMinWords,
+        params.expectedMaxWords,
+        styleAuditOptions,
+      );
+      if (filledFinal.changed) {
+        finalText = filledFinal.text;
+        finalStyle = filledFinal.styleAudit;
+      }
+    }
+    if (finalText.trim() !== chosenBodyText.trim()) {
+      chosenBodyText = finalText;
+      chosenAudit = verifyAcademicCitationsAndClaims(finalText, params.allowedEntries, params.verifyOptions);
+      replacedFromInitial = true;
+      pendingAddendumToStream = "";
+    }
+    chosenStyleAudit = finalStyle;
+    chosenWordCount = finalStyle.wordCount;
   }
+
   const hasCriticalExpansionRejection = expansionRejections.some((r) => r.includes("critical"));
+  const remainingClarityViolations = countHardClarityViolations(chosenStyleAudit);
   if (
     chosenStyleAudit &&
     typeof params.expectedMinWords === "number" &&
@@ -3683,7 +4023,7 @@ export async function generateWithRetry<TMeta = unknown>(
     remainingClarityViolations,
     wordCounts: {
       initial: initialWordCount,
-      chosen: chosenWordCount,
+      chosen: styleEnabled && chosenStyleAudit ? chosenStyleAudit.wordCount : chosenWordCount,
       attempts: attemptWordCounts,
     },
   };

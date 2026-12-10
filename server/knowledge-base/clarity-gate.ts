@@ -26,6 +26,7 @@ const CAN_CU_META_WORDS = [
   "đồng cung", "tam hợp", "xung chiếu", "giáp", "hội", "chiếu",
   "tại", "ở", "gặp", "cùng", "và", "với", "của", "độ sáng",
   "chính tinh", "phụ tinh", "bộ sao", "cụm sao",
+  "chính tinh", "phụ tinh", "bộ sao", "cụm sao", "lưu", "về",
 ];
 
 function isStarPalaceListingOnly(text: string): boolean {
@@ -449,13 +450,9 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
     }
     if (inCanCuContinuation) {
       const hasModalLine = CL_MODAL_VERBS.some((m) => hasWordMatch(s, m));
-      const hasActionLine = CL_ACTION_VERBS.some((v) =>
-        buildWordBoundRegex("^" + escapeRegExpSafe(v.normalize("NFC")), "iu").test(s),
-      );
-      if (!hasModalLine && !hasActionLine && isStarPalaceListingOnly(s)) {
+      if (!hasModalLine && isStarPalaceListingOnly(s)) {
         continue;
       }
-      inCanCuContinuation = false;
     }
     if (
       /^#{1,6}\s/.test(s) ||
@@ -542,21 +539,47 @@ export function classifyAdvisorySentences(
   const isAdvisorySection =
     options?.sectionId === "quick_conclusion" || options?.sectionId === "horizon_10y";
 
+  const startsWithActionVerbMatch = (cleanStart: string): boolean =>
+    CL_ACTION_VERBS.some((v) => {
+      if (!buildWordBoundRegex("^" + escapeRegExpSafe(v.normalize("NFC")), "iu").test(cleanStart)) {
+        return false;
+      }
+      if (v === "lưu") {
+        return !/^lưu\s+(?:ý|tâm|hóa|tuế|niên|năm)(?!\p{L})/iu.test(cleanStart);
+      }
+      return true;
+    });
+
   for (let i = 0; i < sentences.length; i += 1) {
     const item = sentences[i];
     const cleanStart = item.text.replace(/^(?:Khuyên|Tóm lại):\s*/iu, "").trim();
-    const hasModal = CL_MODAL_VERBS.some((m) => hasWordMatch(item.text, m));
-    const startsWithActionVerb = CL_ACTION_VERBS.some((v) =>
-      buildWordBoundRegex("^" + escapeRegExpSafe(v.normalize("NFC")), "iu").test(cleanStart),
-    );
+    let hasModal = CL_MODAL_VERBS.some((m) => hasWordMatch(item.text, m));
+    if (hasModal && !CL_MODAL_VERBS.some((m) => m !== "nên" && hasWordMatch(item.text, m))) {
+      if (!item.isConclusionLine && !isAdvisorySection) {
+        const nenMatch = /(?<!\p{L})nên(?!\p{L})/iu.exec(item.text);
+        if (nenMatch) {
+          const beforeNen = item.text.slice(0, nenMatch.index);
+          const afterNen = item.text.slice(nenMatch.index + nenMatch[0].length).trim();
+          const hasCausalBefore = /(?<!\p{L})(?:vì|do|bởi|nhờ)(?!\p{L})/iu.test(beforeNen);
+          const hasPredicateAfter =
+            Boolean(afterNen) &&
+            (CL_ACTION_VERBS.some((v) => hasActionVerbMatch(afterNen, v)) ||
+              CL_ABSTRACT_ATTITUDE_VERBS.some((v) => hasWordMatch(afterNen, v)) ||
+              /(?<!\p{L})(?:bị|được|có|là|ở|mang|gây|khiến|tạo)(?!\p{L})/iu.test(afterNen));
+          if (hasCausalBefore && hasPredicateAfter) {
+            hasModal = false;
+          }
+        }
+      }
+    }
     if (CAN_CU_LABEL_RE.test(item.text) || CAN_CU_LABEL_RE.test(item.lineText)) {
       continue;
     }
-    if (!hasModal && !startsWithActionVerb && isStarPalaceListingOnly(item.text)) {
+    if (!hasModal && isStarPalaceListingOnly(item.text)) {
       continue;
     }
+    const startsWithActionVerb = startsWithActionVerbMatch(cleanStart);
     let reason: AdvisorySentence["reason"] | null = null;
-
     if (hasModal) {
       reason = "modal";
     } else if (startsWithActionVerb) {
@@ -594,7 +617,7 @@ const CONCRETE_TIME_OR_NUM_RE = new RegExp(
     MONEY_UNIT_SRC +
     "|việc)|(?:trên|dưới)\\s+" +
     NUM_OR_VI_WORD_SRC +
-    "|hôm nay|tuần này|tháng này|trong tuần|trong ngày|cuối tuần|cuối tháng|mỗi ngày|hàng ngày|hàng tuần|cụ thể)",
+    "|hôm nay|tuần này|tháng này|trong tuần|trong ngày|cuối tuần|cuối tháng|thứ\\s+(?:Hai|Ba|Tư|Năm|Sáu|Bảy)|Chủ\\s+Nhật|(?:mỗi|hàng)\\s+(?:ngày|tuần|tháng|năm|sáng|tối))",
   "iu",
 );
 
@@ -618,7 +641,7 @@ function hasAttitudeVerbWithConcreteComplement(text: string): boolean {
 
 function hasActionVerbMatch(text: string, verb: string): boolean {
   if (verb === "lưu") {
-    return /(?<!\p{L})lưu(?!\p{L})(?!\s+(?:ý|tâm)(?!\p{L}))/iu.test(text);
+    return /(?<!\p{L})lưu(?!\p{L})(?!\s+(?:ý|tâm|hóa|tuế|niên|năm)(?!\p{L}))/iu.test(text);
   }
   return hasWordMatch(text, verb);
 }
@@ -650,7 +673,7 @@ const HEALTH_DURATION_RE = new RegExp(
     NUM_OR_VI_WORD_SRC +
     "\\s*" +
     DURATION_UNIT_SRC +
-    "|mỗi\\s+(?:ngày|tuần|sáng|tối)|hàng\\s+(?:ngày|tuần)|tùy sức khỏe|theo hướng dẫn bác sĩ)",
+    "|mỗi\\s+(?:ngày|tuần|tháng|năm|sáng|tối)|hàng\\s+(?:ngày|tuần|tháng|năm)|thứ\\s+(?:Hai|Ba|Tư|Năm|Sáu|Bảy)|Chủ\\s+Nhật|tùy sức khỏe|theo hướng dẫn bác sĩ)",
   "iu",
 );
 
@@ -766,12 +789,26 @@ export function lintClarity(
           });
         }
 
-        const isDocAdvice = ["văn bản", "hợp đồng", "hợp tác", "giấy tờ", "biên bản", "ký"].some(
-          (k) => hasWordMatch(cleanSent, k),
-        );
+        const isDocAdvice =
+          hasWordMatch(cleanSent, "biên bản") ||
+          (["ký", "ký kết", "soạn", "kiểm tra", "đọc lại", "rà soát", "soát", "đối chiếu"].some((v) =>
+            hasWordMatch(cleanSent, v),
+          ) &&
+            ["văn bản", "hợp đồng", "hợp tác", "giấy tờ", "biên bản", "điều khoản"].some((n) =>
+              hasWordMatch(cleanSent, n),
+            ));
         if (isDocAdvice) {
-          const matchedItems = DOC_CHECK_ITEMS.filter((it) => hasWordMatch(cleanSent, it));
-          if (matchedItems.length < 2) {
+          const sortedDocItems = [...DOC_CHECK_ITEMS].sort((a, b) => b.length - a.length);
+          let docRemainder = cleanSent;
+          let docMatchedCount = 0;
+          for (const it of sortedDocItems) {
+            const itRe = buildWordBoundRegex(escapeRegExpSafe(it.normalize("NFC")), "giu");
+            if (itRe.test(docRemainder)) {
+              docMatchedCount += 1;
+              docRemainder = docRemainder.replace(itRe, " ");
+            }
+          }
+          if (docMatchedCount < 2) {
             violations.push({
               rule: "CL-03",
               sentence: sent,
@@ -790,7 +827,13 @@ export function lintClarity(
               (v) => hasWordMatch(afterColon, v) && !hasWordMatch(beforeColon, v),
             );
             const newMarker = CONCRETE_TIME_OR_NUM_RE.test(afterColon);
-            if (!newVerb && !newMarker) {
+            const newDocItem = DOC_CHECK_ITEMS.some(
+              (it) => hasWordMatch(afterColon, it) && !hasWordMatch(beforeColon, it),
+            );
+            const newLifeNoun = CL_LIFE_DOMAIN_NOUNS.some(
+              (n) => hasWordMatch(afterColon, n) && !hasWordMatch(beforeColon, n),
+            );
+            if (!newVerb && !newMarker && !newDocItem && !newLifeNoun) {
               violations.push({
                 rule: "CL-03",
                 sentence: sent,

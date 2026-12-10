@@ -1,5 +1,6 @@
 import { BRIGHTNESS_9_TO_4, type BrightnessLevel9Vi } from "./brightness-map.ts";
 import { CAN_CU_NGAN_PREFIX, CAN_CU_PREFIX } from "./can-cu-syntax.ts";
+import { STAR_PALACE_TOKENS_VI } from "./measure-spec.ts";
 import { detectSelfSihua } from "../ziwei/sihua.ts";
 import type { Palace, ZiweiChart } from "../ziwei/types.ts";
 import {
@@ -66,7 +67,7 @@ function hasStarMentionInProse(proseText: string, starVi: string): boolean {
 export function buildPalaceCanCuFragment(
   chart: ZiweiChart,
   palaceLabel: string,
-  options?: { includeCanChi?: boolean; proseText?: string },
+  options?: { includeCanChi?: boolean; proseText?: string; headingText?: string },
 ): string {
   const palaceObj = findPalaceInChart(chart, palaceLabel);
   if (!palaceObj) return "";
@@ -75,7 +76,8 @@ export function buildPalaceCanCuFragment(
   const normName = normalizeCanCuPalaceAlias(palaceLabel);
   const displayPalace = normName === "Mệnh" ? "Mệnh" : normName;
   const canChi = VI_STEMS[palaceObj.stem] + " " + VI_BRANCHES[palaceObj.branch];
-  const header = includeCanChi && canChi ? displayPalace + " (" + canChi + ")" : displayPalace;
+  const headingHasCanChi = Boolean(canChi && options?.headingText && options.headingText.normalize("NFC").includes(canChi));
+  const header = includeCanChi && canChi && !headingHasCanChi ? displayPalace + " (" + canChi + ")" : displayPalace;
 
   const parts: string[] = [];
   const majorStars = palaceObj.stars.filter((st) => st.type === "major");
@@ -162,25 +164,116 @@ export function buildShortCanCuLine(periodContext?: YunxianPeriodContext | null)
   }
   return CAN_CU_NGAN_PREFIX + " " + bits.join("; ") + ".";
 }
+const CAN_CU_BRIGHTNESS_RE = /(?:thế mạnh|khá|trung bình|thế yếu)/iu;
+const CAN_CU_CAN_CHI_RE = /\b(?:Giáp|Ất|Bính|Đinh|Mậu|Kỷ|Canh|Tân|Nhâm|Quý)\s+(?:Tý|Sửu|Dần|Mão|Thìn|Tỵ|Ngọ|Mùi|Thân|Dậu|Tuất|Hợi)\b/u;
+const CAN_CU_STAR_SIG_RE = new RegExp(
+  "(?<!\\p{L})(?:" +
+    STAR_PALACE_TOKENS_VI.map((t) => escapeRegExp(t.normalize("NFC"))).join("|") +
+    "|Vô Chính Diệu|tự hóa)(?!\\p{L})",
+  "iu",
+);
 
-function stripModelCanCuLines(text: string): string {
+function isStarListSignature(s: string): boolean {
+  return CAN_CU_STAR_SIG_RE.test(s) || CAN_CU_BRIGHTNESS_RE.test(s) || CAN_CU_CAN_CHI_RE.test(s);
+}
+
+function isContinuationStarListSentence(s: string): boolean {
+  const t = s.trim();
+  if (!t) return false;
+  if (/^(?:Cung\s+)?[^:()\n]+(?:\([^)]*\))?:\s*/iu.test(t) && isStarListSignature(t)) return true;
+  if (/^[^,.;()\n]+\s*\((?:thế mạnh|khá|trung bình|thế yếu)/iu.test(t)) return true;
+  if (t.includes(",") && isStarListSignature(t)) return true;
+  return false;
+}
+
+function stripModelCanCuLines(
+  text: string,
+  options?: { keepShortCanCuWithContent?: boolean },
+): string {
   const lines = text.normalize("NFC").split(/\r?\n/);
   const out: string[] = [];
   let skipContinuation = false;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (/^(?:Căn cứ|Căn cứ ngắn):/iu.test(trimmed)) {
-      skipContinuation = trimmed.replace(/^(?:Căn cứ|Căn cứ ngắn):\s*/iu, "").length === 0;
-      continue;
-    }
+  for (const rawLine of lines) {
+    const masked: string[] = [];
+    const mask = (m: string): string => {
+      const idx = masked.length;
+      masked.push(m);
+      return "\uE000CCMASK_" + idx + "\uE001";
+    };
+    const unmask = (s: string): string =>
+      s.replace(/\uE000CCMASK_(\d+)\uE001/g, (_m, i) => masked[Number(i)] ?? "");
+    let safeLine = rawLine
+      .replace(/\[Nguồn:[^\]]*\]/giu, mask)
+      .replace(/"[^"\n]*"/g, mask)
+      .replace(/“[^”\n]*”/g, mask)
+      .replace(/Cổ thư viết:[^.!?\n]*(?:[.!?…]+|$)/giu, mask)
+      .replace(/(\d)\.(\d)/g, (_m, a, b) => mask(a + "." + b));
+
+    let trimmed = safeLine.trim();
     if (skipContinuation) {
-      if (!trimmed || /^(?:#{1,6}\s|\d+\.\s|Khuyên:|Tóm lại:|\*Lưu ý:)/iu.test(trimmed)) {
-        skipContinuation = false;
-      } else {
+      if (!trimmed) {
+        out.push(rawLine);
         continue;
       }
+      skipContinuation = false;
+      if (!/^(?:#{1,6}\s|\d+\.\s|Khuyên:|Tóm lại:|\*Lưu ý:)/iu.test(trimmed)) {
+        const sentM = trimmed.match(/^(.+?[.!?…]+)\s*(.*)$/u);
+        const firstSent = sentM ? sentM[1] : trimmed;
+        const rest = sentM ? sentM[2].trim() : "";
+        if (isContinuationStarListSentence(unmask(firstSent))) {
+          if (rest) {
+            out.push(unmask(rest));
+          }
+          continue;
+        }
+      }
     }
-    out.push(line);
+
+    if (/^(?:Căn cứ|Căn cứ ngắn):/iu.test(trimmed)) {
+      const isShortWithContent = /^Căn cứ ngắn:\s*\S+/iu.test(trimmed);
+      if (options?.keepShortCanCuWithContent && isShortWithContent) {
+        out.push(rawLine);
+        continue;
+      }
+      const bodyAfterLabel = trimmed.replace(/^(?:Căn cứ|Căn cứ ngắn):\s*/iu, "");
+      if (bodyAfterLabel.length === 0) {
+        skipContinuation = true;
+        continue;
+      }
+      const sentM = bodyAfterLabel.match(/^[^.!?\n]*[.!?…]+\s*(.+)$/u);
+      if (sentM && sentM[1].trim()) {
+        out.push(unmask(sentM[1].trim()));
+      }
+      continue;
+    }
+
+    // Inline Căn cứ / Căn cứ ngắn sau dấu kết câu
+    safeLine = safeLine.replace(
+      /([.!?…]\s*)(Căn cứ(?:\s+ngắn)?:\s*)([^.!?\n]*(?:[.!?…]+|$))/giu,
+      (full, punct, label, body) => {
+        const isShort = /ngắn/iu.test(label);
+        if (options?.keepShortCanCuWithContent && isShort && body.trim().length > 0) {
+          return full;
+        }
+        if (body.trim().length === 0) {
+          skipContinuation = true;
+        }
+        return punct.trimEnd();
+      },
+    );
+
+    // Dạng giữa câu: dấu phẩy + căn cứ: + đuôi khớp chữ ký danh sách sao
+    safeLine = safeLine.replace(
+      /(,\s*căn cứ(?:\s+ngắn)?:\s*([^.!?\n]*))/giu,
+      (full, _whole, tail) => (isStarListSignature(unmask(tail)) ? "" : full),
+    );
+
+    const restored = unmask(safeLine).replace(/\s{2,}/g, " ").trim();
+    if (restored) {
+      out.push(restored);
+    } else if (!rawLine.trim()) {
+      out.push("");
+    }
   }
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
@@ -214,7 +307,6 @@ function insertCanCuIntoSectionBlock(sectionText: string, canCuLine: string): st
   lines.splice(insertIdx, 0, canCuLine);
   return lines.join("\n");
 }
-
 export function injectDeterministicCanCu(
   text: string,
   options: {
@@ -224,11 +316,11 @@ export function injectDeterministicCanCu(
     periodContext?: YunxianPeriodContext | null;
   },
 ): string {
-  const stripped = stripModelCanCuLines(text);
   const sid = options.sectionId;
+  const stripped = stripModelCanCuLines(text, { keepShortCanCuWithContent: sid === "horizon_5y" });
   if (!sid) return stripped;
 
-  if (sid === "quick_conclusion" || sid === "horizon_10y") {
+  if (sid === "quick_conclusion" || sid === "horizon_10y" || sid === "horizon_5y") {
     return stripped;
   }
 
@@ -243,6 +335,15 @@ export function injectDeterministicCanCu(
         break;
       }
     }
+    if (insertIdx === lines.length) {
+      for (let i = 0; i < lines.length; i += 1) {
+        const t = lines[i].trim();
+        if (/^\*\s*Lưu ý(?:\s|:|$)/iu.test(t) || /^##\s*Phụ lục\s+B[1-4]\b/iu.test(t)) {
+          insertIdx = i;
+          break;
+        }
+      }
+    }
     lines.splice(insertIdx, 0, shortLine);
     return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   }
@@ -251,12 +352,16 @@ export function injectDeterministicCanCu(
   const expectedPalaces = SECTION_EXPECTED_PALACES_V3[sid];
   if (!expectedPalaces || expectedPalaces.length === 0) return stripped;
 
-  const headingRe = /^(?:#{2,3}\s*)?\d+\.\s+[^\n]+/gmu;
-  const matches = Array.from(stripped.matchAll(headingRe));
+  const cungNumberedMatches = Array.from(stripped.matchAll(/^(?:#{2,3}\s*)?\d+\.\s*Cung\s+[^\n]+/gmu));
+  const legacyCungMatches = cungNumberedMatches.length === 0
+    ? Array.from(stripped.matchAll(/^#{2,3}\s+Cung\s+[^\n]+/gmu))
+    : [];
+  const matches = cungNumberedMatches.length > 0
+    ? cungNumberedMatches
+    : legacyCungMatches.length > 0
+      ? legacyCungMatches
+      : Array.from(stripped.matchAll(/^(?:#{2,3}\s*)?\d+\.\s+[^\n]+/gmu));
   if (matches.length === 0) {
-    if (/^#{2,3}\s+Cung\s+/mu.test(stripped)) {
-      return stripped;
-    }
     const frags = expectedPalaces
       .map((p) => buildPalaceCanCuFragment(options.chart!, p, { includeCanChi: true, proseText: stripped }))
       .filter(Boolean);
@@ -305,7 +410,7 @@ export function injectDeterministicCanCu(
   const rebuiltSections = sections.map((sec) => {
     if (sec.palaces.length === 0) return sec.body;
     const frags = sec.palaces
-      .map((p) => buildPalaceCanCuFragment(options.chart!, p, { includeCanChi: true, proseText: sec.body }))
+      .map((p) => buildPalaceCanCuFragment(options.chart!, p, { includeCanChi: true, proseText: sec.body, headingText: sec.heading }))
       .filter(Boolean);
     if (frags.length === 0) return sec.body;
     const canCuLine = CAN_CU_PREFIX + " " + frags.join("; ") + ".";

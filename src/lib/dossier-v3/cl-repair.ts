@@ -1,7 +1,7 @@
 import { countAuditWords } from "../../../server/knowledge-base/verifier.ts";
 import { lintClarity, type ClarityLintOptions } from "../../../server/knowledge-base/clarity-gate.ts";
 
-const DOMAIN_SAMPLE_SENTENCES: Record<string, readonly string[]> = {
+export const DOMAIN_SAMPLE_SENTENCES: Record<string, readonly string[]> = {
   chapter_overview: [
     "Hàng tuần, đương số dành 15 phút ghi lại 3 việc ưu tiên nhất và đặt lịch hoàn thành trước thứ Sáu.",
     "Mỗi tháng vào ngày 25, đương số kiểm tra lại ngân sách cá nhân và tách riêng 20% thu nhập vào quỹ dự phòng.",
@@ -32,10 +32,10 @@ const DOMAIN_SAMPLE_SENTENCES: Record<string, readonly string[]> = {
   ],
   horizon: [
     "Trong giai đoạn tới, đương số lập kế hoạch tài chính theo từng quý, giữ tối thiểu 6 tháng chi phí sinh hoạt trong tài khoản dự phòng.",
-    "Mỗi năm hai lần vào tháng 6 và tháng 12, đương số kiểm tra lại hợp đồng công việc, bảo hiểm và mục tiêu thu nhập của bản thân.",
+    "Mỗi năm hai lần vào tháng 6 và tháng 12, đương số kiểm tra lại hợp đồng công việc, đối chiếu số tiền, hạn chót và điều khoản bảo hiểm.",
     "Khi đứng trước cơ hội mở rộng dự án, đương số đặt mốc thử nghiệm 90 ngày với ngân sách tối đa 15% tổng vốn.",
     "Để giữ thể lực bền bỉ, đương số duy trì khám sức khỏe tổng quát 1 lần mỗi năm và tập vận động 30 phút mỗi ngày.",
-    "Trước mỗi bước chuyển công việc, đương số đối chiếu kỹ thu nhập, thời gian di chuyển và điều khoản hợp đồng trong 7 ngày.",
+    "Trước mỗi bước chuyển công việc, đương số đối chiếu kỹ số tiền lương, hạn chót thử việc và điều khoản hợp đồng trong 7 ngày.",
   ],
   quick_conclusion: [
     "Hàng tuần, đương số ghi lại 3 khoản thu chi lớn nhất và đối chiếu với kế hoạch tháng trước ngày 25.",
@@ -127,13 +127,64 @@ export function splitCl05Deterministic(
   return { text: current, changed };
 }
 
+function tryTargetedClarityRewrite(sText: string, sectionId?: string): string | null {
+  const prefixMatch = sText.match(/^(Khuyên|Tóm lại):\s*/iu);
+  const prefix = prefixMatch ? prefixMatch[0] : "";
+  const core = sText
+    .slice(prefix.length)
+    .replace(/\[Nguồn:[^\]]+\]/giu, "")
+    .trim();
+  if (!core) return null;
+
+  if (/(?:kiểm soát|kiềm chế|giữ|ổn định|điều tiết)\s+(?:cảm xúc|tâm lý|tinh thần|cái tôi)|tránh\s+(?:xung đột|tranh cãi|nóng nảy|va chạm)/iu.test(core)) {
+    if (sectionId === "palaces_family") {
+      return "Khi phát sinh bất đồng với người thân hoặc vợ chồng, đương số hẹn giờ trao đổi trong 24 giờ để giữ hòa khí.";
+    }
+    if (sectionId === "palaces_social_health") {
+      return "Khi bất đồng với đồng nghiệp hoặc bạn bè, đương số hẹn giờ trao đổi trong 24 giờ và ghi rõ đầu việc phối hợp.";
+    }
+    if (sectionId === "palaces_core") {
+      return "Trong công việc và tài chính, đương số lập bảng việc cần làm theo tuần và hẹn giờ trao đổi trong 24 giờ nếu có vướng mắc.";
+    }
+    return "Khi gặp việc dễ căng thẳng, đương số ghi lại 3 điểm chính vào sổ và hẹn giờ trao đổi trong 24 giờ để tránh va chạm.";
+  }
+
+  if (/(?:phải|cần|nên|hãy)?\s*(?:có|lấy|xin)\s+biên\s+nhận/iu.test(core) && !(/số tiền/iu.test(core) && /ngày/iu.test(core))) {
+    return "Đương số giữ lại biên nhận ghi rõ số tiền và ngày cho mỗi giao dịch.";
+  }
+
+  const isDocLike =
+    /(?:ký|ký kết|soạn|kiểm tra|đọc lại|rà soát|soát|đối chiếu)(?!\p{L})/iu.test(core) &&
+    /(?:văn bản|hợp đồng|hợp tác|giấy tờ|biên bản|điều khoản)(?!\p{L})/iu.test(core);
+  if (isDocLike) {
+    const hasMoney = /số tiền/iu.test(core);
+    const hasDeadline = /hạn chót/iu.test(core);
+    const suffix = !hasMoney && !hasDeadline
+      ? ", kiểm tra đủ số tiền và hạn chót"
+      : !hasDeadline
+        ? ", kiểm tra thêm hạn chót và điều kiện rút lui"
+        : !hasMoney
+          ? ", kiểm tra thêm số tiền và chữ ký"
+          : "";
+    if (suffix) {
+      const bodyNoDot = core.replace(/[.!?…]+$/u, "").trim();
+      const cand = bodyNoDot + suffix + ".";
+      if (countAuditWords(cand) <= 35) {
+        return cand;
+      }
+    }
+  }
+  return null;
+}
+
 export function repairClarityDeterministicFallback(
   text: string,
   options?: ClarityLintOptions,
-): { text: string; changed: boolean } {
+): { text: string; changed: boolean; poolSubstitutions: number } {
   const splitRes = splitCl05Deterministic(text, options);
   let current = splitRes.text;
   let changed = splitRes.changed;
+  let poolSubstitutions = 0;
 
   const pool = getSamplePool(options?.sectionId);
   let poolIdx = 0;
@@ -158,12 +209,16 @@ export function repairClarityDeterministicFallback(
       const sourceTags = sText.match(/\[Nguồn:[^\]]+\]/giu) ?? [];
       const tagSuffix = sourceTags.length > 0 ? " " + sourceTags.join(" ") : "";
 
-      let sample = pool[poolIdx % pool.length];
-      poolIdx += 1;
-      if (tagSuffix) {
-        sample = sample.replace(/[.!?…]$/, "") + tagSuffix + ".";
+      let chosenRewrite = tryTargetedClarityRewrite(sText, options?.sectionId);
+      if (!chosenRewrite) {
+        chosenRewrite = pool[poolIdx % pool.length];
+        poolIdx += 1;
+        poolSubstitutions += 1;
       }
-      const replacement = prefix + sample;
+      if (tagSuffix) {
+        chosenRewrite = chosenRewrite.replace(/[.!?…]$/, "") + tagSuffix + ".";
+      }
+      const replacement = prefix + chosenRewrite;
 
       current = current.slice(0, idx) + replacement + current.slice(idx + sText.length);
       roundChanged = true;
@@ -177,5 +232,5 @@ export function repairClarityDeterministicFallback(
     }
   }
 
-  return { text: current, changed };
+  return { text: current, changed, poolSubstitutions };
 }
