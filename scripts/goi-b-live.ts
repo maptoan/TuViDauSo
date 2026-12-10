@@ -157,26 +157,46 @@ async function runChart(key: string): Promise<void> {
   const chapters: ChapterResult[] = [];
   const doneIds: string[] = [];
   let doneWords = 0;
-  const push = async (c: ChapterResult) => { chapters.push(c); doneIds.push(c.id); doneWords += c.words; console.log(`[${key}] ${c.id}: ${c.words} words err=${c.error ?? '-'}`); await new Promise((res) => setTimeout(res, 25000)); };
+  const ckptPath = `${OUT_DIR}/${key}-checkpoint.json`;
+  const resumeMap = new Map<string, ChapterResult>();
+  if (process.env.GOI_B_RESUME === '1' && existsSync(ckptPath)) {
+    try {
+      const saved = JSON.parse(readFileSync(ckptPath, 'utf8')) as ChapterResult[];
+      for (const c of saved) if (c.text && !c.error) resumeMap.set(c.id, c);
+      console.log(`[${key}] resume: ${resumeMap.size} chapters from checkpoint`);
+    } catch {}
+  }
+  const saveCkpt = () => { try { writeFileSync(ckptPath, JSON.stringify(chapters, null, 2)); } catch {} };
+  const push = async (c: ChapterResult) => { chapters.push(c); doneIds.push(c.id); doneWords += c.words; console.log(`[${key}] ${c.id}: ${c.words} words err=${c.error ?? '-'}`); saveCkpt(); await new Promise((res) => setTimeout(res, 25000)); };
+  const genOrResume = async (id: string, gen: () => Promise<ChapterResult>): Promise<ChapterResult> => {
+    const hit = resumeMap.get(id);
+    if (hit) { console.log(`[${key}] ${id}: resumed from checkpoint`); return hit; }
+    return gen();
+  };
 
   for (const sid of ['chapter_overview', 'palaces_core', 'palaces_family', 'palaces_social_health']) {
-    await push(await genSection(chart, sid, doneWords, [...doneIds]));
+    await push(await genOrResume(sid, () => genSection(chart, sid, doneWords, [...doneIds])));
   }
-  await push(await genPeriod(chart, dyn.currentYear, doneWords, [...doneIds]));
-  await push(await genPeriod(chart, dyn.nextYear, doneWords, [...doneIds]));
-  await push(await genSection(chart, 'horizon_5y', doneWords, [...doneIds]));
+  await push(await genOrResume('period_current', () => genPeriod(chart, dyn.currentYear, doneWords, [...doneIds])));
+  await push(await genOrResume('period_next', () => genPeriod(chart, dyn.nextYear, doneWords, [...doneIds])));
+  await push(await genOrResume('horizon_5y', () => genSection(chart, 'horizon_5y', doneWords, [...doneIds])));
 
   // Ch.8 checklist via summary endpoint (sources 1-7); summary expects year_YYYY ids
   const summaryId = (c: ChapterResult) =>
     c.id === 'period_current' ? `year_${dyn.currentYear}` : c.id === 'period_next' ? `year_${dyn.nextYear}` : c.id;
   const src7 = chapters.map((c) => ({ id: summaryId(c), text: c.text }));
-  const chk = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src7, kind: 'checklist' }, 'checklist');
-  const ch8: ChapterResult = { id: 'horizon_10y', title: 'Việc Nên Làm và Điều Cần Nhớ', text: chk.json?.text ?? '', words: countWords(chk.json?.text ?? ''), meta: chk.json?.audit ?? null, error: chk.status === 200 ? undefined : `HTTP ${chk.status}: ${chk.text.slice(0, 200)}` };
+  const ch8: ChapterResult = resumeMap.get('horizon_10y') ?? await (async () => {
+    const chk = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src7, kind: 'checklist' }, 'checklist');
+    return { id: 'horizon_10y', title: 'Việc Nên Làm và Điều Cần Nhớ', text: chk.json?.text ?? '', words: countWords(chk.json?.text ?? ''), meta: chk.json?.audit ?? null, error: chk.status === 200 ? undefined : `HTTP ${chk.status}: ${chk.text.slice(0, 200)}` } as ChapterResult;
+  })();
   await push(ch8);
 
   const src8 = chapters.map((c) => ({ id: summaryId(c), text: c.text }));
-  const qcRes = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src8, kind: 'qc' }, 'qc');
-  const qc: ChapterResult = { id: 'quick_conclusion', title: 'Kết Luận Nhanh', text: qcRes.json?.text ?? '', words: countWords(qcRes.json?.text ?? ''), meta: qcRes.json?.audit ?? null, error: qcRes.status === 200 ? undefined : `HTTP ${qcRes.status}: ${qcRes.text.slice(0, 200)}` };
+  const qc: ChapterResult = resumeMap.get('quick_conclusion') ?? await (async () => {
+    const qcRes = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src8, kind: 'qc' }, 'qc');
+    return { id: 'quick_conclusion', title: 'Kết Luận Nhanh', text: qcRes.json?.text ?? '', words: countWords(qcRes.json?.text ?? ''), meta: qcRes.json?.audit ?? null, error: qcRes.status === 200 ? undefined : `HTTP ${qcRes.status}: ${qcRes.text.slice(0, 200)}` } as ChapterResult;
+  })();
+  try { writeFileSync(ckptPath, JSON.stringify([...chapters, qc], null, 2)); } catch {}
   console.log(`[${key}] quick_conclusion: ${qc.words} words err=${qc.error ?? '-'}`);
 
   // Appendix
