@@ -16,10 +16,12 @@ import { BRIGHTNESS_4_LEVELS } from '../src/lib/dossier-v3/brightness-map.ts';
 import { CL00_REPLACEMENTS } from '../src/lib/dossier-v3/cl-dictionaries.ts';
 import { applyCl00Normalize, lintClarity } from './knowledge-base/clarity-gate.ts';
 import {
+  auditChapterStyle,
   extractKyLinesS3,
   extractKySentencesForLabelAudit,
   measureCh8ChecklistViolations,
 } from './knowledge-base/style-audit.ts';
+import { repairClarityDeterministicFallback } from '../src/lib/dossier-v3/cl-repair.ts';
 
 export type DossierSummaryKind = 'qc' | 'checklist';
 
@@ -252,7 +254,9 @@ export function auditDossierSummaryText(
   kind: DossierSummaryKind,
 ): SummaryAuditResult {
   const normalizedText = text.normalize('NFC').trim();
-  const wordCount = countWords(normalizedText);
+  const wordCount = auditChapterStyle(normalizedText, {
+    sectionId: kind === 'qc' ? 'quick_conclusion' : 'horizon_10y',
+  }).wordCount;
 
   const clarity = lintClarity(normalizedText, {
     sectionId: kind === 'qc' ? 'quick_conclusion' : 'horizon_10y',
@@ -492,6 +496,24 @@ export async function convergeDossierSummaryBand(params: {
     }
   }
 
+  if (currentAudit.clarityIssueCount > 0) {
+    const clFallback = repairClarityDeterministicFallback(currentText, {
+      sectionId: params.kind === 'qc' ? 'quick_conclusion' : 'horizon_10y',
+    });
+    if (clFallback.changed) {
+      const fbText = applyCl00Normalize(params.normalizeBody(clFallback.text)).text;
+      const fbAudit = auditDossierSummaryText(fbText, params.chapters, params.kind);
+      if (
+        fbAudit.clarityIssueCount < currentAudit.clarityIssueCount &&
+        fbAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
+        fbAudit.kyViolations <= currentAudit.kyViolations
+      ) {
+        currentText = fbText;
+        currentAudit = fbAudit;
+      }
+    }
+  }
+
   if (currentAudit.wordCount >= band.min && currentAudit.wordCount <= band.max) {
     return { text: currentText, audit: currentAudit };
   }
@@ -558,7 +580,7 @@ export async function convergeDossierSummaryBand(params: {
     const starPalaceRe = buildTokenRegex(STAR_PALACE_TOKENS_VI);
     const rawLines = currentText.split(/\r?\n/);
     const lineSentences: Array<string[] | null> = [];
-    const candidates: Array<{ lineIdx: number; sentIdx: number; words: number }> = [];
+    const candidates: Array<{ lineIdx: number; sentIdx: number; words: number; priority: number }> = [];
     let skipCanCuTrim = false;
 
     for (let li = 0; li < rawLines.length; li += 1) {
@@ -600,7 +622,7 @@ export async function convergeDossierSummaryBand(params: {
         .split(/(?<=[.!?…])\s+/)
         .map((x) =>
           x
-            .replace(/\uE004TRIMDEC_1_2\uE005/g, (_m) => ".")
+            .replace(/\uE004TRIMDEC_(\d+)_(\d+)\uE005/g, (_m, a, b) => a + "." + b)
             .replace(/\uE002TRIMTAG_(\d+)\uE003/g, (_m, idx) => maskedTags[Number(idx)] ?? "")
             .trim(),
         )
@@ -610,16 +632,21 @@ export async function convergeDossierSummaryBand(params: {
         const s = sents[si];
         if (/^(?:[-*•]|\d+\.)\s+/.test(trimmed) && si === 0) continue;
         if (/\[(?:Nguồn|KB):/iu.test(s)) continue;
-        if (/\d/.test(s)) continue;
+        const hasHardFact =
+          /(?:thế mạnh|khá|trung bình|thế yếu|Hóa Lộc|Hóa Quyền|Hóa Khoa|Hóa Kỵ|tự hóa|mượn sao|Vô Chính Diệu)/iu.test(s) ||
+          /\b(?:Giáp|Ất|Bính|Đinh|Mậu|Kỷ|Canh|Tân|Nhâm|Quý)\s+(?:Tý|Sửu|Dần|Mão|Thìn|Tỵ|Ngọ|Mùi|Thân|Dậu|Tuất|Hợi)\b/u.test(s);
+        if (hasHardFact) continue;
         starPalaceRe.lastIndex = 0;
-        if (starPalaceRe.test(s)) continue;
+        const hasStar = starPalaceRe.test(s);
+        const hasDigit = /\d/.test(s);
+        const priority = (hasStar || hasDigit) ? 1 : 0;
         const wc = countWords(s);
         if (wc < 2) continue;
-        candidates.push({ lineIdx: li, sentIdx: si, words: wc });
+        candidates.push({ lineIdx: li, sentIdx: si, words: wc, priority });
       }
     }
 
-    candidates.sort((a, b) => b.words - a.words);
+    candidates.sort((a, b) => (a.priority - b.priority) || (b.words - a.words));
     const removedKeys = new Set<string>();
     let trimText = currentText;
     let trimAudit = currentAudit;

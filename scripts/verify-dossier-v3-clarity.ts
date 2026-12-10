@@ -21,6 +21,11 @@ import {
 } from "../src/lib/ziwei/vi-i18n.ts";
 import { detectSelfSihua } from "../src/lib/ziwei/sihua.ts";
 import { BRIGHTNESS_9_TO_4, type BrightnessLevel9Vi } from "../src/lib/dossier-v3/brightness-map.ts";
+import { buildAll12PalacesCanCu, injectDeterministicCanCu } from "../src/lib/dossier-v3/can-cu-builder.ts";
+import { repairClarityDeterministicFallback } from "../src/lib/dossier-v3/cl-repair.ts";
+import { STAR_PALACE_TOKENS_VI } from "../src/lib/dossier-v3/measure-spec.ts";
+import { generateWithRetry } from "../server/chapter-retry.ts";
+import { convergeDossierSummaryBand } from "../server/dossier-summary.ts";
 
 let passCount = 0;
 let failCount = 0;
@@ -394,7 +399,166 @@ runCheck("B6-fix7 Item C: >60w sentence with star tokens splits below threshold 
     assert.ok(repaired.text.includes(tok), "Fact token must be preserved: " + tok);
   }
 });
-console.log("\nSummary: " + passCount + " PASS, " + failCount + " FAIL");
-if (failCount > 0) {
-  process.exit(1);
-}
+// 21. B6-fix9 Item 1: Deterministic Can Cu covers all 12 palaces for Saint 1977 & An 1995 with 0 omissions
+runCheck("B6-fix9 Item 1: Deterministic Can Cu for 12 palaces of Saint 1977 and An 1995 yields 0 omissions", () => {
+  const saint = generateChart({ name: "Đỗ Vũ Toàn", year: 1977, month: 7, day: 26, hour: 5, gender: "male", city: "Hà Nội", longitude: 105.85 } as any);
+  const an = generateChart({ name: "Nguyễn Văn An", year: 1995, month: 8, day: 16, hour: 5, gender: "male", city: "Hà Nội", longitude: 105.85 } as any);
+
+  for (const [label, ch] of [["Saint 1977", saint], ["An 1995", an]] as const) {
+    const all12 = buildAll12PalacesCanCu(ch);
+    assert.equal(all12.length, 12, label + " must produce 12 Can Cu lines");
+
+    const samples: Record<string, string> = {
+      chapter_overview: [
+        "1. Cung Mệnh & Thân Cư: Nền tảng tính cách.",
+        "Đương số giữ nhịp làm việc ổn định mỗi tuần.",
+        "Khuyên: Lập kế hoạch công việc trước thứ Hai hàng tuần.",
+      ].join("\n"),
+      palaces_core: [
+        "1. Cung Quan Lộc: Định hướng sự nghiệp.",
+        "Đương số chốt đầu việc rõ ràng trước mỗi quý.",
+        "Khuyên: Kiểm tra tiến độ vào thứ Sáu hàng tuần.",
+        "2. Cung Tài Bạch: Quản lý tiền bạc và nhà cửa.",
+        "Đương số tách riêng 20% thu nhập vào quỹ dự phòng.",
+        "Khuyên: Ghi sổ thu chi mỗi ngày.",
+        "3. Cung Thiên Di: Giao tiếp bên ngoài.",
+        "Đương số chốt lịch hẹn trước 3 ngày khi đi công tác.",
+        "Khuyên: Xác nhận lịch bằng tin nhắn trong ngày.",
+      ].join("\n"),
+      palaces_family: [
+        "1. Cung Phu Thê: Đời sống hôn nhân.",
+        "Đương số dành 20 phút mỗi tối thứ Bảy trò chuyện cùng gia đình.",
+        "Khuyên: Thống nhất ngân sách chung mỗi tháng.",
+        "2. Cung Tử Nữ: Nuôi dạy con cái.",
+        "Đương số lập lịch học tập và sinh hoạt rõ ràng theo tuần.",
+        "Khuyên: Kiểm tra bài vở cùng con 3 buổi mỗi tuần.",
+        "3. Cung Phúc Đức: Nội lực tinh thần.",
+        "Đương số duy trì 25 phút đi bộ vào 6 giờ sáng mỗi ngày.",
+        "Khuyên: Giữ giờ ngủ cố định trước 23 giờ.",
+      ].join("\n"),
+      palaces_social_health: [
+        "1. Cung Phụ Mẫu: Quan hệ cha mẹ.",
+        "Đương số gọi điện hỏi thăm cha mẹ 2 lần mỗi tuần.",
+        "Khuyên: Đặt lịch khám sức khỏe định kỳ 6 tháng một lần.",
+        "2. Cung Huynh Đệ & Giao Hữu: Quan hệ ngang hàng.",
+        "Đương số ghi rõ biên bản hợp tác trước khi góp vốn.",
+        "Khuyên: Rà soát khoản vay vào ngày 30 hàng tháng.",
+        "3. Cung Tật Ách: Sức khỏe thể chất.",
+        "Đương số ngủ đủ 7 giờ mỗi đêm và đi bộ 30 phút mỗi ngày.",
+        "Khuyên: Khám tổng quát 1 lần mỗi năm.",
+      ].join("\n"),
+    };
+
+    for (const [sid, body] of Object.entries(samples)) {
+      const injected = injectDeterministicCanCu(body, { chart: ch, sectionId: sid });
+      const omissions = measurePalaceOmissions(injected, sid, ch);
+      assert.equal(omissions.length, 0, label + " " + sid + " must have 0 omissions, got: " + JSON.stringify(omissions));
+    }
+  }
+});
+
+// 22. B6-fix9 Item 4: CL-03, CL-07, and CL-05 without semicolon reach 0 violations & replacement has no star/palace tokens
+runCheck("B6-fix9 Item 4: CL-03, CL-07, and CL-05 (no semicolon) converge to 0 without star/palace tokens", () => {
+  const sample = [
+    "1. Cung Quan Lộc: Đương số nên chú ý giữ tâm lý ổn định trong công việc.",
+    "Đương số cần kiểm tra kỹ hơn các giấy tờ trước khi ký.",
+    "Trong giai đoạn sắp tới, đương số cần lập bảng kế hoạch công việc chi tiết theo từng tuần, ghi rõ người phụ trách từng đầu việc cụ thể, kiểm tra tiến độ bàn giao vào cuối ngày thứ Sáu hàng tuần, và đối chiếu ngân sách chi tiêu hàng tháng trước khi mở rộng thêm dự án mới.",
+    "Khuyên: Ghi sổ đầu việc mỗi sáng và chốt tiến độ trước 17 giờ thứ Sáu.",
+  ].join("\n");
+
+  const before = lintClarity(sample, { sectionId: "palaces_core" });
+  const rules = new Set(before.violations.map((v) => v.rule));
+  assert.ok(rules.has("CL-03"), "Sample must trigger CL-03 before repair");
+  assert.ok(rules.has("CL-07"), "Sample must trigger CL-07 before repair");
+  assert.ok(rules.has("CL-05"), "Sample must trigger CL-05 before repair");
+
+  const repaired = repairClarityDeterministicFallback(sample, { sectionId: "palaces_core" });
+  assert.equal(repaired.changed, true, "repairClarityDeterministicFallback must modify sample");
+  const after = lintClarity(repaired.text, { sectionId: "palaces_core" });
+  assert.equal(after.violations.length, 0, "Clarity violations must be 0 after pipeline, got: " + JSON.stringify(after.violations));
+
+  const escaped = STAR_PALACE_TOKENS_VI.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const spRe = new RegExp("(?<!\\p{L})(?:" + escaped.join("|") + ")(?!\\p{L})", "iu");
+  const replacedLines = repaired.text.split("\n").filter((l) => l.includes("đương số") && !l.startsWith("1."));
+  for (const ln of replacedLines) {
+    assert.equal(spRe.test(ln), false, "Replacement sentence must not contain star/palace token: " + ln);
+  }
+});
+
+// 23. B6-fix9 Item 2: Net wordCount preserves raw-over-ceiling chapter AND trims 600w QC to <= 450w retaining hard facts
+const runAsyncChecks = async () => {
+  try {
+    const netFiller = Array.from({ length: 18 }, (_, i) =>
+      "Tuần " + (i + 1) + ", đương số dành 15 phút ghi lại 3 khoản thu chi lớn nhất và đối chiếu với kế hoạch tháng trước ngày 25.",
+    ).join("\n");
+    const pinBlock = Array.from({ length: 12 }, (_, i) =>
+      "> 📌 **[Tổng Hợp Đầy Đủ Tứ Hóa Kỳ Hạn " + (i + 1) + "]** Dữ liệu đối chiếu phụ lục B2 không tính vào thân bài chính thức của chương này.",
+    ).join("\n");
+    const chapterSample = [
+      "1. Khởi động năm mới: Đương số chốt kế hoạch tài chính trước ngày 15 tháng 1.",
+      netFiller,
+      "Khuyên: Ghi sổ thu chi mỗi ngày và đối chiếu quỹ dự phòng vào ngày 28 hàng tháng.",
+      "",
+      pinBlock,
+      "",
+      "*Lưu ý: Nội dung tham khảo phục vụ nghiên cứu mệnh lý Tử Vi Đẩu Số.*",
+    ].join("\n");
+
+    const retryRes = await generateWithRetry({
+      basePrompt: "test", citationRetryAddendum: "test",
+      allowedEntries: [],
+      verifyOptions: { sectionId: "horizon_10y", chapterMode: "horizon" },
+      chapterMode: "horizon",
+      expectedMinWords: 300,
+      expectedMaxWords: 500,
+      maxRetries: 0,
+      initialAttempt: { rawText: chapterSample, wasInterrupted: false },
+      executeAttempt: async () => ({ rawText: "", wasInterrupted: true }),
+    });
+    assert.ok(retryRes.chosenStyleAudit, "chosenStyleAudit must exist");
+    assert.ok(retryRes.chosenStyleAudit.wordCount >= 300 && retryRes.chosenStyleAudit.wordCount <= 500, "Net wordCount must be in 300-500");
+    assert.ok(retryRes.chosenBodyText.includes("Tuần 18"), "Chapter with raw > ceiling but net in band must not be trimmed");
+    passCount += 1;
+    console.log("PASS: B6-fix9 Item 2a: Raw-over-ceiling chapter with net in band is kept untrimmed");
+  } catch (err) {
+    failCount += 1;
+    console.error("FAIL: B6-fix9 Item 2a -> " + (err instanceof Error ? err.message : String(err)));
+  }
+
+  try {
+    const qcFiller = Array.from({ length: 24 }, (_, i) =>
+      "Đoạn số " + (i + 1) + " mô tả thói quen sinh hoạt đều đặn giúp công việc tiến triển ổn định qua từng quý trong năm nay.",
+    ).join(" ");
+    const qcSample = [
+      "1. Tài chính & Sự nghiệp: Đương số ghi sổ thu chi mỗi tuần theo Thái Âm thế mạnh tại Tài Bạch (Canh Tuất) mang Hóa Lộc và tự hóa Khoa giúp dòng tiền ổn định [Nguồn: NH-STAR-012].",
+      qcFiller,
+      "Khuyên: Ghi sổ thu chi mỗi ngày và đối chiếu quỹ dự phòng vào ngày 28 hàng tháng.",
+    ].join("\n");
+    const sourceChapters = [
+      { id: "chapter_2", text: "Thái Âm thế mạnh tại Tài Bạch Canh Tuất Hóa Lộc tự hóa Khoa [Nguồn: NH-STAR-012]." },
+    ];
+    const qcRes = await convergeDossierSummaryBand({
+      initialText: qcSample,
+      chapters: sourceChapters,
+      kind: "qc",
+      systemInstruction: "test",
+      normalizeBody: (s) => s,
+      generateRewrite: async () => null,
+    });
+    assert.ok(qcRes.audit.wordCount <= 450, "QC net wordCount must trim to <= 450, got " + qcRes.audit.wordCount);
+    for (const tok of ["Thái Âm", "thế mạnh", "Canh Tuất", "Hóa Lộc", "tự hóa Khoa", "[Nguồn: NH-STAR-012]"]) {
+      assert.ok(qcRes.text.includes(tok), "QC trim must preserve hard fact: " + tok);
+    }
+    passCount += 1;
+    console.log("PASS: B6-fix9 Item 2b: QC 600w net trims deterministically to <= 450w and keeps hard facts");
+  } catch (err) {
+    failCount += 1;
+    console.error("FAIL: B6-fix9 Item 2b -> " + (err instanceof Error ? err.message : String(err)));
+  }
+
+  console.log("\nSummary: " + passCount + " PASS, " + failCount + " FAIL");
+  if (failCount > 0) {
+    process.exit(1);
+  }
+};
+runAsyncChecks();

@@ -492,7 +492,7 @@ function buildCanCuSyntaxRuleLine(): string {
     CAN_CU_MAX_WORDS +
     " từ, chỉ liệt kê sao/cung thật sự được trích trong mục đó kèm độ sáng 4 mức (" +
     BRIGHTNESS_4_LEVELS.join(" / ") +
-    ") và Hóa bản mệnh nếu có; bỏ liệt kê sao phụ không được trích. Vẫn giữ ít nhất 1 sao/cung thật và đủ dữ kiện cứng bắt buộc của cổng bỏ sót (khi xung đột, ưu tiên giữ dữ kiện bắt buộc, chỉ cắt liệt kê thừa)."
+    " từ/khối, độ sáng 4 mức (" + BRIGHTNESS_4_LEVELS.join(" / ") + "): KHÔNG tự viết dòng Căn cứ: — hệ thống sẽ tự dựng từ dữ kiện lá số; chỉ viết văn xuôi đời sống và dòng Tóm lại:/Khuyên:."
   );
 }
 
@@ -946,7 +946,7 @@ export function buildStrictDossierSectionPrompt(
       "4. KHUNG V3 & ĐỘ DÀI NHÓM CUNG (" + sectionId + "):",
       "   - Độ dài mục tiêu toàn chương: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
       "   - Mỗi mục theo đề mục đánh số dạng \"N. Cung <Tên Cung> (<Can Chi>): <Tóm ý đời sống>\" cho các cung: " + (sectionCtx.palaceNamesVi ?? []).join(", ") + "." + coreGroupingNote,
-      "   - Thân bài nói đời sống trước; tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn, các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình). Dồn sao/cung được trích, độ sáng 4 mức và Hóa bản mệnh vào 1 dòng \"" + CAN_CU_PREFIX + "\" cuối mỗi mục. " + canCuRule,
+      "   - Thân bài nói đời sống trước; tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn, các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình). KHÔNG tự viết dòng " + CAN_CU_PREFIX + " (hệ thống tự dựng). " + canCuRule,
       "   - Kết mỗi mục bằng đúng 1 dòng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ), nêu hành động cụ thể.",
       "   - Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ \"Lưu … (trùng …)\", không viết tắt thành \"cung Mệnh\".",
       "   - Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp, viết thành câu thường, bỏ nhãn [Tứ Hóa Đại Hạn Kỳ…]; dòng Kỳ Đại Hạn hiện tại chỉ viết 1 lần ở đúng chương cung Đại Hạn hiện tại, dòng Kỳ Đại Hạn kế tiếp chỉ viết 1 lần ở đúng chương cung Đại Hạn kế tiếp, ch.1 và Kết Luận Nhanh không viết dòng Kỳ; các kỳ khác KHÔNG viết vào thân bài (đã có ở Phụ lục). Mọi đoạn phi tinh của 12 cung BỎ hoàn toàn; CẤM dùng \"Phi Tinh\"/\"phi tinh\" trong văn xuôi." + familyGenderRule,
@@ -986,7 +986,7 @@ export function buildStrictDossierSectionPrompt(
       "     2. Trục Mệnh – Tài – Quan – Di: Cách Vận Hành Công Việc Và Tiền Bạc",
       "     3. Trục Phúc Đức & Dòng Chảy Tứ Hóa Bản Mệnh",
       "     4. Nguyên Tắc Giữ Nhịp Dài Hạn",
-      "   - Thân bài nói đời sống trước; cuối mỗi mục ghi dòng \"" + CAN_CU_PREFIX + "\" và kết mục bằng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ). " + canCuRule,
+      "   - Thân bài nói đời sống trước; KHÔNG tự viết dòng " + CAN_CU_PREFIX + " (hệ thống tự dựng); kết mỗi mục bằng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ). " + canCuRule,
       "   - KHÔNG viết dòng Kỳ Đại Hạn (đủ 4 Hóa Đại Hạn) ở bất kỳ đâu trong ch.1 — dòng Kỳ chỉ viết 1 lần ở đúng chương chứa cung Đại Hạn đó.",
     ].join("\n");
   }
@@ -1023,7 +1023,7 @@ export function buildStrictDossierSectionPrompt(
     "=== 3. TÓM TẮT TOÀN LÁ SỐ BẢN MỆNH ===",
     chartSummary,
     "",
-    "Hãy triển khai bài luận giải đời sống trước, dồn sao/cung vào dòng " + CAN_CU_PREFIX + " cuối mỗi mục và kết thúc bằng dòng lưu ý tham khảo.",
+    "Hãy triển khai bài luận giải đời sống trước, KHÔNG tự viết dòng " + CAN_CU_PREFIX + " (hệ thống tự dựng) và kết thúc bằng dòng lưu ý tham khảo.",
   ].join("\n");
 
   return {
