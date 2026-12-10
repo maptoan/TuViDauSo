@@ -185,7 +185,41 @@ export function classifyGeminiError(
       };
     }
 
-    // Kiểm tra giới hạn ngày (RPD)
+    // Trích mọi quotaId bị vi phạm trước; chỉ dùng khớp chuỗi con khi không có quotaId
+    const quotaIds: string[] = [];
+    for (const m of normalizedText.matchAll(/"?quotaId"?\s*[:=]\s*["']?([A-Za-z0-9_.-]+)["']?/gi)) {
+      if (m[1]) quotaIds.push(m[1]);
+    }
+    for (const m of normalizedText.matchAll(/\b(Generate(?:Requests|Content[A-Za-z0-9]*)Per[A-Za-z0-9_.-]+)/gi)) {
+      if (m[1]) quotaIds.push(m[1]);
+    }
+
+    if (quotaIds.length > 0) {
+      if (quotaIds.some((id) => /PerDay/i.test(id))) {
+        return {
+          category: 'QUOTA_DAILY_EXHAUSTED',
+          projectNumber,
+          retryDelaySec,
+          sanitizedSummary: summary,
+        };
+      }
+      if (quotaIds.some((id) => /PerMinute/i.test(id))) {
+        return {
+          category: 'RATE_LIMIT_RPM',
+          projectNumber,
+          retryDelaySec,
+          sanitizedSummary: summary,
+        };
+      }
+      return {
+        category: 'RATE_LIMIT_RPM',
+        projectNumber,
+        retryDelaySec,
+        sanitizedSummary: summary,
+      };
+    }
+
+    // Dự phòng khi không trích được quotaId: kiểm tra giới hạn ngày (RPD) theo chuỗi con
     if (/PerDay|RequestsPerDay|\bRPD\b|daily quota|per day/i.test(normalizedText)) {
       return {
         category: 'QUOTA_DAILY_EXHAUSTED',

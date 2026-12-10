@@ -93,7 +93,7 @@ async function genWithRetry(path: string, body: unknown, label: string) {
     const r = await postSse(path, body);
     if (!r.error || !/429|503|TPM_GUARD|cooldown|terminated|TypeError|fetch failed/i.test(r.error)) return r;
     const m = /"minRemainingCooldownSec":\s*(\d+)/.exec(r.error);
-    const waitSec = (m ? Number(m[1]) : 20) + 8;
+    const waitSec = Math.min((m ? Number(m[1]) : 20) + 8, 120);
     console.log(`[${label}] retry ${attempt} after ${waitSec}s (${r.error.slice(0, 80)})`);
     await new Promise((res) => setTimeout(res, waitSec * 1000));
   }
@@ -105,7 +105,7 @@ async function postJsonRetry(path: string, body: unknown, label: string) {
     const r = await postJson(path, body);
     if (r.status !== 429 && r.status !== 503) return r;
     const m = /"minRemainingCooldownSec":\s*(\d+)/.exec(r.text ?? '');
-    const waitSec = (m ? Number(m[1]) : 20) + 8;
+    const waitSec = Math.min((m ? Number(m[1]) : 20) + 8, 120);
     console.log(`[${label}] retry ${attempt} after ${waitSec}s (HTTP ${r.status})`);
     await new Promise((res) => setTimeout(res, waitSec * 1000));
   }
@@ -157,14 +157,14 @@ async function runChart(key: string): Promise<void> {
   const chapters: ChapterResult[] = [];
   const doneIds: string[] = [];
   let doneWords = 0;
-  const push = (c: ChapterResult) => { chapters.push(c); doneIds.push(c.id); doneWords += c.words; console.log(`[${key}] ${c.id}: ${c.words} words err=${c.error ?? '-'}`); };
+  const push = async (c: ChapterResult) => { chapters.push(c); doneIds.push(c.id); doneWords += c.words; console.log(`[${key}] ${c.id}: ${c.words} words err=${c.error ?? '-'}`); await new Promise((res) => setTimeout(res, 25000)); };
 
   for (const sid of ['chapter_overview', 'palaces_core', 'palaces_family', 'palaces_social_health']) {
-    push(await genSection(chart, sid, doneWords, [...doneIds]));
+    await push(await genSection(chart, sid, doneWords, [...doneIds]));
   }
-  push(await genPeriod(chart, dyn.currentYear, doneWords, [...doneIds]));
-  push(await genPeriod(chart, dyn.nextYear, doneWords, [...doneIds]));
-  push(await genSection(chart, 'horizon_5y', doneWords, [...doneIds]));
+  await push(await genPeriod(chart, dyn.currentYear, doneWords, [...doneIds]));
+  await push(await genPeriod(chart, dyn.nextYear, doneWords, [...doneIds]));
+  await push(await genSection(chart, 'horizon_5y', doneWords, [...doneIds]));
 
   // Ch.8 checklist via summary endpoint (sources 1-7); summary expects year_YYYY ids
   const summaryId = (c: ChapterResult) =>
@@ -172,7 +172,7 @@ async function runChart(key: string): Promise<void> {
   const src7 = chapters.map((c) => ({ id: summaryId(c), text: c.text }));
   const chk = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src7, kind: 'checklist' }, 'checklist');
   const ch8: ChapterResult = { id: 'horizon_10y', title: 'Việc Nên Làm và Điều Cần Nhớ', text: chk.json?.text ?? '', words: countWords(chk.json?.text ?? ''), meta: chk.json?.audit ?? null, error: chk.status === 200 ? undefined : `HTTP ${chk.status}: ${chk.text.slice(0, 200)}` };
-  push(ch8);
+  await push(ch8);
 
   const src8 = chapters.map((c) => ({ id: summaryId(c), text: c.text }));
   const qcRes = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src8, kind: 'qc' }, 'qc');
@@ -267,6 +267,13 @@ async function main() {
   try {
     await waitServer();
     await importKeys();
+    if (process.env.GOI_B_MODEL) {
+      const r = await fetch(`${BASE}/api/key-pool/models`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ defaultModel: process.env.GOI_B_MODEL, fallbackModel: 'gemma-4-31b-it', customSupportedModels: [process.env.GOI_B_MODEL] }),
+      });
+      console.log('model config status', r.status, (await r.text()).slice(0, 200));
+    }
     if (which === 'all' || which === 'saint') await runChart('saint');
     if (which === 'all' || which === 'an') await runChart('an');
   } finally {

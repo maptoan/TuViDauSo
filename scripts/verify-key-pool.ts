@@ -324,6 +324,65 @@ async function runTests() {
       );
       assert.strictEqual(rpd.category, 'QUOTA_DAILY_EXHAUSTED');
 
+      // B-6 vòng 6: 429 có quotaId PerMinute kèm chuỗi RequestsPerDay ở metric khác -> RATE_LIMIT_RPM
+      const rpmDespiteRequestsPerDay = classifyGeminiError(
+        new Error(
+          JSON.stringify({
+            error: {
+              code: 429,
+              status: 'RESOURCE_EXHAUSTED',
+              message: 'Quota exceeded for quota metric RequestsPerDay and limit GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+              details: [
+                {
+                  violations: [
+                    {
+                      quotaMetric: 'generativelanguage.googleapis.com/RequestsPerDay',
+                      quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        ),
+      );
+      assert.strictEqual(
+        rpmDespiteRequestsPerDay.category,
+        'RATE_LIMIT_RPM',
+        '429 có quotaId PerMinute kèm chuỗi RequestsPerDay ở metric khác phải là RATE_LIMIT_RPM',
+      );
+
+      const rpdByQuotaId = classifyGeminiError(
+        new Error(
+          JSON.stringify({
+            error: {
+              code: 429,
+              status: 'RESOURCE_EXHAUSTED',
+              details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] }],
+            },
+          }),
+        ),
+      );
+      assert.strictEqual(rpdByQuotaId.category, 'QUOTA_DAILY_EXHAUSTED');
+
+      const quotaZeroPrecedence = classifyGeminiError(
+        new Error(
+          JSON.stringify({
+            error: {
+              code: 429,
+              status: 'RESOURCE_EXHAUSTED',
+              details: [
+                {
+                  metadata: { quota_limit_value: '0' },
+                  violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }],
+                },
+              ],
+            },
+          }),
+        ),
+      );
+      assert.strictEqual(quotaZeroPrecedence.category, 'QUOTA_PROJECT_ZERO');
+
       const inv = classifyGeminiError(Object.assign(new Error('403 API_KEY_INVALID'), { status: 403 }));
       assert.strictEqual(inv.category, 'AUTH_INVALID_KEY');
       assert.strictEqual(computeCooldownDurationMs('AUTH_INVALID_KEY', 1, null, 0, true), null);
