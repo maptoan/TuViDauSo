@@ -1,7 +1,7 @@
 export const CAN_CU_PREFIX = "Căn cứ:" as const;
 export const CAN_CU_NGAN_PREFIX = "Căn cứ ngắn:" as const;
 
-export const CAN_CU_MAX_WORDS = 60 as const;
+export const CAN_CU_MAX_WORDS = 14 as const;
 export const CAN_CU_MAX_LINES_PER_SECTION = 1 as const;
 export const CAN_CU_NGAN_MAX_SENTENCES = 1 as const;
 

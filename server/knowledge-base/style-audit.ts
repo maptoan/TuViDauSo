@@ -957,6 +957,141 @@ export function trySplitOpeningSentenceDeterministic(
   };
 }
 
+function splitSentenceAtBoundary(sentence: string, maxWords: number, depth = 0): string[] {
+  const trimmed = sentence.trim();
+  if (!trimmed || depth >= 4 || countAuditWords(trimmed) <= maxWords) {
+    return trimmed ? [trimmed] : [];
+  }
+  const endPunctMatch = trimmed.match(/([.!?…]+)$/u);
+  const endPunct = endPunctMatch ? endPunctMatch[1] : ".";
+  const body = endPunctMatch ? trimmed.slice(0, trimmed.length - endPunct.length).trim() : trimmed;
+  const totalWords = countAuditWords(body);
+  const targetLeft = Math.min(maxWords - 4, Math.max(8, Math.round(totalWords / 2)));
+
+  const candidates: Array<{ tier: number; dist: number; left: string; right: string }> = [];
+  let pDepth = 0;
+  let bDepth = 0;
+  const conjList = ["nhưng ", "nên ", "vì ", "còn ", "đồng thời ", "tuy nhiên ", "qua đó ", "giúp ", "khiến ", "tạo nên "];
+
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === "(") { pDepth += 1; continue; }
+    if (ch === ")") { if (pDepth > 0) pDepth -= 1; continue; }
+    if (ch === "[") { bDepth += 1; continue; }
+    if (ch === "]") { if (bDepth > 0) bDepth -= 1; continue; }
+    if (pDepth > 0 || bDepth > 0) continue;
+
+    let tier = 0;
+    let rawLeft = "";
+    let rawRight = "";
+    if (ch === ";" && i + 1 < body.length && /\s/.test(body[i + 1])) {
+      tier = 1;
+      rawLeft = body.slice(0, i).trim();
+      rawRight = body.slice(i + 1).trim();
+    } else if (ch === "," && i + 1 < body.length && /\s/.test(body[i + 1])) {
+      tier = 2;
+      rawLeft = body.slice(0, i).trim();
+      rawRight = body.slice(i + 1).trim();
+    } else if (/\s/.test(ch)) {
+      const tailLower = body.slice(i + 1).toLowerCase();
+      if (conjList.some((c) => tailLower.startsWith(c))) {
+        tier = 3;
+        rawLeft = body.slice(0, i).trim();
+        rawRight = body.slice(i + 1).trim();
+      }
+    }
+    if (tier === 0 || !rawLeft || !rawRight) continue;
+    const lw = countAuditWords(rawLeft);
+    const rw = countAuditWords(rawRight);
+    if (lw < 5 || rw < 4) continue;
+    const overPenalty = lw > maxWords ? 100 : 0;
+    candidates.push({ tier, dist: overPenalty + Math.abs(lw - targetLeft), left: rawLeft, right: rawRight });
+  }
+
+  if (candidates.length === 0) {
+    return [trimmed];
+  }
+  candidates.sort((a, b) => a.tier - b.tier || a.dist - b.dist);
+  const best = candidates[0];
+  const leftSent = best.left.replace(/[,;:\s]+$/u, "") + ".";
+  const rightSent = best.right.charAt(0).toUpperCase() + best.right.slice(1) + endPunct;
+  return [
+    ...splitSentenceAtBoundary(leftSent, maxWords, depth + 1),
+    ...splitSentenceAtBoundary(rightSent, maxWords, depth + 1),
+  ];
+}
+
+export function repairR01R02Deterministic(text: string): {
+  text: string;
+  changed: boolean;
+  r01Fixed: boolean;
+  r02SplitCount: number;
+} {
+  let current = (text || "").normalize("NFC");
+  let r01Fixed = false;
+  let r02SplitCount = 0;
+
+  if (measureOpeningSentence(current).words > 30) {
+    const x1 = trySplitOpeningSentenceDeterministic(current);
+    if (x1.changed) {
+      current = x1.text;
+      r01Fixed = true;
+    }
+    if (measureOpeningSentence(current).words > 30) {
+      const span = locateOpeningSentenceSpan(current);
+      if (span) {
+        const parts = splitSentenceAtBoundary(span.sentence, 30);
+        if (parts.length > 1) {
+          const next = replaceOpeningSentenceSpan(current, parts.join(" "));
+          if (measureOpeningSentence(next).words <= measureOpeningSentence(current).words) {
+            current = next;
+            r01Fixed = true;
+          }
+        }
+      }
+    }
+  }
+
+  const rawLines = current.split(/\r?\n/);
+  const outLines: string[] = [];
+  for (const rawLine of rawLines) {
+    const s = rawLine.trim();
+    if (!s || isNonProseLine(s) || isStandaloneAnchorLine(s)) {
+      outLines.push(rawLine);
+      continue;
+    }
+    const maskedTags: string[] = [];
+    const safe = rawLine
+      .replace(/\[Nguồn:[^\]]*\]/giu, (m) => {
+        const idx = maskedTags.length;
+        maskedTags.push(m);
+        return "\uE002R02TAG_" + idx + "\uE003";
+      })
+      .replace(/(\d)\.(\d)/g, "\uE004R02DEC_$1_$2\uE005");
+    const sents = safe.split(/(?<=[.!?…])\s+/);
+    const rebuilt: string[] = [];
+    let lineChanged = false;
+    for (const seg of sents) {
+      const restored = seg
+        .replace(/\uE004R02DEC_(\d)_(\d)\uE005/g, (_m, a, b) => a + "." + b)
+        .replace(/\uE002R02TAG_(\d+)\uE003/g, (_m, idx) => maskedTags[Number(idx)] ?? "");
+      if (countAuditWords(restored) > 60) {
+        const parts = splitSentenceAtBoundary(restored, 60);
+        if (parts.length > 1) {
+          rebuilt.push(parts.join(" "));
+          r02SplitCount += parts.length - 1;
+          lineChanged = true;
+          continue;
+        }
+      }
+      rebuilt.push(restored);
+    }
+    outLines.push(lineChanged ? rebuilt.join(" ") : rawLine);
+  }
+  current = outLines.join("\n");
+  return { text: current, changed: current !== (text || "").normalize("NFC"), r01Fixed, r02SplitCount };
+}
+
 function measureOpeningSentence(text: string): { words: number; preview: string } {
   const span = locateOpeningSentenceSpan(text);
   if (!span) return { words: 0, preview: "" };
@@ -1875,12 +2010,11 @@ export function buildStyleRetryAddendum(
     );
   }
   if (audit.omissionViolations.length > 0) {
-    const sampleOm = audit.omissionViolations
-      .slice(0, 6)
+    const allOm = audit.omissionViolations
       .map((o) => o.palace + ": thiếu " + o.missingItem)
       .join("; ");
     issues.push(
-      "- Cổng chống bỏ sót dữ kiện cứng (1.4) phát hiện thiếu: " + sampleOm + ". Bổ sung đầy đủ vào thân bài hoặc dòng Căn cứ (độ sáng ghi ngay sau tên sao trong dòng Căn cứ theo 4 mức thế mạnh/khá/trung bình/thế yếu; Can Chi ghi trong tiêu đề mục dạng Cung X (Can Chi); sao chính tinh thiếu thì nêu tên sao trong dòng Căn cứ của cung đó).",
+      "- Cổng chống bỏ sót dữ kiện cứng (1.4) phát hiện thiếu (" + audit.omissionViolations.length + " mục): " + allOm + ". Bổ sung đầy đủ nguyên văn từng mục thiếu vào thân bài hoặc dòng Căn cứ: ghi chính xác từ độ sáng 4 mức (thế mạnh / khá / trung bình / thế yếu) ngay sau tên sao và nêu đúng tên sao/cung; Can Chi ghi trong tiêu đề mục dạng Cung X (Can Chi).",
     );
   }
   if (audit.ch8ChecklistViolations.length > 0) {

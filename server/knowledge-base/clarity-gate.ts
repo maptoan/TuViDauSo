@@ -15,6 +15,38 @@ import {
 } from "../../src/lib/dossier-v3/cl-dictionaries.ts";
 import { countAuditWords } from "./verifier.ts";
 import { DOSSIER_V3_CHAPTER_MAP } from "../../src/lib/dossier-v3/chapter-map.ts";
+import { STAR_PALACE_TOKENS_VI } from "../../src/lib/dossier-v3/measure-spec.ts";
+
+const CAN_CU_LABEL_RE = /^(?:[-*•]\s*)?(?:\*\*)?Căn cứ(?:\s+ngắn)?(?:\*\*)?:/iu;
+const CAN_CU_META_WORDS = [
+  "sao", "cung", "thế mạnh", "khá", "trung bình", "thế yếu",
+  "miếu", "vượng", "đắc", "bình", "hãm",
+  "hóa lộc", "hóa quyền", "hóa khoa", "hóa kỵ", "tự hóa", "lưu hóa",
+  "lộc", "quyền", "khoa", "kỵ", "bản mệnh", "đại vận", "tiểu hạn", "lưu niên",
+  "đồng cung", "tam hợp", "xung chiếu", "giáp", "hội", "chiếu",
+  "tại", "ở", "gặp", "cùng", "và", "với", "của", "độ sáng",
+  "chính tinh", "phụ tinh", "bộ sao", "cụm sao",
+];
+
+function isStarPalaceListingOnly(text: string): boolean {
+  const nfc = text.normalize("NFC").trim();
+  if (!nfc) return false;
+  if (CAN_CU_LABEL_RE.test(nfc)) return true;
+  const hasStarOrPalace = STAR_PALACE_TOKENS_VI.some((tok) => hasWordMatch(nfc, tok));
+  if (!hasStarOrPalace) return false;
+  let stripped = nfc
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\([^)]*\)/g, " ");
+  for (const tok of STAR_PALACE_TOKENS_VI) {
+    stripped = stripped.replace(buildWordBoundRegex(escapeRegExpSafe(tok.normalize("NFC")), "giu"), " ");
+  }
+  for (const meta of CAN_CU_META_WORDS) {
+    stripped = stripped.replace(buildWordBoundRegex(escapeRegExpSafe(meta.normalize("NFC")), "giu"), " ");
+  }
+  stripped = stripped.replace(/[\d.,;:!?…\-–—•*()/]+/g, " ").trim();
+  const leftoverWords = stripped ? stripped.split(/\s+/u).filter(Boolean) : [];
+  return leftoverWords.length <= 2;
+}
 
 export type ClarityRuleId =
   | "CL-00"
@@ -357,6 +389,7 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
   const lines = mergeLoneLabelLines(nfcText.split(/\r?\n/));
   const result: ExtractedSentence[] = [];
   let paraBuf: string[] = [];
+  let inCanCuContinuation = false;
   let skipCanCuBlock = false;
 
   const flushPara = () => {
@@ -396,16 +429,33 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
     let s = raw.trim();
     if (!s) {
       skipCanCuBlock = false;
+      inCanCuContinuation = false;
       flushPara();
       continue;
     }
     if (skipCanCuBlock) {
       continue;
     }
-    if (/^(?:Căn cứ|Căn cứ ngắn):\s*$/iu.test(s)) {
+    if (/^(?:[-*•]\s*)?(?:\*\*)?Căn cứ(?:\s+ngắn)?(?:\*\*)?:\s*$/iu.test(s)) {
       flushPara();
       skipCanCuBlock = true;
+      inCanCuContinuation = false;
       continue;
+    }
+    if (CAN_CU_LABEL_RE.test(s)) {
+      flushPara();
+      inCanCuContinuation = true;
+      continue;
+    }
+    if (inCanCuContinuation) {
+      const hasModalLine = CL_MODAL_VERBS.some((m) => hasWordMatch(s, m));
+      const hasActionLine = CL_ACTION_VERBS.some((v) =>
+        buildWordBoundRegex("^" + escapeRegExpSafe(v.normalize("NFC")), "iu").test(s),
+      );
+      if (!hasModalLine && !hasActionLine && isStarPalaceListingOnly(s)) {
+        continue;
+      }
+      inCanCuContinuation = false;
     }
     if (
       /^#{1,6}\s/.test(s) ||
@@ -495,18 +545,24 @@ export function classifyAdvisorySentences(
   for (let i = 0; i < sentences.length; i += 1) {
     const item = sentences[i];
     const cleanStart = item.text.replace(/^(?:Khuyên|Tóm lại):\s*/iu, "").trim();
+    const hasModal = CL_MODAL_VERBS.some((m) => hasWordMatch(item.text, m));
+    const startsWithActionVerb = CL_ACTION_VERBS.some((v) =>
+      buildWordBoundRegex("^" + escapeRegExpSafe(v.normalize("NFC")), "iu").test(cleanStart),
+    );
+    if (CAN_CU_LABEL_RE.test(item.text) || CAN_CU_LABEL_RE.test(item.lineText)) {
+      continue;
+    }
+    if (!hasModal && !startsWithActionVerb && isStarPalaceListingOnly(item.text)) {
+      continue;
+    }
     let reason: AdvisorySentence["reason"] | null = null;
 
-    if (isAdvisorySection || item.isConclusionLine) {
-      reason = "section_or_prefix";
-    } else if (CL_MODAL_VERBS.some((m) => hasWordMatch(item.text, m))) {
+    if (hasModal) {
       reason = "modal";
-    } else if (
-      CL_ACTION_VERBS.some((v) =>
-        buildWordBoundRegex("^" + escapeRegExpSafe(v.normalize("NFC")), "iu").test(cleanStart),
-      )
-    ) {
+    } else if (startsWithActionVerb) {
       reason = "action_verb";
+    } else if (isAdvisorySection || item.isConclusionLine) {
+      reason = "section_or_prefix";
     }
 
     if (reason) {

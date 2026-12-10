@@ -1500,6 +1500,8 @@ export interface AuditStyleComparisonInput {
   expectedMaxWords?: number;
   firstHardViolations?: number;
   retryHardViolations?: number;
+  firstClarityHardCount?: number;
+  retryClarityHardCount?: number;
 }
 
 export interface AuditComparisonDecision {
@@ -1637,9 +1639,16 @@ export function chooseBetterAudit(
         ? (styleComparison.firstHardViolations ?? 0)
         : (styleComparison.retryHardViolations ?? 0);
 
+      const winnerClarityHard = winnerIsRetry
+        ? (styleComparison.retryClarityHardCount ?? 0)
+        : (styleComparison.firstClarityHardCount ?? 0);
+      const loserClarityHard = winnerIsRetry
+        ? (styleComparison.firstClarityHardCount ?? 0)
+        : (styleComparison.retryClarityHardCount ?? 0);
       const blockedByZeroCitations = winnerCites === 0 && loserCites > 0;
       const blockedByHardViolations = winnerHard > loserHard;
-      if (!blockedByZeroCitations && !blockedByHardViolations) {
+      const blockedByClarityViolations = winnerClarityHard > 0 && loserClarityHard === 0;
+      if (!blockedByZeroCitations && !blockedByHardViolations && !blockedByClarityViolations) {
         return {
           winner: winnerIsRetry ? 'retry' : 'first',
           reason: 'length_in_range',
@@ -1677,6 +1686,25 @@ export function chooseBetterAudit(
     };
   }
 
+  if (
+    styleComparison &&
+    typeof styleComparison.firstClarityHardCount === "number" &&
+    typeof styleComparison.retryClarityHardCount === "number"
+  ) {
+    const fCl = styleComparison.firstClarityHardCount;
+    const rCl = styleComparison.retryClarityHardCount;
+    if ((fCl === 0) !== (rCl === 0)) {
+      return {
+        winner: rCl === 0 ? "retry" : "first",
+        reason: rCl === 0 ? "better_style_score" : "tied",
+        firstCriticalCount: firstCriticalFlags.length,
+        retryCriticalCount: retryCriticalFlags.length,
+        firstWordCount,
+        retryWordCount,
+        newCriticalCodes,
+      };
+    }
+  }
   if (styleComparison) {
     const calcBandPenalty = (wc: number): number => {
       if (

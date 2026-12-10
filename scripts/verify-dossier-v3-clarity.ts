@@ -8,6 +8,7 @@ import {
 import {
   auditChapterStyle,
   measurePalaceOmissions,
+  repairR01R02Deterministic,
 } from "../server/knowledge-base/style-audit.ts";
 import { generateChart } from "../src/lib/ziwei/algorithm.ts";
 import {
@@ -341,6 +342,58 @@ runCheck("B6-fix5: starPalaceSentenceWordRatio gate for ch.7 (horizon_5y 0.16)",
   assert.equal(cleanAudit.passed, true, "Equivalent text with stars in Can cu must pass, got styleScore=" + cleanAudit.styleScore + " clarity=" + JSON.stringify(cleanAudit.clarityViolations) + " ch7R04=" + cleanAudit.ch7R04Count);
 });
 
+
+// 19. B6-fix7 Item A: Can cu + star-listing fragments excluded from advisory, real advisory without action verb still flagged
+runCheck("B6-fix7 Item A: Can cu fragments excluded in QC, real CL-03 advisory still flagged", () => {
+  const qcClean = [
+    "1. Tài chính: Cần giữ kỷ luật chi tiêu trong 6 tháng tới.",
+    "Căn cứ: Thiên Phủ thế mạnh tại Tài Bạch.",
+    "Thiên Tướng khá ở Quan Lộc; Hóa Lộc.",
+    "Khuyên: Lập ngân sách chi tiêu hàng tuần và đối chiếu sổ sách cuối tháng.",
+  ].join("\n");
+  const advClean = classifyAdvisorySentences(qcClean, { sectionId: "quick_conclusion" });
+  assert.equal(
+    advClean.some((a) => a.text.includes("Căn cứ") || a.text.includes("Thiên Tướng")),
+    false,
+    "Can cu and star-listing continuation must not be classified as advisory",
+  );
+  const lintClean = lintClarity(qcClean, { sectionId: "quick_conclusion" });
+  assert.equal(
+    lintClean.violations.filter((v) => v.rule === "CL-03").length,
+    0,
+    "QC sample with Can cu + star listing must have 0 CL-03 violations",
+  );
+
+  const qcWithBadAdvisory = [
+    "1. Tài chính: Đương số có nhiều lo lắng trong công việc.",
+    "Căn cứ: Thiên Phủ thế mạnh tại Tài Bạch.",
+    "Thiên Tướng khá ở Quan Lộc; Hóa Lộc.",
+    "Khuyên: Lập ngân sách chi tiêu hàng tuần và đối chiếu sổ sách cuối tháng.",
+  ].join("\n");
+  const lintBad = lintClarity(qcWithBadAdvisory, { sectionId: "quick_conclusion" });
+  const cl03Bad = lintBad.violations.filter((v) => v.rule === "CL-03");
+  assert.equal(cl03Bad.length, 1, "Real advisory lacking action verb must still trigger CL-03");
+  assert.ok(cl03Bad[0].sentence.includes("lo lắng"), "Flagged sentence must be the real advisory prose");
+});
+
+// 20. B6-fix7 Item C: Deterministic R-01/R-02 split preserves star fact tokens
+runCheck("B6-fix7 Item C: >60w sentence with star tokens splits below threshold and keeps fact tokens", () => {
+  const longOpening =
+    "Tổng quan lá số cho thấy cung Mệnh có Thiên Cơ khá cùng Hóa Lộc tạo nền tảng tư duy linh hoạt; đương số giữ nhịp làm việc ổn định trong giai đoạn 2026-2030.";
+  const longR02 =
+    "Trong giai đoạn đầu tư trung hạn, Thiên Phủ thế mạnh tại Tài Bạch kết hợp Thái Âm khá tại Điền Trạch giúp dòng tiền ổn định hơn qua từng quý; tuy nhiên đương số cần ghi sổ thu chi hàng tuần và đối chiếu hợp đồng trước ngày 15 mỗi tháng để tránh thất thoát [Nguồn: NH-STAR-012].";
+  const sample = longOpening + "\n\n" + longR02;
+  const beforeAudit = auditChapterStyle(sample, { sectionId: "chapter_overview", chapterMode: "overview" });
+  assert.ok(beforeAudit.r01Violations > 0 || beforeAudit.longSentenceCount > 0, "Sample must trigger R-01 or R-02 before repair");
+  const repaired = repairR01R02Deterministic(sample);
+  assert.equal(repaired.changed, true, "repairR01R02Deterministic must modify the sample");
+  const afterAudit = auditChapterStyle(repaired.text, { sectionId: "chapter_overview", chapterMode: "overview" });
+  assert.equal(afterAudit.r01Violations, 0, "R-01 must be 0 after deterministic repair");
+  assert.equal(afterAudit.longSentenceCount, 0, "R-02 must be 0 after deterministic repair");
+  for (const tok of ["Thiên Cơ", "khá", "Hóa Lộc", "Thiên Phủ", "thế mạnh", "Tài Bạch", "Thái Âm", "Điền Trạch", "[Nguồn: NH-STAR-012]"]) {
+    assert.ok(repaired.text.includes(tok), "Fact token must be preserved: " + tok);
+  }
+});
 console.log("\nSummary: " + passCount + " PASS, " + failCount + " FAIL");
 if (failCount > 0) {
   process.exit(1);

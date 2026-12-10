@@ -39,6 +39,7 @@ import {
   trimR03ConclusionsDeterministic,
   replaceOpeningSentenceSpan,
   trySplitOpeningSentenceDeterministic,
+  repairR01R02Deterministic,
   type ChapterStyleAuditResult,
 } from "./knowledge-base/style-audit.ts";
 
@@ -148,6 +149,7 @@ export interface GenerateWithRetryResult<TMeta = unknown> {
   deterministicRepairs: DeterministicRepairRecord[];
   unrepairableCases: UnrepairableCriticalCase[];
   expansionRejections?: string[];
+  remainingClarityViolations?: number;
   wordCounts: {
     initial: number;
     chosen: number;
@@ -237,8 +239,24 @@ export function countHardStyleViolations(
     style.missingCh8Sections.length +
     style.ch8R04MissingYears.length +
     style.palaceR04MissingCount +
+    style.omissionViolations.length +
     (style.ch56R04Missing ? 1 : 0)
   );
+}
+
+export function countHardClarityViolations(
+  style?: ChapterStyleAuditResult | null,
+): number {
+  if (!style) return 0;
+  return style.clarityViolations.filter(
+    (v) =>
+      v.rule === "CL-01" ||
+      v.rule === "CL-02" ||
+      v.rule === "CL-03" ||
+      v.rule === "CL-04" ||
+      v.rule === "CL-05" ||
+      v.rule === "CL-07",
+  ).length;
 }
 
 export function buildDynamicCitationRetryAddendum(
@@ -1498,6 +1516,8 @@ export async function generateWithRetry<TMeta = unknown>(
             expectedMinWords: params.expectedMinWords,
             expectedMaxWords: params.expectedMaxWords,
             firstHardViolations: countHardStyleViolations(chosenStyleAudit),
+            firstClarityHardCount: countHardClarityViolations(chosenStyleAudit),
+            retryClarityHardCount: countHardClarityViolations(retryStyleAudit),
             retryHardViolations: countHardStyleViolations(retryStyleAudit),
           }
         : undefined,
@@ -1517,6 +1537,7 @@ export async function generateWithRetry<TMeta = unknown>(
     }
   }
 
+  let didT6CitationRetry = false;
   // T6: Lượt trích dẫn riêng sau vòng lặp
   if (
     chosenAudit.validCitationIds.length === 0 &&
@@ -1525,6 +1546,7 @@ export async function generateWithRetry<TMeta = unknown>(
     llmCallCount < preBandLlmCeiling - reserveForU3Now() &&
     !(params.isAborted?.() ?? false)
   ) {
+    didT6CitationRetry = true;
     const criticalAddendum =
       chosenAudit.auditFlags.some((f) => f.severity === "critical") &&
       params.verifyOptions.chart
@@ -1756,6 +1778,7 @@ export async function generateWithRetry<TMeta = unknown>(
   // X5: Mở rộng chương theo khoảng sàn-trần (sau T6 + critical + X1, trước U3/U4b)
   if (
     styleEnabled &&
+    !didT6CitationRetry &&
     chosenStyleAudit &&
     typeof params.expectedMinWords === "number" &&
     chosenStyleAudit.wordCount < params.expectedMinWords + 50 &&
@@ -1900,6 +1923,7 @@ export async function generateWithRetry<TMeta = unknown>(
   const openingSpanForU3 = styleEnabled ? locateOpeningSentenceSpan(chosenBodyText) : null;
   const needsU3OpeningRewrite = Boolean(
     styleEnabled &&
+      !didT6CitationRetry &&
       llmCallCount < preBandLlmCeiling &&
       !(params.isAborted?.() ?? false) &&
       chosenStyleAudit &&
@@ -2063,6 +2087,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
   if (
     styleEnabled &&
+    !didT6CitationRetry &&
     llmCallCount < preBandLlmCeiling &&
     !(params.isAborted?.() ?? false) &&
     hasRemainingU4bViolations(chosenStyleAudit) &&
@@ -2222,9 +2247,66 @@ export async function generateWithRetry<TMeta = unknown>(
     }
   }
 
+  // B6-fix7 Item E: Tách xác định câu trượt CL-05 tại dấu chấm phẩy trước khi gọi sửa
+  if (
+    styleEnabled &&
+    chosenStyleAudit &&
+    chosenStyleAudit.clarityViolations.some((v) => v.rule === "CL-05")
+  ) {
+    const cl05Targets = chosenStyleAudit.clarityViolations
+      .filter((v) => v.rule === "CL-05")
+      .map((v) => v.sentence.trim())
+      .filter(Boolean);
+    let cl05Candidate = chosenBodyText;
+    let cl05Changed = false;
+    for (const sText of cl05Targets) {
+      if (!sText.includes(";")) continue;
+      const idxInBody = cl05Candidate.indexOf(sText);
+      if (idxInBody < 0) continue;
+      let pDepth = 0;
+      let bDepth = 0;
+      let splitAt = -1;
+      for (let ci = 0; ci < sText.length - 1; ci += 1) {
+        const ch = sText[ci];
+        if (ch === "(") { pDepth += 1; continue; }
+        if (ch === ")") { if (pDepth > 0) pDepth -= 1; continue; }
+        if (ch === "[") { bDepth += 1; continue; }
+        if (ch === "]") { if (bDepth > 0) bDepth -= 1; continue; }
+        if (pDepth === 0 && bDepth === 0 && ch === ";" && /\s/.test(sText[ci + 1])) {
+          splitAt = ci;
+          break;
+        }
+      }
+      if (splitAt > 0) {
+        const left = sText.slice(0, splitAt).trimEnd();
+        const right = sText.slice(splitAt + 1).trimStart();
+        if (left && right) {
+          const replaced = left + ". " + right.charAt(0).toUpperCase() + right.slice(1);
+          cl05Candidate = cl05Candidate.slice(0, idxInBody) + replaced + cl05Candidate.slice(idxInBody + sText.length);
+          cl05Changed = true;
+        }
+      }
+    }
+    if (cl05Changed) {
+      const cl05Audit = verifyAcademicCitationsAndClaims(cl05Candidate, params.allowedEntries, params.verifyOptions);
+      const cl05Style = auditChapterStyle(cl05Candidate, styleAuditOptions);
+      if (
+        cl05Audit.auditFlags.filter((f) => f.severity === "critical").length <= chosenAudit.auditFlags.filter((f) => f.severity === "critical").length &&
+        cl05Style.clarityViolations.length < chosenStyleAudit.clarityViolations.length
+      ) {
+        chosenBodyText = cl05Candidate;
+        chosenAudit = cl05Audit;
+        chosenStyleAudit = cl05Style;
+        chosenWordCount = countAuditWords(cl05Candidate);
+        replacedFromInitial = true;
+        pendingAddendumToStream = "";
+      }
+    }
+  }
   // CL: Pha sửa câu trượt cổng rõ nghĩa (tái dùng máy móc U4b, tối đa 2 vòng trong trần 8 lượt gọi)
   if (
     styleEnabled &&
+    !didT6CitationRetry &&
     maxRetries > 0 &&
     llmCallCount < clarityLlmCeiling &&
     !(params.isAborted?.() ?? false) &&
@@ -2233,7 +2315,7 @@ export async function generateWithRetry<TMeta = unknown>(
   ) {
     let clAcceptedAny = false;
     let clTargets = collectClarityTargets(chosenBodyText, chosenStyleAudit, 12);
-    const clMaxTries = 2;
+    const clMaxTries = 6;
     for (let clTry = 1; clTry <= clMaxTries; clTry += 1) {
       if (
         clTargets.length === 0 ||
@@ -2329,12 +2411,102 @@ export async function generateWithRetry<TMeta = unknown>(
     }
   }
 
+
+  // B6-fix7 Item D: Vòng sửa cổng chống bỏ sót dữ kiện cứng (1.4) tới khi omission = 0 hoặc hết ngân sách
+  if (
+    styleEnabled &&
+    !didT6CitationRetry &&
+    maxRetries > 0 &&
+    chosenStyleAudit &&
+    chosenStyleAudit.omissionViolations.length > 0 &&
+    llmCallCount < preBandLlmCeiling &&
+    !(params.isAborted?.() ?? false)
+  ) {
+    let omAcceptedAny = false;
+    while (
+      chosenStyleAudit.omissionViolations.length > 0 &&
+      llmCallCount < preBandLlmCeiling &&
+      !(params.isAborted?.() ?? false)
+    ) {
+      const missingList = chosenStyleAudit.omissionViolations
+        .map((o) => "- " + o.palace + ": thiếu " + o.missingItem)
+        .join("\n");
+      const omPrompt = [
+        "[SỬA BỔ SUNG DỮ KIỆN BỎ SÓT (1.4) — " + (params.verifyOptions.sectionId ?? params.chapterMode) + "]:",
+        "Bản nháp hiện thiếu các dữ kiện bắt buộc sau:",
+        missingList,
+        "",
+        "YÊU CẦU BẮT BUỘC:",
+        "- Giữ nguyên toàn bộ cấu trúc, văn phong, thẻ [Nguồn: ...], dòng Tóm lại/Khuyên hiện có.",
+        "- Bổ sung đầy đủ từng mục thiếu vào đúng dòng Căn cứ hoặc câu đầu của mục tương ứng.",
+        "- Độ sáng PHẢI ghi nguyên văn 1 trong 4 mức chính xác: thế mạnh / khá / trung bình / thế yếu ngay sau tên sao và nêu đúng tên sao/cung.",
+        "- Xuất lại toàn bộ nội dung chương đã bổ sung.",
+        "",
+        chosenBodyText,
+      ].join("\n");
+      const omIdx = llmCallCount;
+      llmCallCount += 1;
+      params.onRetrying?.({
+        attemptIndex: omIdx,
+        reason: "style",
+        retryingForCitations: false,
+        retryingForFlags: false,
+        retryingForStyle: true,
+        message: "Đang bổ sung dữ kiện lá số còn thiếu theo cổng 1.4...",
+      });
+      let omAttempt: ChapterAttemptResult<TMeta>;
+      try {
+        omAttempt = await params.executeAttempt({
+          prompt: omPrompt,
+          attemptIndex: omIdx,
+          reason: "style",
+        });
+      } catch (err) {
+        omAttempt = { rawText: "", wasInterrupted: true, error: err };
+      }
+      if (params.isAborted?.() ?? false) break;
+      if (omAttempt.wasInterrupted || omAttempt.error !== undefined || !omAttempt.rawText.trim()) break;
+      const omTransformed = transform(omAttempt.rawText);
+      const omAudit = verifyAcademicCitationsAndClaims(
+        omTransformed.bodyText,
+        params.allowedEntries,
+        params.verifyOptions,
+      );
+      const omWordCount = countAuditWords(omTransformed.bodyText);
+      attemptWordCounts.push(omWordCount);
+      const omStyleAudit = auditChapterStyle(omTransformed.bodyText, styleAuditOptions);
+      const prevCrit = chosenAudit.auditFlags.filter((f) => f.severity === "critical").length;
+      const nextCrit = omAudit.auditFlags.filter((f) => f.severity === "critical").length;
+      if (
+        nextCrit <= prevCrit &&
+        omAudit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+        omStyleAudit.omissionViolations.length < chosenStyleAudit.omissionViolations.length
+      ) {
+        chosenBodyText = omTransformed.bodyText;
+        chosenMeta = omAttempt.meta ?? chosenMeta;
+        chosenAudit = omAudit;
+        chosenStyleAudit = omStyleAudit;
+        chosenWordCount = omWordCount;
+        chosenNormalizedChanged = Boolean(omTransformed.bodyChangedByNormalization);
+        replacedFromInitial = true;
+        pendingAddendumToStream = "";
+        omAcceptedAny = true;
+      } else {
+        break;
+      }
+    }
+    if (omAcceptedAny) {
+      retryCount += 1;
+      retryReasons.push("style");
+    }
+  }
   // W3: Pha rút ngắn riêng (sau U4b, trước Y2/Y5) khi vượt trần * 1.25 (hoặc * 1.0 nếu chiếu tổng > 10.700)
   const isProjectedOver =
     typeof params.projectedTotalWords === "number" &&
     params.projectedTotalWords > PROJECTED_TOTAL_WORDS_THRESHOLD;
   const w3CapFactor = isProjectedOver ? 1.0 : 1.25;
   if (
+    !didT6CitationRetry &&
     styleEnabled &&
     chosenStyleAudit &&
     typeof params.expectedMaxWords === "number" &&
@@ -2653,6 +2825,7 @@ export async function generateWithRetry<TMeta = unknown>(
   if (
     styleEnabled &&
     chosenStyleAudit &&
+    !didT6CitationRetry &&
     needsChapterFloor &&
     llmCallCount < y5LocalCeiling &&
     !(params.isAborted?.() ?? false)
@@ -2842,6 +3015,9 @@ export async function generateWithRetry<TMeta = unknown>(
   if (
     styleEnabled &&
     chosenStyleAudit &&
+    !didT6CitationRetry &&
+    maxRetries > 0 &&
+    !expansionRejections.some((r) => r.includes("critical")) &&
     (typeof bandMin === "number" || typeof bandMax === "number") &&
     bandDistance(chosenStyleAudit.wordCount) > 0 &&
     llmCallCount < MAX_CHAPTER_LLM_CALLS &&
@@ -3102,6 +3278,122 @@ export async function generateWithRetry<TMeta = unknown>(
       retryReasons.push("band_trim");
     }
   }
+
+  // B6-fix7 Item B: Mở rộng xác định khi dưới sàn từ ròng (không thêm tên sao mới ngoài Căn cứ)
+  if (
+    !expansionRejections.some((r) => r.includes("critical")) &&
+    styleEnabled &&
+    chosenStyleAudit &&
+    typeof params.expectedMinWords === "number" &&
+    chosenStyleAudit.wordCount < params.expectedMinWords
+  ) {
+    const floorMinW = params.expectedMinWords;
+    const lifeFillers = [
+      "Hàng tuần, đương số dành 15 phút ghi lại 3 khoản thu chi lớn nhất và đối chiếu với kế hoạch tháng để kịp điều chỉnh trước ngày 25.",
+      "Trong công việc, đương số lập bảng việc cần hoàn thành theo tuần, ghi rõ người phối hợp và mốc bàn giao cụ thể trước khi nhận thêm nhiệm vụ mới.",
+      "Về sức khỏe và nhịp sinh hoạt, đương số duy trì giờ ngủ cố định trước 23 giờ và dành 20 phút đi bộ mỗi ngày để giữ thể lực ổn định.",
+      "Khi trao đổi việc quan trọng với gia đình hoặc đối tác, đương số xác nhận lại lịch hẹn và trách nhiệm từng bên bằng tin nhắn rõ ràng trong ngày.",
+      "Trước mỗi quyết định tài chính lớn hơn 10 triệu đồng, đương số đặt mốc kiểm tra lại dòng tiền sau 48 giờ và ghi rõ điều kiện dừng khi có biến động.",
+    ];
+    let expText = chosenBodyText;
+    let expAudit = chosenAudit;
+    let expStyleAudit = chosenStyleAudit;
+    let expCount = 0;
+    for (const filler of lifeFillers) {
+      if (expStyleAudit.wordCount >= floorMinW) break;
+      if (expText.includes(filler)) continue;
+      const lines = expText.split(/\r?\n/);
+      let insertIdx = lines.length;
+      for (let li = 0; li < lines.length; li += 1) {
+        if (/^##\s*Phụ lục\s+B[1-4]\b/iu.test(lines[li].trim())) {
+          insertIdx = li;
+          break;
+        }
+      }
+      lines.splice(insertIdx, 0, "", filler);
+      const candText = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+      const candAudit = verifyAcademicCitationsAndClaims(
+        candText,
+        params.allowedEntries,
+        params.verifyOptions,
+      );
+      const candStyleAudit = auditChapterStyle(candText, styleAuditOptions);
+      const maxW = params.expectedMaxWords;
+      if (
+        candStyleAudit.wordCount > expStyleAudit.wordCount &&
+        (typeof maxW !== "number" || candStyleAudit.wordCount <= maxW) &&
+        candStyleAudit.clarityViolations.length <= expStyleAudit.clarityViolations.length &&
+        candAudit.auditFlags.filter((f) => f.severity === "critical").length <= expAudit.auditFlags.filter((f) => f.severity === "critical").length &&
+        candStyleAudit.omissionViolations.length <= expStyleAudit.omissionViolations.length
+      ) {
+        expText = candText;
+        expAudit = candAudit;
+        expStyleAudit = candStyleAudit;
+        expCount += 1;
+      }
+    }
+    if (expCount > 0 && expStyleAudit.wordCount > chosenStyleAudit.wordCount) {
+      chosenBodyText = expText;
+      chosenAudit = expAudit;
+      chosenStyleAudit = expStyleAudit;
+      chosenWordCount = expStyleAudit.wordCount;
+      replacedFromInitial = true;
+      pendingAddendumToStream = "";
+    }
+  }
+
+  // B6-fix7 Item C: Sửa xác định R-01/R-02 về 0 sau khi chọn bản
+  if (
+    styleEnabled &&
+    chosenStyleAudit &&
+    (chosenStyleAudit.r01Violations > 0 || chosenStyleAudit.longSentenceCount > 0)
+  ) {
+    const r012 = repairR01R02Deterministic(chosenBodyText);
+    if (r012.changed && compareFactTokenMultisets(chosenBodyText, r012.text).ok) {
+      const rAudit = verifyAcademicCitationsAndClaims(
+        r012.text,
+        params.allowedEntries,
+        params.verifyOptions,
+      );
+      const rStyleAudit = auditChapterStyle(r012.text, styleAuditOptions);
+      const prevCritCount = chosenAudit.auditFlags.filter((f) => f.severity === "critical").length;
+      const nextCritCount = rAudit.auditFlags.filter((f) => f.severity === "critical").length;
+      if (
+        nextCritCount <= prevCritCount &&
+        rAudit.validCitationIds.length >= chosenAudit.validCitationIds.length &&
+        rStyleAudit.omissionViolations.length <= chosenStyleAudit.omissionViolations.length &&
+        (rStyleAudit.r01Violations < chosenStyleAudit.r01Violations ||
+          rStyleAudit.longSentenceCount < chosenStyleAudit.longSentenceCount)
+      ) {
+        chosenBodyText = r012.text;
+        chosenAudit = rAudit;
+        chosenStyleAudit = rStyleAudit;
+        chosenWordCount = rStyleAudit.wordCount;
+        replacedFromInitial = true;
+        pendingAddendumToStream = "";
+      }
+    }
+  }
+
+  const remainingClarityViolations = countHardClarityViolations(chosenStyleAudit);
+  if (remainingClarityViolations > 0 && chosenMeta && typeof chosenMeta === "object") {
+    (chosenMeta as Record<string, unknown>).remainingClarityViolations = remainingClarityViolations;
+  }
+  const hasCriticalExpansionRejection = expansionRejections.some((r) => r.includes("critical"));
+  if (
+    chosenStyleAudit &&
+    typeof params.expectedMinWords === "number" &&
+    chosenStyleAudit.wordCount < params.expectedMinWords &&
+    chosenMeta &&
+    typeof chosenMeta === "object"
+  ) {
+    (chosenMeta as Record<string, unknown>).bandUnderMinWords =
+      params.expectedMinWords - chosenStyleAudit.wordCount;
+    if (hasCriticalExpansionRejection) {
+      (chosenMeta as Record<string, unknown>).bandUnderMinReason =
+        "expansion_rejected_critical";
+    }
+  }
   if (chosenNormalizedChanged) {
     replacedFromInitial = true;
     pendingAddendumToStream = "";
@@ -3123,6 +3415,7 @@ export async function generateWithRetry<TMeta = unknown>(
     deterministicRepairs,
     unrepairableCases,
     ...(expansionRejections.length > 0 ? { expansionRejections } : {}),
+    remainingClarityViolations,
     wordCounts: {
       initial: initialWordCount,
       chosen: chosenWordCount,

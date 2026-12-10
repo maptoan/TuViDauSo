@@ -490,11 +490,9 @@ function buildCanCuSyntaxRuleLine(): string {
     CAN_CU_PREFIX +
     "\" cuối mỗi mục: tối đa " +
     CAN_CU_MAX_WORDS +
-    " từ, gồm " +
-    CAN_CU_SYNTAX_SPEC.requiredComponents.join("; ") +
-    " (độ sáng 4 mức: " +
+    " từ, chỉ liệt kê sao/cung thật sự được trích trong mục đó kèm độ sáng 4 mức (" +
     BRIGHTNESS_4_LEVELS.join(" / ") +
-    ")."
+    ") và Hóa bản mệnh nếu có; bỏ liệt kê sao phụ không được trích. Vẫn giữ ít nhất 1 sao/cung thật và đủ dữ kiện cứng bắt buộc của cổng bỏ sót (khi xung đột, ưu tiên giữ dữ kiện bắt buộc, chỉ cắt liệt kê thừa)."
   );
 }
 
@@ -547,7 +545,7 @@ export function buildStrictPeriodAiPrompt(
     "   - Khối Tứ Hóa xác định của kỳ hạn là dữ kiện tham chiếu cho Phụ lục B2, KHÔNG đếm vào số từ chương và KHÔNG yêu cầu chép đủ 4 Hóa vào thân bài.",
     "4. KHUNG V3 & ĐỘ DÀI KỲ HẠN (NEO NĂM ĐỘNG " + dyn.currentYear + "/" + dyn.nextYear + ", GIAI ĐOẠN " + dyn.horizonStartYear + "–" + dyn.horizonEndYear + "):",
     "   - Thân bài nói đời sống trước; tên sao/cung không rải tràn trong đoạn văn xuôi. Thân bài mỗi năm dùng tối đa " + CAN_CU_NGAN_MAX_SENTENCES + " câu \"" + CAN_CU_NGAN_PREFIX + "\" nêu Hóa chi phối (Kỵ, hoặc Song Lộc/Song Kỵ khi có cờ xung hợp); 4 Hóa đầy đủ nằm ở Phụ lục B2.",
-    "   - Kỷ luật tỉ lệ: văn xuôi mỗi mục tối đa 1 câu nhắc tên sao (câu vì-sao), mọi nhắc sao/cung còn lại dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\") cuối mục.",
+    "   - Kỷ luật tỉ lệ: tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn chứa tên sao cho mỗi mục; các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình), mọi chi tiết sao/độ sáng/Hóa còn lại dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\") cuối mục (tối đa " + CAN_CU_MAX_WORDS + " từ/khối).",
     "   - Độ dài mục tiêu thân bài: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
     "   - Ngôi xưng duy nhất là \"đương số\", CẤM dùng \"bạn\" (trừ \"bạn bè\"). Câu mở đầu <= 25 từ, mở bằng kết luận (Đúng: \"Năm " + dyn.currentYear + " mở trục...\" | Sai: \"Xét về tổng quan năm " + dyn.currentYear + " thì...\").",
     "   - Dùng \"sao tốt / sao xấu\"; độ sáng dùng 4 mức (" + BRIGHTNESS_4_LEVELS.join(" / ") + "); giữ Can Chi định danh cung (ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi \"Năm YYYY (tuổi âm)\", KHÔNG ghi can năm; không in thô nhãn [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...] ra văn xuôi; \"tự hóa\" chỉ dùng dạng chuẩn (<Sao> tự hóa <Hóa>, nêu cung).",
@@ -948,7 +946,7 @@ export function buildStrictDossierSectionPrompt(
       "4. KHUNG V3 & ĐỘ DÀI NHÓM CUNG (" + sectionId + "):",
       "   - Độ dài mục tiêu toàn chương: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
       "   - Mỗi mục theo đề mục đánh số dạng \"N. Cung <Tên Cung> (<Can Chi>): <Tóm ý đời sống>\" cho các cung: " + (sectionCtx.palaceNamesVi ?? []).join(", ") + "." + coreGroupingNote,
-      "   - Thân bài nói đời sống trước; KHÔNG rải tên sao/cung tràn lan trong đoạn văn xuôi. Dồn tên sao/cung, độ sáng 4 mức và Hóa/tự hóa vào 1 dòng \"" + CAN_CU_PREFIX + "\" ở cuối mỗi mục. " + canCuRule,
+      "   - Thân bài nói đời sống trước; tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn, các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình). Dồn sao/cung được trích, độ sáng 4 mức và Hóa bản mệnh vào 1 dòng \"" + CAN_CU_PREFIX + "\" cuối mỗi mục. " + canCuRule,
       "   - Kết mỗi mục bằng đúng 1 dòng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ), nêu hành động cụ thể.",
       "   - Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ \"Lưu … (trùng …)\", không viết tắt thành \"cung Mệnh\".",
       "   - Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp, viết thành câu thường, bỏ nhãn [Tứ Hóa Đại Hạn Kỳ…]; dòng Kỳ Đại Hạn hiện tại chỉ viết 1 lần ở đúng chương cung Đại Hạn hiện tại, dòng Kỳ Đại Hạn kế tiếp chỉ viết 1 lần ở đúng chương cung Đại Hạn kế tiếp, ch.1 và Kết Luận Nhanh không viết dòng Kỳ; các kỳ khác KHÔNG viết vào thân bài (đã có ở Phụ lục). Mọi đoạn phi tinh của 12 cung BỎ hoàn toàn; CẤM dùng \"Phi Tinh\"/\"phi tinh\" trong văn xuôi." + familyGenderRule,
@@ -1002,7 +1000,7 @@ export function buildStrictDossierSectionPrompt(
     sectionRules,
     "5. VĂN PHONG & THUẬT NGỮ V3:",
     "   - Ngôi xưng duy nhất là \"đương số\", CẤM dùng \"bạn\" (trừ \"bạn bè\"). Câu mở đầu chương <= 25 từ, mở bằng kết luận. Thân bài nói đời sống trước; tên sao/cung dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\" với khối năm).",
-    "   - Kỷ luật tỉ lệ: văn xuôi mỗi mục tối đa 1 câu nhắc tên sao (câu vì-sao), mọi nhắc sao/cung còn lại dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\" với khối năm) cuối mục.",
+    "   - Kỷ luật tỉ lệ: tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn chứa tên sao cho mỗi mục; các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình), chi tiết sao/độ sáng/Hóa dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\" với khối năm) cuối mục (tối đa " + CAN_CU_MAX_WORDS + " từ/khối).",
     "   - Dùng \"sao tốt / sao xấu\"; độ sáng dùng chuẩn 4 mức (" + BRIGHTNESS_4_LEVELS.join(" / ") + "); cách cục dùng 1 tên duy nhất.",
     "6. " + clGuidance,
     "7. KỶ LUẬT TRÍCH DẪN NGUỒN HỌC THUẬT (LỚP 1 & LỚP 3):",

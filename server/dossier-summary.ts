@@ -156,16 +156,15 @@ export function buildDossierSummaryPrompt(params: {
 }): { systemInstruction: string; prompt: string; minWords: number; maxWords: number } {
   const chartSummary = formatChartSummaryVi(params.chart);
   const clGuidance = buildSummaryClGuidance();
+  const canCuWordLimit = params.kind === "qc" ? 12 : CAN_CU_MAX_WORDS;
   const canCuRule =
-    'Dòng "' +
+    "Dòng \"" +
     CAN_CU_PREFIX +
-    '" (nếu viện dẫn sao/cung): tối đa ' +
-    CAN_CU_MAX_WORDS +
-    ' từ, gồm ' +
-    CAN_CU_SYNTAX_SPEC.requiredComponents.join('; ') +
-    ' (độ sáng 4 mức: ' +
-    BRIGHTNESS_4_LEVELS.join(' / ') +
-    ').';
+    "\" (nếu viện dẫn sao/cung): tối đa " +
+    canCuWordLimit +
+    " từ, chỉ liệt kê sao/cung thật sự được trích trong mục đó kèm độ sáng 4 mức (" +
+    BRIGHTNESS_4_LEVELS.join(" / ") +
+    ") và Hóa bản mệnh nếu có; bỏ sao phụ không được trích, giữ ít nhất 1 sao/cung thật và đủ dữ kiện cứng bắt buộc.";
 
   const band =
     params.kind === 'qc'
@@ -180,12 +179,12 @@ export function buildDossierSummaryPrompt(params: {
   const modeRules =
     params.kind === 'qc'
       ? [
-          '1. ĐỘ DÀI MỤC TIÊU: ' + band.min + '–' + band.max + ' từ (trọng tâm ' + band.mid + ' từ).',
-          '2. KHÔNG KHẲNG ĐỊNH KỸ THUẬT MỚI: Chỉ tổng hợp, cô đọng lại các kết luận, sao, cung, Tứ Hóa và nhận định ĐÃ CÓ trong 8 chương nguồn bên dưới. CẤM tự suy diễn thêm sao, cung hoặc luận điểm kỹ thuật mới chưa xuất hiện ở chương nguồn.',
-          '3. TRÍCH DẪN KẾ THỪA: Nếu giữ lại luận điểm có mã nguồn [Nguồn: ...] hoặc [KB:...] từ chương nguồn thì kế thừa đúng mã đó, tuyệt đối không bịa mã mới.',
-          '4. KỲ MỨC 0: KHÔNG viết dòng Kỳ Đại Hạn, nhãn [Tứ Hóa Đại Hạn Kỳ...] hay nhãn Kỳ/Đại Hạn dạng "Kỳ ..." trong Kết Luận Nhanh (nêu năm và tuổi cụ thể thay cho nhãn kỳ).',
-          '6. ĐỊNH DẠNG CĂN CỨ: Dòng Căn cứ viết trọn trên một dòng bắt đầu bằng "Căn cứ:", không xuống dòng giữa chừng.',
-          '5. CẤU TRÚC: Trình bày theo các đề mục đánh số "N. <Trọng tâm>: ...", nói đời sống trước, kết mỗi mục bằng "Tóm lại:" hoặc "Khuyên:" (<= 40 từ). ' + canCuRule,
+          "1. ĐỘ DÀI MỤC TIÊU: " + band.min + "–" + band.max + " từ (trần 450 từ ròng là CỨNG, trọng tâm " + band.mid + " từ). Văn xuôi mỗi mục tối đa 120 từ; Căn cứ mỗi mục tối đa 12 từ.",
+          "2. KHÔNG KHẲNG ĐỊNH KỸ THUẬT MỚI: Chỉ tổng hợp, cô đọng lại các kết luận, sao, cung, Tứ Hóa và nhận định ĐÃ CÓ trong 8 chương nguồn bên dưới. CẤM tự suy diễn thêm sao, cung hoặc luận điểm kỹ thuật mới chưa xuất hiện ở chương nguồn.",
+          "3. TRÍCH DẪN KẾ THỪA: Nếu giữ lại luận điểm có mã nguồn [Nguồn: ...] hoặc [KB:...] từ chương nguồn thì kế thừa đúng mã đó, tuyệt đối không bịa mã mới.",
+          "4. KỲ MỨC 0: KHÔNG viết dòng Kỳ Đại Hạn, nhãn [Tứ Hóa Đại Hạn Kỳ...] hay nhãn Kỳ/Đại Hạn dạng \"Kỳ ...\" trong Kết Luận Nhanh (nêu năm và tuổi cụ thể thay cho nhãn kỳ).",
+          "5. CẤU TRÚC & TỈ LỆ SAO/CUNG: Trình bày theo các đề mục đánh số \"N. <Trọng tâm>: ...\", tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn, các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình), kết mỗi mục bằng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ). " + canCuRule,
+          "6. ĐỊNH DẠNG CĂN CỨ: Dòng Căn cứ viết trọn trên một dòng bắt đầu bằng \"Căn cứ:\", không xuống dòng giữa chừng.",
         ].join("\n")
       : [
           '1. ĐỘ DÀI MỤC TIÊU: ' + band.min + '–' + band.max + ' từ (trọng tâm ' + band.mid + ' từ).',
@@ -584,8 +583,7 @@ export async function convergeDossierSummaryBand(params: {
         (/^\d+\.\s+/.test(trimmed) && trimmed.split(/\s+/).length <= 10 && ![".", "!", "?", "…"].includes(trimmed.slice(-1))) ||
         /^\*\*[^*\n]+\*\*:?\s*$/u.test(trimmed) ||
         /^\|/.test(trimmed) ||
-        /^(?:Căn cứ|Căn cứ ngắn|Tóm lại|Khuyên):/iu.test(trimmed) ||
-        /^(?:[-*•]|\d+\.)\s+/.test(trimmed);
+        /^(?:Căn cứ|Căn cứ ngắn|Tóm lại|Khuyên):/iu.test(trimmed) ;
       if (isExcludedLine) {
         lineSentences.push(null);
         continue;
@@ -610,6 +608,7 @@ export async function convergeDossierSummaryBand(params: {
       lineSentences.push(sents);
       for (let si = 0; si < sents.length; si += 1) {
         const s = sents[si];
+        if (/^(?:[-*•]|\d+\.)\s+/.test(trimmed) && si === 0) continue;
         if (/\[(?:Nguồn|KB):/iu.test(s)) continue;
         if (/\d/.test(s)) continue;
         starPalaceRe.lastIndex = 0;
