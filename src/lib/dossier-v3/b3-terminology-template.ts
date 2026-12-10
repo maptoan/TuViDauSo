@@ -1,6 +1,6 @@
 /**
  * Mẫu thuật ngữ đời sống cố định cho Phụ lục B3 (Gói B-4).
- * LƯU Ý: Mẫu này chờ Saint duyệt ở B-4, chưa khóa.
+ * Saint đã duyệt và khóa ngày 10/12/2026.
  * Không nhúng mẫu này vào nơi khác ngoài builder/endpoint B3.
  */
 
@@ -10,16 +10,16 @@ export interface B3TerminologyEntry {
 }
 
 export interface B3TerminologyTemplate {
-  status: "pending-saint-approval";
+  status: "approved";
   version: string;
   noteVi: string;
   entries: readonly B3TerminologyEntry[];
 }
 
 export const B3_TERMINOLOGY_TEMPLATE: B3TerminologyTemplate = {
-  status: "pending-saint-approval",
-  version: "b4-draft-v1",
-  noteVi: "Mẫu thuật ngữ B3 đang chờ Saint duyệt ở gói B-4, chưa khóa.",
+  status: "approved",
+  version: "b4-approved-v1",
+  noteVi: "Mẫu thuật ngữ B3 đã được Saint duyệt và khóa ngày 10/12/2026.",
   entries: [
     {
       term: "Cung",

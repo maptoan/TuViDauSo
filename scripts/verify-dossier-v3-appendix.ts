@@ -170,8 +170,8 @@ check("B2 tính lại độc lập 10 năm trên lá Nguyễn Văn An (2026–20
   verifyB2Independent("An 1995", an1995, 2026);
 });
 
-check("B3 template status = pending-saint-approval và examples đủ loại", () => {
-  assert.equal(B3_TERMINOLOGY_TEMPLATE.status, "pending-saint-approval");
+check("B3 template status = approved (Saint khóa 10/12/2026) và examples đủ loại", () => {
+  assert.equal(B3_TERMINOLOGY_TEMPLATE.status, "approved");
   assert.ok(B3_TERMINOLOGY_TEMPLATE.entries.length >= 8);
 
   for (const [label, chart] of [
