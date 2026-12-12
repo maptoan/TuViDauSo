@@ -37,6 +37,8 @@ export interface SummaryAuditResult {
   kyViolations: number;
   r03Violations?: number;
   checklistViolations: number;
+  vagueConclusionCount?: number;
+  vagueConclusionLines?: string[];
 }
 
 export interface StoredQuickConclusionState {

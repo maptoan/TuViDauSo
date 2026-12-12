@@ -257,6 +257,50 @@ check("5. Validation endpoint summary trả 400 khi thiếu chương nguồn, ok
   assert.equal(validChecklist.ok, true);
 });
 
+check("6. C-1 pre-check: thiếu dữ kiện báo lỗi lộ kèm missingFields, không điền mặc định", () => {
+  const eightChapters = DOSSIER_CHAPTER_SPECS.map((s) => ({
+    id: s.id,
+    text: "Nội dung chương " + s.id,
+  }));
+  const brokenChart = JSON.parse(JSON.stringify(sampleChart)) as typeof sampleChart;
+  delete (brokenChart as { birthInfo?: unknown }).birthInfo;
+  (brokenChart.lunarInfo as { lunarMonth: number }).lunarMonth = 0;
+  (brokenChart.palaces[0] as { stars?: unknown }).stars = undefined;
+  const broken = validateDossierSummaryInput({
+    chart: brokenChart,
+    kind: "qc",
+    chapters: eightChapters,
+  });
+  assert.equal(broken.ok, false);
+  if (!broken.ok) {
+    assert.ok(broken.missingFields?.includes("chart.birthInfo"), "missing birthInfo listed");
+    assert.ok(broken.missingFields?.includes("chart.lunarInfo.lunarMonth"), "missing lunarMonth listed");
+    assert.ok(broken.missingFields?.includes("chart.palaces[0].stars"), "missing palace stars listed");
+    assert.ok(broken.message.includes("chart.birthInfo"), "message exposes missing fields");
+  }
+  const duplicate = validateDossierSummaryInput({
+    chart: sampleChart,
+    kind: "qc",
+    chapters: [...eightChapters, { id: eightChapters[0].id, text: "Nội dung xung đột khác hẳn." }],
+  });
+  assert.equal(duplicate.ok, false);
+  if (!duplicate.ok) {
+    assert.ok(
+      duplicate.missingFields?.some((f) => f.endsWith(".duplicate")),
+      "duplicate conflicting chapter listed",
+    );
+  }
+  const missingChapter = validateDossierSummaryInput({
+    chart: sampleChart,
+    kind: "checklist",
+    chapters: eightChapters.slice(0, 6),
+  });
+  assert.equal(missingChapter.ok, false);
+  if (!missingChapter.ok) {
+    assert.ok(missingChapter.missingFields?.includes("chapters.horizon_5y"), "missing chapter field listed");
+  }
+});
+
 if (failures > 0) {
   console.error("SUMMARY: " + failures + " check(s) FAILED");
   process.exit(1);

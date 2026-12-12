@@ -42,7 +42,7 @@ import { splitCl05Deterministic } from "../src/lib/dossier-v3/cl-repair.ts";
 import { normalizeChapterBody, normalizeTerminologyR05 } from "../src/lib/ziwei/chapter-normalize.ts";
 import { LIFE_FILLER_POOL, PALACE_R03_SAFE_TEMPLATES, PALACE_R04_LIFE_CLAUSE, applyDeterministicLifeFillers, applyPostX1OpeningSplitGuard, applyRatioU4bItems, compactCanCuDeterministic, ensureCh56R04Deterministic, ensureCh7R04Deterministic, ensurePalaceR04Deterministic, generateWithRetry, hasPeriodContentBudget, mergeDuplicatePalaceSections, normalizePalaceConclusionMarkers, normalizePalaceHeadingsInTransform, normalizePeriodHorizonHeadings, repairPalaceCompletenessTier1, repairR03Deterministic, repairR03MissingConclusionsMoveOrInsert, rewriteRatioSentenceDeterministicFallback, runSentenceSplitShortenDeltaPass, shortenPureStarListingDeterministic, splitDaXianSentencesDeterministic, splitGeneralLifeVerbOrCommaDeterministic, splitInlineCanCuToOwnLine, splitLongParagraphsDeterministic, splitOverviewPeriodHorizonSubtitleLine, splitStarCausalSentencesDeterministic, stripExcessKyListingDeterministic, stripLeakedLiuNianLinesOutsidePin, stripNumberedHeadingPrefixForRatio, trimChapterToMaxWordsDeterministic, validateAndApplySingleRatioItem } from "../server/chapter-retry.ts";
 import { verifyAcademicCitationsAndClaims } from "../server/knowledge-base/verifier.ts";
-import { applySummaryRatioFiller, auditDossierSummaryText, convergeDossierSummaryBand, splitOrRewriteQcPalaceHeadingFragments, stripQcNumberedPrefix } from "../server/dossier-summary.ts";
+import { applyConclusionSourceReuse, applySummaryRatioFiller, auditDossierSummaryText, buildDossierSummaryPrompt, convergeDossierSummaryBand, createConclusionReuseState, findVagueConclusionLines, isVagueConclusionLine, repairConclusionOneAction, splitOrRewriteQcPalaceHeadingFragments, stripQcNumberedPrefix } from "../server/dossier-summary.ts";
 
 let passCount = 0;
 let failCount = 0;
@@ -3817,7 +3817,12 @@ const runAsyncChecks = async () => {
       const chapters19 = chTitles19.map(([id, title]) => ({ id, text: extractSec19(title) })).filter((c) => c.text.length > 0);
       const qc19 = await convergeDossierSummaryBand({ initialText: extractSec19("## Kết Luận Nhanh"), chapters: chapters19, kind: "qc", systemInstruction: "", normalizeBody: normalizeChapterBody, generateRewrite: async () => "" });
       assert.equal(qc19.audit.r03Violations ?? 0, 0, "fix12h19 An QC R-03 must be 0 after marker split");
-      assert.equal(qc19.audit.passed, true, "fix12h19 An QC live18 must pass");
+      // Gói C C-1: QC live18 chứa dòng kết luận mơ hồ thật («kiểm tra tài khoản
+      // định kỳ», «lên lịch biểu rõ ràng») không ứng viên khớp chặt; audit mới
+      // phải báo trượt lộ thay vì đạt giả như trước C-1. Các cổng khác giữ 0.
+      assert.equal(qc19.audit.clarityIssueCount, 0, "fix12h19 An QC CL must stay 0");
+      assert.ok((qc19.audit.vagueConclusionCount ?? 0) > 0, "C-1 An QC live18 vague conclusion must be reported");
+      assert.equal(qc19.audit.passed, false, "C-1 An QC live18 must not fake-pass with vague conclusion lines");
     }
 
     passCount += 1;
@@ -4031,6 +4036,144 @@ const runAsyncChecks = async () => {
   } catch (err) {
     failCount += 1;
     console.error("FAIL: B6-fix12h25 -> " + (err instanceof Error ? err.message : String(err)));
+  }
+
+  // Gói C C-1: C-S1 tái dùng câu chương nguồn + C-S2 một hành động một mốc
+  try {
+    const vagueC1 = "Khuyên: Khám sức khỏe định kỳ; tập vận động điều độ mỗi ngày.";
+    const concreteC1 = "Khuyên: Khám sức khỏe tổng quát 6 tháng một lần; dành ít nhất 30 phút tập thiền hoặc đi bộ mỗi ngày từ 18 giờ đến 19 giờ.";
+    assert.equal(isVagueConclusionLine(vagueC1), true, "C-1 live25 vague line must trigger");
+    assert.equal(isVagueConclusionLine(concreteC1), false, "C-1 concrete ch4 line must not trigger");
+    assert.equal(
+      isVagueConclusionLine("Khuyên: Ghi rõ số tiền, hạn và người ký; không chuyển tiền trước khi nhận chứng từ."),
+      false,
+      "C-1 doc-advice with concrete object must not trigger (cl06 object-or-milestone)",
+    );
+    const chaptersC1 = [
+      { id: "chapter_overview", text: "Tổng quan. Khuyên: Ghi 3 việc ưu tiên vào sổ mỗi tuần." },
+      { id: "palaces_core", text: "Công việc. Khuyên: Lập bảng tiến độ trước 17 giờ thứ Sáu." },
+      { id: "palaces_family", text: "Gia đạo. Khuyên: Hẹn trao đổi với người thân 20 phút mỗi tối thứ Bảy." },
+      { id: "palaces_social_health", text: "3. Cung Tật Ách\nSức khỏe ổn định.\nCăn cứ: Tật Ách: Vô Chính Diệu.\n" + concreteC1 },
+      { id: "year_2026", text: "Vận 2026. Khuyên: Kiểm tra hợp đồng vào tháng 6 hàng năm." },
+      { id: "year_2027", text: "Vận 2027. Khuyên: Ghi sổ thu chi mỗi ngày." },
+      { id: "horizon_5y", text: "Giai đoạn tới. Khuyên: Rà soát ngân sách vào ngày 25 hàng tháng." },
+      { id: "horizon_10y", text: "Checklist sức khỏe.\n" + vagueC1 },
+    ];
+    const qcC1 = [
+      "1. Sức khỏe: Đương số ngủ đủ 7 giờ trước 23 giờ mỗi ngày.",
+      "Căn cứ: Tật Ách: Vô Chính Diệu.",
+      vagueC1,
+    ].join("\n");
+    // Ca live25 tái lập QC + ch.8: thay đúng câu ch.4, vết nguồn đúng.
+    for (const [kindC1, chaptersKind] of [
+      ["qc", chaptersC1],
+      ["checklist", chaptersC1.slice(0, 7)],
+    ] as const) {
+      const reuseC1 = applyConclusionSourceReuse(qcC1, chaptersKind, kindC1);
+      assert.equal(reuseC1.changed, true, "C-1 live25 " + kindC1 + " must reuse source sentence");
+      assert.equal(reuseC1.replacements.length, 1, "C-1 live25 " + kindC1 + " exactly one replacement");
+      assert.equal(reuseC1.replacements[0].sourceChapterId, "palaces_social_health", "C-1 trace source ch4");
+      assert.equal(reuseC1.replacements[0].replacementLine, concreteC1, "C-1 replacement is verbatim ch4 line");
+      assert.equal(findVagueConclusionLines(reuseC1.text).length, 0, "C-1 vague gone after reuse " + kindC1);
+    }
+    // Âm tính: không câu cụ thể -> giữ nguyên, lỗi còn báo trong audit.
+    const noCandidateChapters = chaptersC1.map((c) =>
+      c.id === "palaces_social_health" ? { ...c, text: "Sức khỏe ổn định. Khuyên: Giữ tinh thần thoải mái." } : c,
+    );
+    const noCand = applyConclusionSourceReuse(qcC1, noCandidateChapters, "qc");
+    assert.equal(noCand.changed, false, "C-1 no concrete candidate must keep original");
+    assert.ok(noCand.text.includes(vagueC1), "C-1 original vague line kept");
+    assert.equal(auditDossierSummaryText(qcC1, chaptersC1, "qc").vagueConclusionCount, 1, "C-1 audit reports vague");
+    assert.equal(auditDossierSummaryText(qcC1, chaptersC1, "qc").passed, false, "C-1 audit must not fake-pass");
+    // Âm tính: cùng hành động khác đối tượng.
+    const diffObject = chaptersC1.map((c) =>
+      c.id === "palaces_social_health"
+        ? { ...c, text: "Khuyên: Khám mắt tổng quát 6 tháng một lần; dành ít nhất 30 phút đọc sách mỗi ngày từ 18 giờ đến 19 giờ." }
+        : c,
+    );
+    assert.equal(applyConclusionSourceReuse(qcC1, diffObject, "qc").changed, false, "C-1 different object must not replace");
+    // Âm tính: khác điều kiện áp dụng.
+    const diffCond = chaptersC1.map((c) =>
+      c.id === "palaces_social_health"
+        ? { ...c, text: "Khuyên: Khám sức khỏe tổng quát 6 tháng một lần khi có triệu chứng đau; dành ít nhất 30 phút tập thiền hoặc đi bộ mỗi ngày từ 18 giờ đến 19 giờ." }
+        : c,
+    );
+    assert.equal(applyConclusionSourceReuse(qcC1, diffCond, "qc").changed, false, "C-1 added condition must not replace");
+    // Âm tính: mốc đúng nguồn sai đích (đích mỗi ngày, ứng viên mỗi tuần).
+    const diffMilestone = chaptersC1.map((c) =>
+      c.id === "palaces_social_health"
+        ? { ...c, text: "Khuyên: Khám sức khỏe tổng quát 6 tháng một lần; dành ít nhất 30 phút tập thiền hoặc đi bộ mỗi tuần từ 18 giờ đến 19 giờ." }
+        : c,
+    );
+    assert.equal(applyConclusionSourceReuse(qcC1, diffMilestone, "qc").changed, false, "C-1 conflicting milestone must not replace");
+    // Âm tính: phủ định / người nhận / năm khác.
+    const negCand = chaptersC1.map((c) =>
+      c.id === "palaces_social_health"
+        ? { ...c, text: "Khuyên: Không khám sức khỏe tổng quát 6 tháng một lần; dành ít nhất 30 phút tập thiền hoặc đi bộ mỗi ngày từ 18 giờ đến 19 giờ." }
+        : c,
+    );
+    assert.equal(applyConclusionSourceReuse(qcC1, negCand, "qc").changed, false, "C-1 polarity mismatch must not replace");
+    const recipientCand = chaptersC1.map((c) =>
+      c.id === "palaces_social_health"
+        ? { ...c, text: "Khuyên: Khám sức khỏe tổng quát cho cha mẹ 6 tháng một lần; dành ít nhất 30 phút tập thiền hoặc đi bộ mỗi ngày từ 18 giờ đến 19 giờ." }
+        : c,
+    );
+    assert.equal(applyConclusionSourceReuse(qcC1, recipientCand, "qc").changed, false, "C-1 recipient mismatch must not replace");
+    const yearCand = chaptersC1.map((c) =>
+      c.id === "palaces_social_health"
+        ? { ...c, text: "Khuyên: Khám sức khỏe tổng quát 6 tháng một lần trong năm 2027; dành ít nhất 30 phút tập thiền hoặc đi bộ mỗi ngày từ 18 giờ đến 19 giờ." }
+        : c,
+    );
+    assert.equal(applyConclusionSourceReuse(qcC1, yearCand, "qc").changed, false, "C-1 year mismatch must not replace");
+    // Âm tính: chi tiết sao/cung thiếu căn cứ ở mục đích.
+    const ungrounded = chaptersC1.map((c) =>
+      c.id === "palaces_social_health"
+        ? { ...c, text: "Khuyên: Khám sức khỏe tổng quát 6 tháng một lần tại cung Tài Bạch; dành ít nhất 30 phút tập thiền hoặc đi bộ mỗi ngày từ 18 giờ đến 19 giờ." }
+        : c,
+    );
+    assert.equal(applyConclusionSourceReuse(qcC1, ungrounded, "qc").changed, false, "C-1 ungrounded star/palace detail must not replace");
+    // Âm tính: ứng viên đã có nguyên văn trong chương đích (nhân bản).
+    const dupTarget = qcC1 + "\n" + concreteC1;
+    assert.equal(applyConclusionSourceReuse(dupTarget, chaptersC1, "qc").changed, false, "C-1 duplicate candidate in target must not replace");
+    // Giới hạn: mỗi chương nguồn tối đa 1 câu/chương đích, tổng tối đa 3.
+    const manyVague = [1, 2, 3, 4].map((n) =>
+      n + ". Sức khỏe mục " + n + ": Đương số ngủ đủ 7 giờ trước 23 giờ mỗi ngày.\nCăn cứ: Tật Ách: Vô Chính Diệu.\n" + vagueC1,
+    ).join("\n");
+    const stateC1 = createConclusionReuseState();
+    const manyRes = applyConclusionSourceReuse(manyVague, chaptersC1, "qc", { state: stateC1 });
+    assert.ok(manyRes.replacements.length <= 1, "C-1 per-source limit 1, got " + manyRes.replacements.length);
+    assert.ok(stateC1.total <= 3, "C-1 total limit 3");
+    // C-S2 pha xác định: mệnh đề cụ thể bao phủ mệnh đề mơ hồ cùng hành động.
+    const oneAction = repairConclusionOneAction(
+      "1. Sức khỏe ổn định.\nKhuyên: Khám sức khỏe định kỳ; khám sức khỏe tổng quát 6 tháng một lần.",
+      chaptersC1, "qc",
+    );
+    assert.equal(oneAction.changed, true, "C-2 deterministic subsumption must repair");
+    assert.ok(oneAction.text.includes("Khuyên: Khám sức khỏe tổng quát 6 tháng một lần."), "C-2 keeps concrete main clause");
+    assert.equal(findVagueConclusionLines(oneAction.text).length, 0, "C-2 vague gone");
+    // C-S2 âm tính: phụ mơ hồ không bị chuyển xuống thân để dời phơi nhiễm.
+    const noMove = repairConclusionOneAction(
+      "1. Sức khỏe ổn định.\nKhuyên: Khám sức khỏe tổng quát 6 tháng một lần; tập vận động điều độ.",
+      chaptersC1, "qc",
+    );
+    assert.equal(noMove.changed, false, "C-2 vague secondary must not be moved to body");
+    // C-S2 prompt sinh QC/ch.8 chứa quy tắc một hành động một mốc + khuôn.
+    const chartC1 = generateChart({ name: "Kiểm Tra", year: 1990, month: 1, day: 1, hour: 5, gender: "male" } as any);
+    for (const kindPrompt of ["qc", "checklist"] as const) {
+      const promptC1 = buildDossierSummaryPrompt({
+        chart: chartC1,
+        chapters: (kindPrompt === "qc" ? chaptersC1 : chaptersC1.slice(0, 7)).map((c) => ({ id: c.id, text: c.text })),
+        kind: kindPrompt,
+      });
+      assert.ok(promptC1.systemInstruction.includes("chỉ một hành động chính"), "C-2 prompt one-action rule " + kindPrompt);
+      assert.ok(promptC1.systemInstruction.includes("Khám sức khỏe tổng quát 6 tháng một lần"), "C-2 prompt form template " + kindPrompt);
+      assert.ok(promptC1.systemInstruction.includes("Không dùng \"định kỳ/đều đặn/thường xuyên\" thay cho mốc"), "C-2 prompt bans vague frequency as milestone " + kindPrompt);
+    }
+    passCount += 1;
+    console.log("PASS: Gói C C-1: C-S1 source reuse + C-S2 one-action + vague audit");
+  } catch (err) {
+    failCount += 1;
+    console.error("FAIL: Gói C C-1 -> " + (err instanceof Error ? err.message : String(err)));
   }
 
   console.log("\nSummary: " + passCount + " PASS, " + failCount + " FAIL");

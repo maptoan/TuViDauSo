@@ -17,8 +17,8 @@ import {
 import { DOSSIER_V3_WORD_BANDS } from '../src/lib/dossier-v3/word-bands.ts';
 import { CAN_CU_MAX_WORDS, CAN_CU_PREFIX, CAN_CU_SYNTAX_SPEC } from '../src/lib/dossier-v3/can-cu-syntax.ts';
 import { BRIGHTNESS_4_LEVELS } from '../src/lib/dossier-v3/brightness-map.ts';
-import { CL00_REPLACEMENTS } from '../src/lib/dossier-v3/cl-dictionaries.ts';
-import { applyCl00Normalize, auditProxyClarity, lintClarity, readerProxyPass } from './knowledge-base/clarity-gate.ts';
+import { CL00_REPLACEMENTS, CL_ACTION_VERBS, CL_LIFE_DOMAIN_NOUNS } from '../src/lib/dossier-v3/cl-dictionaries.ts';
+import { applyCl00Normalize, auditProxyClarity, classifyAdvisorySentences, lintClarity, readerProxyPass } from './knowledge-base/clarity-gate.ts';
 import {
   STAR_PALACE_RATIO_THRESHOLDS,
   auditChapterStyle,
@@ -63,23 +63,76 @@ export type DossierSummaryValidationResult =
       error: 'INVALID_INPUT' | 'MISSING_SOURCE_CHAPTERS';
       message: string;
       missingChapterIds?: string[];
+      missingFields?: string[];
     };
+
+// C-1 pre-check: dữ kiện đầu vào kiểm trước khi gọi model; thiếu/sai miền thì
+// báo lỗi lộ kèm danh sách trường, không điền mặc định. Chỉ kiểm trường
+// formatChartSummaryVi thật đọc + chương nguồn bắt buộc.
+function collectChartMissingFields(chart: ZiweiChart | undefined): string[] {
+  const missing: string[] = [];
+  const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const inRange = (v: unknown, lo: number, hi: number): boolean =>
+    isNum(v) && Number.isInteger(v) && v >= lo && v <= hi;
+  if (!chart || typeof chart !== 'object') return ['chart'];
+  const birth = chart.birthInfo as unknown as Record<string, unknown> | undefined;
+  if (!birth || typeof birth !== 'object') {
+    missing.push('chart.birthInfo');
+  } else {
+    if (!inRange(birth.year, 1000, 9999)) missing.push('chart.birthInfo.year');
+    if (!inRange(birth.month, 1, 12)) missing.push('chart.birthInfo.month');
+    if (!inRange(birth.day, 1, 31)) missing.push('chart.birthInfo.day');
+    if (!inRange(birth.hour, 0, 11)) missing.push('chart.birthInfo.hour');
+  }
+  const lunar = chart.lunarInfo as unknown as Record<string, unknown> | undefined;
+  if (!lunar || typeof lunar !== 'object') {
+    missing.push('chart.lunarInfo');
+  } else {
+    if (!isNum(lunar.lunarYear)) missing.push('chart.lunarInfo.lunarYear');
+    // Tháng nhuận âm lịch mang dấu âm trong types.ts: chỉ cấm 0/thiếu.
+    if (!isNum(lunar.lunarMonth) || lunar.lunarMonth === 0) missing.push('chart.lunarInfo.lunarMonth');
+    if (!inRange(lunar.lunarDay, 1, 31)) missing.push('chart.lunarInfo.lunarDay');
+    if (!inRange(lunar.yearStem, 0, 9)) missing.push('chart.lunarInfo.yearStem');
+    if (!inRange(lunar.yearBranch, 0, 11)) missing.push('chart.lunarInfo.yearBranch');
+  }
+  if (!inRange(chart.mingGongBranch, 0, 11)) missing.push('chart.mingGongBranch');
+  if (!inRange(chart.shenGongBranch, 0, 11)) missing.push('chart.shenGongBranch');
+  if (typeof chart.wuxingJuName !== 'string' || !chart.wuxingJuName.trim()) {
+    missing.push('chart.wuxingJuName');
+  }
+  if (!isNum(chart.currentAge) || chart.currentAge < 0) missing.push('chart.currentAge');
+  if (!Array.isArray(chart.daXians)) missing.push('chart.daXians');
+  if (!Array.isArray(chart.palaces) || chart.palaces.length !== 12) {
+    missing.push('chart.palaces');
+  } else {
+    chart.palaces.forEach((palace, idx) => {
+      const p = palace as unknown as Record<string, unknown> | undefined;
+      if (!p || typeof p !== 'object') {
+        missing.push('chart.palaces[' + idx + ']');
+        return;
+      }
+      if (typeof p.name !== 'string' || !p.name.trim()) missing.push('chart.palaces[' + idx + '].name');
+      if (!inRange(p.stem, 0, 9)) missing.push('chart.palaces[' + idx + '].stem');
+      if (!inRange(p.branch, 0, 11)) missing.push('chart.palaces[' + idx + '].branch');
+      if (!Array.isArray(p.stars)) missing.push('chart.palaces[' + idx + '].stars');
+    });
+  }
+  return missing;
+}
 
 export function validateDossierSummaryInput(
   body: DossierSummaryRequestBody | undefined,
 ): DossierSummaryValidationResult {
-  if (
-    !body ||
-    !body.chart ||
-    !Array.isArray(body.chart.palaces) ||
-    body.chart.palaces.length !== 12 ||
-    !body.chart.lunarInfo
-  ) {
+  const missingFields = collectChartMissingFields(body?.chart);
+  if (!body || missingFields.length > 0) {
     return {
       ok: false,
       status: 400,
       error: 'INVALID_INPUT',
-      message: 'Thiếu dữ liệu lá số Tử Vi 12 cung hợp lệ.',
+      message:
+        'Thiếu dữ liệu lá số Tử Vi hợp lệ: ' +
+        (missingFields.length > 0 ? missingFields.join(', ') : 'chart'),
+      missingFields: missingFields.length > 0 ? missingFields : ['chart'],
     };
   }
 
@@ -89,6 +142,7 @@ export function validateDossierSummaryInput(
       status: 400,
       error: 'INVALID_INPUT',
       message: 'Trường kind phải là "qc" hoặc "checklist".',
+      missingFields: ['kind'],
     };
   }
 
@@ -97,6 +151,7 @@ export function validateDossierSummaryInput(
     kind === 'qc' ? QC_SOURCE_CHAPTER_IDS : CHECKLIST_SOURCE_CHAPTER_IDS;
 
   const chapterMap = new Map<string, string>();
+  const duplicateChapterIds: string[] = [];
   if (Array.isArray(body.chapters)) {
     for (const item of body.chapters) {
       if (
@@ -108,10 +163,25 @@ export function validateDossierSummaryInput(
         const id = (item as { id: string }).id.trim();
         const text = (item as { text: string }).text.trim();
         if (id && text) {
-          chapterMap.set(id, text);
+          const existing = chapterMap.get(id);
+          if (existing !== undefined && existing !== text) {
+            if (!duplicateChapterIds.includes(id)) duplicateChapterIds.push(id);
+          } else {
+            chapterMap.set(id, text);
+          }
         }
       }
     }
+  }
+  if (duplicateChapterIds.length > 0) {
+    const fields = duplicateChapterIds.map((id) => 'chapters.' + id + '.duplicate');
+    return {
+      ok: false,
+      status: 400,
+      error: 'INVALID_INPUT',
+      message: 'Chương nguồn trùng id xung đột nội dung: ' + duplicateChapterIds.join(', '),
+      missingFields: fields,
+    };
   }
 
   const missingChapterIds = requiredIds.filter((id) => !chapterMap.has(id));
@@ -126,6 +196,7 @@ export function validateDossierSummaryInput(
         ': ' +
         missingChapterIds.join(', '),
       missingChapterIds,
+      missingFields: missingChapterIds.map((id) => 'chapters.' + id),
     };
   }
 
@@ -136,7 +207,8 @@ export function validateDossierSummaryInput(
 
   return {
     ok: true,
-    chart: body.chart,
+    // collectChartMissingFields rỗng ở trên bảo đảm chart đủ trường.
+    chart: body.chart as ZiweiChart,
     kind,
     chapters,
   };
@@ -159,6 +231,8 @@ function buildSummaryClGuidance(): string {
     '   - Mỗi câu tư vấn phải có động từ hành vi + tân ngữ cụ thể (không viết lời khuyên chung chung).',
     '   - Câu chứa cặp đối lập phải nêu tiêu chí phân tách rõ ràng (hạn chót, con số, người liên quan).',
     '   - Câu khuyên tối đa 35 từ; mỗi vế của dòng "Khuyên:" ngăn bởi dấu chấm phẩy tối đa 20 từ.',
+    '   - Mỗi dòng "Khuyên:"/"Tóm lại:" chỉ một hành động chính kèm đối tượng cụ thể và một mốc thời gian/tần suất cụ thể (khuôn: "Khuyên: <động từ> <đối tượng cụ thể> <mốc số/đơn vị>."; ví dụ hình thức: "Khuyên: Khám sức khỏe tổng quát 6 tháng một lần." — chỉ mượn khuôn, không sao chép nội dung khi không hợp miền đời sống của mục).',
+    '   - Không viết hai hành động ngăn bởi dấu chấm phẩy trong một dòng Khuyên/Tóm lại: chọn hành động chính cho dòng kết luận, hành động phụ viết ở thân mục. Không dùng "định kỳ/đều đặn/thường xuyên" thay cho mốc cụ thể.',
     '   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).',
     '   - Cấm mở đầu câu văn xuôi bằng "Điểm cần lưu ý là": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.',
     '   - Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).',
@@ -262,6 +336,158 @@ function buildTokenRegex(tokens: readonly string[]): RegExp {
   return new RegExp('(?<!\\p{L})(?:' + escaped.join('|') + ')(?!\\p{L})', 'giu');
 }
 
+// ─── Gói C C-1: C-S1 tái dùng câu chương nguồn + C-S2 một hành động một mốc ───
+// Đăng ký DANG-KY-GOI-C.md mục 3. Cấm nhận «định kỳ/thường xuyên» làm mốc;
+// các từ đó chỉ là dấu hiệu mơ hồ khi mệnh đề thiếu mốc hợp lệ.
+
+const CONCLUSION_LINE_RE =
+  /^\s*(?:[-*•]\s*)?(?:\*\*)?(Khuyên|Tóm lại)(?:\*\*)?:\s*(.+)$/iu;
+const VAGUE_FREQUENCY_RE =
+  /(?<!\p{L})(?:định kỳ|đều đặn|điều độ|thường xuyên)(?!\p{L})/iu;
+const DOC_ITEM_PHRASES: readonly string[] = [
+  'số tiền', 'hạn chót', 'người ký', 'chữ ký', 'điều kiện rút lui', 'điều kiện',
+  'trách nhiệm', 'số lượng', 'người liên quan', 'hạn', 'giá', 'mốc',
+];
+const RECIPIENT_PHRASES: readonly string[] = [
+  'cha mẹ', 'người thân', 'con cái', 'vợ chồng', 'bạn đời', 'đồng nghiệp',
+  'đối tác', 'bác sĩ', 'anh chị em', 'bạn bè', 'người phối hợp', 'người liên quan',
+  'gia đình', 'con', 'vợ', 'chồng',
+];
+const EXTRA_ACTION_VERBS: readonly string[] = [
+  'hỏi thăm', 'đi khám', 'đặt lịch', 'thăm', 'vận động',
+];
+const ALL_C1_VERBS: readonly string[] = Array.from(
+  new Set([...CL_ACTION_VERBS, ...EXTRA_ACTION_VERBS].map((v) => v.normalize('NFC').toLowerCase())),
+).sort((a, b) => b.length - a.length);
+const TIME_NOUNS: ReadonlySet<string> = new Set(['ngày', 'tuần', 'tháng', 'giờ', 'lịch']);
+
+function c1Norm(s: string): string {
+  return (s || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function c1HasPhrase(text: string, phrase: string): boolean {
+  const re = new RegExp(
+    '(?<!\\p{L})' + escapeRegexLiteral(phrase.normalize('NFC').toLowerCase()) + '(?!\\p{L})',
+    'iu',
+  );
+  return re.test(c1Norm(text));
+}
+
+function c1PhrasesIn(text: string, phrases: readonly string[]): string[] {
+  return phrases.filter((p) => c1HasPhrase(text, p));
+}
+
+// Chữ ký mốc hợp lệ; «định kỳ/thường xuyên/đều đặn/điều độ» không bao giờ là mốc.
+export function conclusionMilestoneSignatures(clause: string): string[] {
+  const s = c1Norm(clause);
+  const sigs = new Set<string>();
+  const numWord: Record<string, string> = {
+    'một': '1', 'hai': '2', 'ba': '3', 'bốn': '4', 'năm': '5',
+    'sáu': '6', 'bảy': '7', 'tám': '8', 'chín': '9', 'mười': '10',
+  };
+  for (const m of s.matchAll(/(\d+(?:[.,]\d+)?|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)\s*(phút|giờ|ngày|tuần|tháng|năm|quý|lần)(?!\p{L})/giu)) {
+    const num = numWord[m[1]] ?? m[1];
+    // «năm» đứng một mình dễ là danh từ năm; chỉ nhận khi có số đi kèm (đã có).
+    sigs.add('dur:' + num + ':' + m[2]);
+  }
+  for (const m of s.matchAll(/(?:mỗi|hàng|hằng)\s+(ngày|tuần|tháng|năm|quý|sáng|tối)(?!\p{L})/giu)) {
+    sigs.add('freq:' + m[1]);
+  }
+  for (const m of s.matchAll(/thứ\s+(hai|ba|tư|năm|sáu|bảy)(?!\p{L})/giu)) {
+    sigs.add('weekday:' + m[1]);
+  }
+  if (/(?<!\p{L})chủ nhật(?!\p{L})/iu.test(s)) sigs.add('weekday:chủ nhật');
+  for (const m of s.matchAll(/(?<!\d)(?<!\p{L})ngày\s+(\d{1,2})(?!\d)(?!\s*(?:phút|giờ|tuần|tháng|năm|lần))/giu)) {
+    sigs.add('date:' + m[1]);
+  }
+  for (const m of s.matchAll(/(trước|sau)\s+(\d+(?:[.,]\d+)?)\s*(phút|giờ|ngày|tuần|tháng|năm)(?!\p{L})/giu)) {
+    sigs.add('rel:' + m[1] + ':' + m[2] + ':' + m[3]);
+  }
+  for (const m of s.matchAll(/trong\s+(ngày|tuần|tháng)(?!\p{L})/giu)) {
+    sigs.add('within:' + m[1]);
+  }
+  for (const m of s.matchAll(/(cuối|đầu)\s+(tuần|tháng|năm)(?!\p{L})/giu)) {
+    sigs.add('edge:' + m[1] + ':' + m[2]);
+  }
+  if (c1HasPhrase(s, 'hạn chót')) sigs.add('deadline');
+  return Array.from(sigs);
+}
+
+function c1HasMilestone(clause: string): boolean {
+  return conclusionMilestoneSignatures(clause).length > 0;
+}
+
+function c1HasConcreteObject(clause: string): boolean {
+  if (/\d/.test(clause)) return true;
+  if (CL_LIFE_DOMAIN_NOUNS.some((n) => !TIME_NOUNS.has(n) && c1HasPhrase(clause, n))) return true;
+  return c1PhrasesIn(clause, DOC_ITEM_PHRASES).length > 0;
+}
+
+function c1VerbsIn(clause: string): string[] {
+  return ALL_C1_VERBS.filter((v) => c1HasPhrase(clause, v));
+}
+
+// Tách mệnh đề hành động: chấm phẩy, rồi «và» khi vế phải mở đầu bằng động từ.
+export function splitConclusionClauses(body: string): string[] {
+  const semi = body.split(/\s*;\s*/u).map((c) => c.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (const part of semi) {
+    let rest = part;
+    for (;;) {
+      const m = /\s+và\s+/iu.exec(rest);
+      if (!m || m.index === undefined) break;
+      const left = rest.slice(0, m.index).trim();
+      const right = rest.slice(m.index + m[0].length).trim();
+      const rightHead = right.split(/\s+/u).slice(0, 2).join(' ');
+      const rightStartsVerb = ALL_C1_VERBS.some((v) =>
+        new RegExp('^' + escapeRegexLiteral(v) + '(?!\\p{L})', 'iu').test(c1Norm(right)),
+      ) || /^(?:đương số\s+)?(?:cần|nên|phải|hãy)\s+\p{L}/iu.test(rightHead + ' ' + right.split(/\s+/u)[2]);
+      if (!rightStartsVerb || c1VerbsIn(left).length === 0) break;
+      out.push(left);
+      rest = right;
+    }
+    out.push(rest);
+  }
+  return out.map((c) => c.replace(/[.!?…]+$/u, '').trim()).filter(Boolean);
+}
+
+export function parseConclusionLine(line: string): { label: string; body: string } | null {
+  const m = CONCLUSION_LINE_RE.exec(line.trim());
+  if (!m) return null;
+  return { label: m[1], body: m[2].replace(/\*\*\s*$/u, '').trim() };
+}
+
+// Predicate mơ hồ dùng chung trigger C-S1 / pha C-S2 / audit văn cuối (panel C-1).
+// Theo cl06-v3: đối tượng cụ thể HOẶC mốc hợp lệ là đủ; mơ hồ khi mệnh đề đầu
+// chứa từ tần suất mơ hồ mà thiếu mốc, hoặc thiếu cả hai, hoặc proxy/strict trượt
+// vì hành động/đối tượng (không tính trượt độ dài hình thức).
+export function isVagueConclusionLine(line: string): boolean {
+  const parsed = parseConclusionLine(line);
+  if (!parsed || !parsed.body) return false;
+  const clauses = splitConclusionClauses(parsed.body);
+  const first = clauses[0] ?? parsed.body;
+  if (VAGUE_FREQUENCY_RE.test(first) && !c1HasMilestone(first)) return true;
+  if (!c1HasConcreteObject(first) && !c1HasMilestone(first)) return true;
+  const proxy = readerProxyPass(line, { isConclusionLine: true });
+  if (
+    !proxy.passed &&
+    proxy.reason !== 'sentence_over_35w' &&
+    proxy.reason !== 'khuyen_clause_over_20w' &&
+    proxy.reason !== 'clause_over_25w'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function findVagueConclusionLines(text: string): string[] {
+  return (text || '')
+    .normalize('NFC')
+    .split(/\r?\n/u)
+    .map((l) => l.trim())
+    .filter((l) => parseConclusionLine(l) !== null && isVagueConclusionLine(l));
+}
+
 export function auditDossierSummaryText(
   text: string,
   chapters: ReadonlyArray<{ id: string; text: string }>,
@@ -323,6 +549,9 @@ export function auditDossierSummaryText(
       ? DOSSIER_V3_WORD_BANDS.quick_conclusion
       : DOSSIER_V3_WORD_BANDS.chapter_8;
 
+  // C-1: dòng Khuyên/Tóm lại mơ hồ còn lại là lỗi audit lộ, không báo đạt giả.
+  const vagueConclusionLines = findVagueConclusionLines(normalizedText);
+
   const passed =
     wordCount >= band.min &&
     wordCount <= band.max &&
@@ -330,6 +559,7 @@ export function auditDossierSummaryText(
     starPalaceRatio <= MAX_STAR_PALACE_WORD_RATIO &&
     (kind !== "qc" || starPalaceSentenceWordRatio <= STAR_PALACE_RATIO_THRESHOLDS.quick_conclusion) &&
     unmatchedSourceTokens.length === 0 &&
+    vagueConclusionLines.length === 0 &&
     (kind === 'qc' ? kyViolations === 0 && r03Violations === 0 : checklistViolations === 0);
 
   return {
@@ -347,7 +577,435 @@ export function auditDossierSummaryText(
     kyViolations,
     r03Violations,
     checklistViolations,
+    vagueConclusionCount: vagueConclusionLines.length,
+    vagueConclusionLines,
   };
+}
+
+export interface ConclusionReuseTrace {
+  kind: DossierSummaryKind;
+  sourceChapterId: string;
+  domainChapterId: string;
+  targetLine: string;
+  replacementLine: string;
+}
+
+export interface ConclusionReuseState {
+  usedBySource: Map<string, number>;
+  total: number;
+  trace: ConclusionReuseTrace[];
+}
+
+export function createConclusionReuseState(): ConclusionReuseState {
+  return { usedBySource: new Map(), total: 0, trace: [] };
+}
+
+const CHAPTER_ORDER: readonly string[] = [
+  'chapter_overview', 'palaces_core', 'palaces_family', 'palaces_social_health',
+  'year_2026', 'year_2027', 'horizon_5y', 'horizon_10y',
+];
+const DOMAIN_KEYWORDS: ReadonlyArray<{ chapterId: string; keywords: readonly string[] }> = [
+  { chapterId: 'palaces_core', keywords: ['công việc', 'tiền bạc', 'tài chính', 'thu nhập', 'chi tiêu', 'ngân sách', 'hợp đồng', 'giao dịch', 'di chuyển', 'lịch trình', 'chuyến đi', 'dòng tiền', 'tiến độ', 'bàn giao'] },
+  { chapterId: 'palaces_family', keywords: ['gia đình', 'gia đạo', 'vợ chồng', 'con cái', 'người thân', 'cha mẹ', 'hôn nhân', 'nhà cửa', 'nội lực', 'lo nghĩ', 'tâm lý'] },
+  { chapterId: 'palaces_social_health', keywords: ['sức khỏe', 'khám', 'bác sĩ', 'bệnh', 'giấc ngủ', 'ngủ', 'vận động', 'thể dục', 'đồng nghiệp', 'bạn bè', 'quan hệ', 'xã giao', 'huyết áp', 'thiền', 'đi bộ', 'thể lực'] },
+  { chapterId: 'year_2026', keywords: ['2026'] },
+  { chapterId: 'year_2027', keywords: ['2027'] },
+  { chapterId: 'horizon_5y', keywords: ['2028', '2029', '2030', '2031', '2032', '2033', '2034', '2035', 'trung hạn', 'giai đoạn'] },
+  { chapterId: 'chapter_overview', keywords: ['tổng quan', 'mệnh cục', 'nền tảng', 'kỷ luật', 'dài hạn'] },
+];
+
+function c1DomainChapterId(line: string, context: string): string {
+  let best = 'chapter_overview';
+  let bestScore = 0;
+  for (const domain of DOMAIN_KEYWORDS) {
+    let score = 0;
+    for (const kw of domain.keywords) {
+      if (c1HasPhrase(line, kw)) score += 2;
+      else if (c1HasPhrase(context, kw)) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = domain.chapterId;
+    }
+  }
+  return best;
+}
+
+function c1ClauseConcrete(clause: string): boolean {
+  if (c1VerbsIn(clause).length === 0) return false;
+  if (countWords(clause) > 20) return false;
+  if (c1PhrasesIn(clause, DOC_ITEM_PHRASES).length >= 2) return true;
+  return c1HasConcreteObject(clause) && c1HasMilestone(clause);
+}
+
+const VERB_SYNONYM_GROUPS: readonly (readonly string[])[] = [
+  ['khám', 'đi khám', 'đặt lịch'],
+  ['gọi', 'thăm', 'hỏi thăm', 'hỏi'],
+  ['tập', 'vận động', 'đi bộ', 'thiền', 'chạy', 'bơi'],
+  ['ghi', 'viết', 'lập'],
+  ['kiểm tra', 'rà soát', 'soát', 'đối chiếu'],
+];
+const OBJECT_SYNONYM_GROUPS: readonly (readonly string[])[] = [
+  ['vận động', 'thể dục', 'đi bộ', 'thiền', 'chạy', 'bơi', 'thể lực'],
+  ['sức khỏe', 'thể lực', 'huyết áp', 'giấc ngủ'],
+  ['tiền', 'tiền bạc', 'dòng tiền', 'thu nhập', 'chi tiêu', 'ngân sách', 'tài chính'],
+  ['cha mẹ', 'người thân', 'gia đình'],
+];
+
+function c1ActionMatch(targetClause: string, candClause: string): boolean {
+  const targetVerbs = c1VerbsIn(targetClause);
+  const candVerbs = c1VerbsIn(candClause);
+  if (targetVerbs.some((v) => candVerbs.includes(v))) return true;
+  return VERB_SYNONYM_GROUPS.some(
+    (group) =>
+      targetVerbs.some((v) => group.includes(v)) &&
+      candVerbs.some((v) => group.includes(v)),
+  );
+}
+
+function c1ObjectMatch(targetClause: string, candClause: string): boolean {
+  const objectPhrases = [
+    ...CL_LIFE_DOMAIN_NOUNS.filter((n) => !TIME_NOUNS.has(n)),
+    ...DOC_ITEM_PHRASES,
+  ];
+  const targetObjects = c1PhrasesIn(targetClause, objectPhrases);
+  const candObjects = c1PhrasesIn(candClause, objectPhrases);
+  if (targetObjects.some((o) => candObjects.includes(o))) return true;
+  return OBJECT_SYNONYM_GROUPS.some(
+    (group) =>
+      group.some((p) => c1HasPhrase(targetClause, p)) &&
+      group.some((p) => c1HasPhrase(candClause, p)),
+  );
+}
+
+function c1ConditionSegment(clause: string): string | null {
+  const m = /(?<!\p{L})(?:khi|nếu|trước khi|sau khi|trong trường hợp)\s+(.+)$/iu.exec(c1Norm(clause));
+  return m ? m[1].trim() : null;
+}
+
+function c1ContentTokens(text: string): Set<string> {
+  const stop = new Set(['đương', 'số', 'cần', 'nên', 'phải', 'hãy', 'trong', 'trước', 'sau', 'khi', 'nếu', 'mỗi', 'hàng', 'hằng', 'với', 'cho', 'của', 'và', 'hoặc', 'để', 'thì', 'là', 'có', 'không']);
+  return new Set(
+    c1Norm(text).split(/[^a-zà-ỹ0-9]+/iu).filter((t) => t.length >= 3 && !stop.has(t)),
+  );
+}
+
+// Khớp chặt một mệnh đề đích với một mệnh đề ứng viên (panel C-1 mục 2).
+function c1ClauseMatch(targetClause: string, candClause: string): boolean {
+  if (!c1ClauseConcrete(candClause)) return false;
+  const neg = (s: string) => /(?<!\p{L})(?:không|đừng|chưa)(?!\p{L})/iu.test(s);
+  if (neg(targetClause) !== neg(candClause)) return false;
+  const years = (s: string) => Array.from(new Set(s.match(/\b\d{4}\b/g) ?? [])).sort().join('|');
+  if (years(targetClause) !== years(candClause)) return false;
+  const targetRecipients = c1PhrasesIn(targetClause, RECIPIENT_PHRASES);
+  const candRecipients = c1PhrasesIn(candClause, RECIPIENT_PHRASES);
+  if (candRecipients.length > 0) {
+    if (targetRecipients.length === 0) return false;
+    if (!candRecipients.every((r) => targetRecipients.includes(r))) return false;
+  }
+  const targetCond = c1ConditionSegment(targetClause);
+  const candCond = c1ConditionSegment(candClause);
+  if ((targetCond === null) !== (candCond === null)) return false;
+  if (targetCond && candCond) {
+    const targetTokens = c1ContentTokens(targetCond);
+    const candTokens = c1ContentTokens(candCond);
+    if (!Array.from(candTokens).some((t) => targetTokens.has(t))) return false;
+  }
+  // Mốc sẵn có ở đích phải tương thích; khác tần suất/giá trị cùng hành động thì loại.
+  const candSigs = new Set(conclusionMilestoneSignatures(candClause));
+  for (const sig of conclusionMilestoneSignatures(targetClause)) {
+    if (candSigs.has(sig)) continue;
+    const [type, a] = sig.split(':');
+    if (type === 'freq' && Array.from(candSigs).some((s) => s.startsWith('freq:'))) return false;
+    if (type === 'dur' && a && Array.from(candSigs).some((s) => s.startsWith('dur:') && s.endsWith(':' + sig.split(':')[2]))) return false;
+    if (type === 'weekday' && Array.from(candSigs).some((s) => s.startsWith('weekday:'))) return false;
+    if (type === 'date' && Array.from(candSigs).some((s) => s.startsWith('date:'))) return false;
+    // Mốc đích không có ở ứng viên: chỉ chấp nhận khi ứng viên có mốc khác loại
+    // cụ thể hóa (ví dụ đích «mỗi ngày», ứng viên «30 phút» + «mỗi ngày» đã khớp ở trên).
+    if (type === 'freq' || type === 'weekday' || type === 'date') return false;
+  }
+  return c1ActionMatch(targetClause, candClause) && c1ObjectMatch(targetClause, candClause);
+}
+
+interface C1Candidate {
+  body: string;
+  clauses: string[];
+  order: number;
+}
+
+function c1ExtractCandidates(chapter: { id: string; text: string }): C1Candidate[] {
+  const units: Array<{ body: string; order: number }> = [];
+  const lines = chapter.text.normalize('NFC').split(/\r?\n/u);
+  lines.forEach((rawLine, idx) => {
+    const parsed = parseConclusionLine(rawLine.trim());
+    if (parsed && parsed.body) units.push({ body: parsed.body, order: idx * 100 });
+  });
+  const advisory = classifyAdvisorySentences(chapter.text, { sectionId: chapter.id });
+  advisory.forEach((adv, idx) => {
+    if (adv.isConclusionLine) return;
+    const body = adv.text.replace(/^(?:Khuyên|Tóm lại):\s*/iu, '').trim();
+    if (body) units.push({ body, order: idx * 100 + 50 });
+  });
+  return units
+    .sort((a, b) => a.order - b.order)
+    .map((u) => ({
+      body: u.body.replace(/[.!?…]+$/u, '').trim(),
+      clauses: splitConclusionClauses(u.body),
+      order: u.order,
+    }))
+    .filter((c) => c.body && c.clauses.length > 0);
+}
+
+function c1CandidateMatchesTarget(
+  candidate: C1Candidate,
+  targetBody: string,
+  targetContext: string,
+  kind: DossierSummaryKind,
+): boolean {
+  if (countWords(candidate.body) > 40) return false;
+  if (isVagueConclusionLine('Khuyên: ' + candidate.body + '.')) return false;
+  if (kind === 'qc' && /(?<!\p{L})Kỳ\s+(?:Đại Hạn|\d)/iu.test(candidate.body)) return false;
+  // Sao/cung ứng viên đưa vào phải đã có trong dòng đích hoặc ngữ cảnh mục đích;
+  // chi tiết thiếu căn cứ ở đích thì giữ câu đích.
+  const starPalaceRe = buildTokenRegex(STAR_PALACE_TOKENS_VI);
+  const candTokens = candidate.body.match(starPalaceRe) ?? [];
+  const contextNorm = c1Norm(targetBody + ' ' + targetContext);
+  for (const tok of candTokens) {
+    if (!contextNorm.includes(c1Norm(tok))) return false;
+  }
+  const targetClauses = splitConclusionClauses(targetBody);
+  // Mọi mệnh đề ứng viên khớp một mệnh đề đích và mọi mệnh đề đích được bao phủ.
+  const candMatched = candidate.clauses.map((cc) =>
+    targetClauses.some((tc) => c1ClauseMatch(tc, cc)),
+  );
+  if (!candMatched.every(Boolean)) return false;
+  const targetMatched = targetClauses.map((tc) =>
+    candidate.clauses.some((cc) => c1ClauseMatch(tc, cc)),
+  );
+  return targetMatched.every(Boolean);
+}
+
+function c1SectionContext(lines: string[], lineIdx: number): string {
+  let start = 0;
+  for (let i = lineIdx; i >= 0; i -= 1) {
+    if (/^\d+\.\s+/u.test(lines[i].trim())) {
+      start = i;
+      break;
+    }
+  }
+  let end = lines.length;
+  for (let i = lineIdx + 1; i < lines.length; i += 1) {
+    if (/^\d+\.\s+/u.test(lines[i].trim())) {
+      end = i;
+      break;
+    }
+  }
+  return lines.slice(start, end).join('\n');
+}
+
+function c1ErrorSets(
+  text: string,
+  chapters: ReadonlyArray<{ id: string; text: string }>,
+  kind: DossierSummaryKind,
+): { audit: SummaryAuditResult; errors: Set<string>; proxyFailed: Set<string> } {
+  const audit = auditDossierSummaryText(text, chapters, kind);
+  const sectionId = kind === 'qc' ? 'quick_conclusion' : 'horizon_10y';
+  const clarity = lintClarity(text, { sectionId });
+  const errors = new Set<string>([
+    ...clarity.violations.map((v) => 'cl:' + v.rule + ':' + c1Norm(v.sentence)),
+    ...audit.unmatchedSourceTokens.map((t) => 'unmatched:' + c1Norm(t)),
+    ...(audit.vagueConclusionLines ?? []).map((l) => 'vague:' + c1Norm(l)),
+  ]);
+  const proxyFailed = new Set(
+    auditProxyClarity(text, { sectionId }).failedSentences.map((f) => c1Norm(f.sentence)),
+  );
+  return { audit, errors, proxyFailed };
+}
+
+// Chấp nhận thay thế chỉ khi không phát sinh lỗi mới theo danh tính (panel C-1 mục 4).
+export function conclusionFixNonRegressing(
+  currentText: string,
+  candText: string,
+  chapters: ReadonlyArray<{ id: string; text: string }>,
+  kind: DossierSummaryKind,
+  options?: { phase?: 'early' | 'late' },
+): boolean {
+  const cur = c1ErrorSets(currentText, chapters, kind);
+  const cand = c1ErrorSets(candText, chapters, kind);
+  for (const e of cand.errors) if (!cur.errors.has(e)) return false;
+  for (const p of cand.proxyFailed) if (!cur.proxyFailed.has(p)) return false;
+  if (cand.audit.kyViolations > cur.audit.kyViolations) return false;
+  if ((cand.audit.r03Violations ?? 0) > (cur.audit.r03Violations ?? 0)) return false;
+  if (cand.audit.checklistViolations > cur.audit.checklistViolations) return false;
+  if (cand.audit.starPalaceRatio > cur.audit.starPalaceRatio + 1e-9) return false;
+  if (
+    (cand.audit.starPalaceSentenceWordRatio ?? 0) >
+    (cur.audit.starPalaceSentenceWordRatio ?? 0) + 1e-9
+  ) {
+    return false;
+  }
+  const band = kind === 'qc' ? DOSSIER_V3_WORD_BANDS.quick_conclusion : DOSSIER_V3_WORD_BANDS.chapter_8;
+  if (options?.phase === 'late' && cand.audit.wordCount > band.max) return false;
+  const curDist = distanceToSummaryBand(cur.audit.wordCount, band.min, band.max);
+  const candDist = distanceToSummaryBand(cand.audit.wordCount, band.min, band.max);
+  const delta = Math.abs(cand.audit.wordCount - cur.audit.wordCount);
+  if (candDist > curDist + delta) return false;
+  return true;
+}
+
+// C-S1: tái dùng nguyên văn câu cụ thể chương nguồn tại QC/ch.8 (đăng ký mục 3).
+export function applyConclusionSourceReuse(
+  text: string,
+  chapters: ReadonlyArray<{ id: string; text: string }>,
+  kind: DossierSummaryKind,
+  options?: {
+    state?: ConclusionReuseState;
+    phase?: 'early' | 'late';
+    accept?: (candText: string) => boolean;
+  },
+): { text: string; changed: boolean; replacements: ConclusionReuseTrace[] } {
+  const state = options?.state ?? createConclusionReuseState();
+  const replacements: ConclusionReuseTrace[] = [];
+  let current = text.normalize('NFC');
+  const chapterById = new Map(chapters.map((c) => [c.id, c]));
+  const candidatesByChapter = new Map<string, C1Candidate[]>();
+
+  for (;;) {
+    if (state.total >= 3) break;
+    const lines = current.split(/\r?\n/u);
+    let applied = false;
+    for (let li = 0; li < lines.length && !applied; li += 1) {
+      const rawLine = lines[li];
+      const parsed = parseConclusionLine(rawLine.trim());
+      if (!parsed || !isVagueConclusionLine(rawLine.trim())) continue;
+      const context = c1SectionContext(lines, li);
+      const domainChapterId = c1DomainChapterId(parsed.body, context);
+      const pairOther = kind === 'qc' ? 'horizon_10y' : 'quick_conclusion';
+      const priority: string[] = [];
+      for (const id of [domainChapterId, pairOther, ...CHAPTER_ORDER]) {
+        if (chapterById.has(id) && !priority.includes(id)) priority.push(id);
+      }
+      for (const sourceId of priority) {
+        if ((state.usedBySource.get(sourceId) ?? 0) >= 1) continue;
+        if (!candidatesByChapter.has(sourceId)) {
+          candidatesByChapter.set(sourceId, c1ExtractCandidates(chapterById.get(sourceId)!));
+        }
+        for (const candidate of candidatesByChapter.get(sourceId)!) {
+          if (c1Norm(candidate.body) === c1Norm(parsed.body)) continue;
+          // Không nhân bản nguyên văn quá một lần trong cùng chương đích.
+          const bodyNorm = c1Norm(candidate.body);
+          const occurrences = c1Norm(current).split(bodyNorm).length - 1;
+          if (occurrences > 0) continue;
+          if (!c1CandidateMatchesTarget(candidate, parsed.body, context, kind)) continue;
+          const replacementLine =
+            parsed.label + ': ' + candidate.body.charAt(0).toUpperCase() + candidate.body.slice(1) + '.';
+          const candLines = [...lines];
+          candLines[li] = replacementLine;
+          const candText = candLines.join('\n');
+          const accept = options?.accept
+            ? options.accept(candText)
+            : conclusionFixNonRegressing(current, candText, chapters, kind, { phase: options?.phase });
+          if (!accept) continue;
+          const trace: ConclusionReuseTrace = {
+            kind,
+            sourceChapterId: sourceId,
+            domainChapterId,
+            targetLine: rawLine.trim(),
+            replacementLine,
+          };
+          state.usedBySource.set(sourceId, (state.usedBySource.get(sourceId) ?? 0) + 1);
+          state.total += 1;
+          state.trace.push(trace);
+          replacements.push(trace);
+          current = candText;
+          applied = true;
+          break;
+        }
+        if (applied) break;
+      }
+    }
+    if (!applied) break;
+  }
+  return { text: current, changed: replacements.length > 0, replacements };
+}
+
+// C-S2 pha xác định (panel C-1 mục 5): chỉ hai ca an toàn, còn lại giữ nguyên.
+export function repairConclusionOneAction(
+  text: string,
+  chapters: ReadonlyArray<{ id: string; text: string }>,
+  kind: DossierSummaryKind,
+  options?: {
+    phase?: 'early' | 'late';
+    accept?: (candText: string) => boolean;
+    excludeBodies?: ReadonlySet<string>;
+  },
+): { text: string; changed: boolean; repairedLines: string[] } {
+  let current = text.normalize('NFC');
+  const repairedLines: string[] = [];
+  for (;;) {
+    const lines = current.split(/\r?\n/u);
+    let applied = false;
+    for (let li = 0; li < lines.length && !applied; li += 1) {
+      const rawLine = lines[li].trim();
+      const parsed = parseConclusionLine(rawLine);
+      if (!parsed) continue;
+      if (options?.excludeBodies?.has(c1Norm(parsed.body))) continue;
+      const clauses = splitConclusionClauses(parsed.body);
+      if (clauses.length < 2) continue;
+      const concreteFlags = clauses.map((c) => c1ClauseConcrete(c));
+      let candLines: string[] | null = null;
+      let newLine = '';
+      const firstVague =
+        (VAGUE_FREQUENCY_RE.test(clauses[0]) && !c1HasMilestone(clauses[0])) ||
+        (!c1HasConcreteObject(clauses[0]) && !c1HasMilestone(clauses[0]));
+      if (firstVague) {
+        // (a) Mệnh đề cụ thể sau bao phủ mệnh đề mơ hồ đầu cùng hành động/đối tượng.
+        const concreteIdx = clauses
+          .map((c, idx) => ({ c, idx }))
+          .filter(({ idx }) => idx > 0 && concreteFlags[idx]);
+        if (concreteIdx.length === 1) {
+          const main = concreteIdx[0].c;
+          const othersSubsumed = clauses.every(
+            (c, idx) => idx === concreteIdx[0].idx || c1ClauseMatch(c, main),
+          );
+          if (othersSubsumed && c1ClauseMatch(clauses[0], main)) {
+            newLine = parsed.label + ': ' + main.charAt(0).toUpperCase() + main.slice(1) + '.';
+            candLines = [...lines];
+            candLines[li] = newLine;
+          }
+        }
+      } else if (
+        concreteFlags.every(Boolean) &&
+        (countWords(parsed.body) > 35 || clauses.some((c) => countWords(c) > 20))
+      ) {
+        // (b) Hai mệnh đề đều cụ thể nhưng vượt giới hạn hình thức: chính ở dòng
+        // Khuyên, phụ cụ thể chuyển xuống thân chương ngay trước dòng Khuyên.
+        const main = clauses[0];
+        const secondary = clauses.slice(1).map(
+          (c) => c.charAt(0).toUpperCase() + c.slice(1) + '.',
+        );
+        const alreadyPresent = secondary.some((s) =>
+          c1Norm(current).includes(c1Norm(s.replace(/[.!?…]+$/u, ''))),
+        );
+        if (!alreadyPresent) {
+          newLine = parsed.label + ': ' + main.charAt(0).toUpperCase() + main.slice(1) + '.';
+          candLines = [...lines];
+          candLines.splice(li, 1, ...secondary, newLine);
+        }
+      }
+      if (!candLines) continue;
+      const candText = candLines.join('\n');
+      const accept = options?.accept
+        ? options.accept(candText)
+        : conclusionFixNonRegressing(current, candText, chapters, kind, { phase: options?.phase });
+      if (!accept) continue;
+      current = candText;
+      repairedLines.push(newLine);
+      applied = true;
+    }
+    if (!applied) break;
+  }
+  return { text: current, changed: repairedLines.length > 0, repairedLines };
 }
 
 function distanceToSummaryBand(wordCount: number, min: number, max: number): number {
@@ -734,7 +1392,13 @@ export async function convergeDossierSummaryBand(params: {
 }): Promise<{
   text: string;
   audit: SummaryAuditResult;
-  metrics?: { proxyFailedBefore: number; proxyFailedAfter: number; phaseCallCounts: { ratio: number; proxy: number } };
+  metrics?: {
+    proxyFailedBefore: number;
+    proxyFailedAfter: number;
+    phaseCallCounts: { ratio: number; proxy: number };
+    conclusionReuse?: ConclusionReuseTrace[];
+    vagueConclusionCount?: number;
+  };
 }> {
   const band =
     params.kind === 'qc'
@@ -784,6 +1448,55 @@ export async function convergeDossierSummaryBand(params: {
     }
   };
   applyHorizon10yCanCuCompact();
+
+  // Gói C C-1: C-S1 tái dùng câu chương nguồn + C-S2 pha xác định, áp sớm và
+  // cuối với giới hạn/vết lũy kế; chấp nhận theo tập lỗi danh tính trên văn cuối.
+  const conclusionReuseState = createConclusionReuseState();
+  const runConclusionFixes = (phase: 'early' | 'late') => {
+    const acceptNormalized = (candRaw: string): boolean => {
+      const candText = applyCl00Normalize(params.normalizeBody(candRaw)).text;
+      return conclusionFixNonRegressing(currentText, candText, params.chapters, params.kind, { phase });
+    };
+    const stateSnapshot = {
+      usedBySource: new Map(conclusionReuseState.usedBySource),
+      total: conclusionReuseState.total,
+      traceLength: conclusionReuseState.trace.length,
+    };
+    const reuse = applyConclusionSourceReuse(currentText, params.chapters, params.kind, {
+      state: conclusionReuseState,
+      phase,
+      accept: acceptNormalized,
+    });
+    if (reuse.changed) {
+      const candText = applyCl00Normalize(params.normalizeBody(reuse.text)).text;
+      if (conclusionFixNonRegressing(currentText, candText, params.chapters, params.kind, { phase })) {
+        currentText = candText;
+        currentAudit = auditDossierSummaryText(currentText, params.chapters, params.kind);
+      } else {
+        conclusionReuseState.usedBySource = stateSnapshot.usedBySource;
+        conclusionReuseState.total = stateSnapshot.total;
+        conclusionReuseState.trace.length = stateSnapshot.traceLength;
+      }
+    }
+    const excludeBodies = new Set(
+      conclusionReuseState.trace.map((t) =>
+        c1Norm(parseConclusionLine(t.replacementLine)?.body ?? t.replacementLine),
+      ),
+    );
+    const oneAction = repairConclusionOneAction(currentText, params.chapters, params.kind, {
+      phase,
+      accept: acceptNormalized,
+      excludeBodies,
+    });
+    if (oneAction.changed) {
+      const candText = applyCl00Normalize(params.normalizeBody(oneAction.text)).text;
+      if (conclusionFixNonRegressing(currentText, candText, params.chapters, params.kind, { phase })) {
+        currentText = candText;
+        currentAudit = auditDossierSummaryText(currentText, params.chapters, params.kind);
+      }
+    }
+  };
+  runConclusionFixes('early');
 
   // Vòng sửa QC: khi kyViolations > 0, viết lại câu chứa nhãn Kỳ thành mốc năm/tuổi cụ thể
   for (let kyRound = 1; kyRound <= 2 && params.kind === "qc" && currentAudit.kyViolations > 0; kyRound += 1) {
@@ -872,6 +1585,7 @@ export async function convergeDossierSummaryBand(params: {
       '- Dùng động từ hành vi cụ thể kèm đối tượng đời sống, số/ngày hoặc mốc thời gian cụ thể.',
       '- Giữ nguyên 100% token dữ kiện: số, ngày, tên sao/cung, độ sáng, Tứ Hóa và thẻ [Nguồn: ...] / [KB:...].',
       '- Mỗi câu tư vấn <= 35 từ (mỗi vế dòng Khuyên <= 20 từ).',
+      '- Dòng Khuyên/Tóm lại: một hành động chính + đối tượng cụ thể + một mốc cụ thể; không hai hành động ngăn chấm phẩy, không "định kỳ/đều đặn/thường xuyên" thay mốc.',
       '- Cấm mở đầu câu văn xuôi bằng "Điểm cần lưu ý là": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.',
       '- Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).',
       '- Trả về đúng thứ tự theo định dạng [1] ..., [2] ...:',
@@ -1711,7 +2425,7 @@ export async function convergeDossierSummaryBand(params: {
       const targets = qcProxyCur.failedSentences.slice(0, 12);
       const proxyPrompt = [
         "[SỬA CÂU HÀNH ĐỘNG ĐỜI SỐNG QC]:",
-        "Viết lại CHỈ các câu dưới đây theo khuôn một mệnh đề: động từ hành vi cụ thể (ghi, hỏi, kiểm tra, đọc lại, ký, đặt, dành, hẹn, chốt, lập, ngủ, tập, đi bộ, đo) + tân ngữ đời sống + mốc số/đơn vị (<=25 từ, câu <=35 từ), giữ nguyên [Nguồn: ...]:",
+        "Viết lại CHỈ các câu dưới đây theo khuôn một mệnh đề: động từ hành vi cụ thể (ghi, hỏi, kiểm tra, đọc lại, ký, đặt, dành, hẹn, chốt, lập, ngủ, tập, đi bộ, đo) + tân ngữ đời sống + mốc số/đơn vị (<=25 từ, câu <=35 từ), giữ nguyên [Nguồn: ...]. Dòng Khuyên/Tóm lại chỉ một hành động chính + một mốc cụ thể, không hai hành động ngăn chấm phẩy, không \"định kỳ/đều đặn/thường xuyên\" thay mốc:",
         "",
         ...targets.map((t, idx) => "[" + (idx + 1) + "] " + t.sentence),
       ].join("\n");
@@ -1914,6 +2628,20 @@ export async function convergeDossierSummaryBand(params: {
     currentAudit = auditDossierSummaryText(currentText, params.chapters, params.kind);
   }
 
+  // C-1 điểm áp cuối: bắt pha LLM viết lại làm dòng kết luận mơ hồ trở lại.
+  runConclusionFixes('late');
+  currentAudit = auditDossierSummaryText(currentText, params.chapters, params.kind);
+  // Vết chỉ tính thay thế còn tồn tại trong văn cuối.
+  const finalTrace = conclusionReuseState.trace.filter((t) =>
+    c1Norm(currentText).includes(c1Norm(t.replacementLine)),
+  );
+  if (finalTrace.length > 0) {
+    console.info(
+      '[dossier-summary] C-S1 conclusion reuse (' + params.kind + '): ' +
+        finalTrace.map((t) => t.sourceChapterId + '->' + params.kind).join(', '),
+    );
+  }
+
   return {
     text: currentText,
     audit: currentAudit,
@@ -1921,6 +2649,8 @@ export async function convergeDossierSummaryBand(params: {
       proxyFailedBefore: qcProxyFailedBefore,
       proxyFailedAfter: qcProxyFailedAfter,
       phaseCallCounts: qcPhaseCallCounts,
+      conclusionReuse: finalTrace,
+      vagueConclusionCount: currentAudit.vagueConclusionCount ?? 0,
     },
   };
 }

@@ -2480,6 +2480,9 @@ export function registerApiRoutes(
         ...(validated.missingChapterIds
           ? { missingChapterIds: validated.missingChapterIds }
           : {}),
+        ...(validated.missingFields
+          ? { missingFields: validated.missingFields }
+          : {}),
       });
       return;
     }
@@ -2576,10 +2579,14 @@ export function registerApiRoutes(
           clarityIssueCount: audit.clarityIssueCount,
           r03Violations: audit.r03Violations ?? 0,
           kyViolations: audit.kyViolations,
+          vagueConclusionCount: audit.vagueConclusionCount ?? 0,
           ...(summaryMetrics ? {
             proxyFailedBefore: summaryMetrics.proxyFailedBefore,
             proxyFailedAfter: summaryMetrics.proxyFailedAfter,
             phaseCallCounts: summaryMetrics.phaseCallCounts,
+            conclusionReuse: (summaryMetrics.conclusionReuse ?? []).map(
+              (t) => t.sourceChapterId + '->' + t.kind,
+            ),
           } : {}),
           passed: audit.passed,
         }),
