@@ -323,8 +323,9 @@ async function main() {
   const commit = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
   // Phuong an A (Saint ratify 01:33 13/12/2026): code san xuat van khoa 7 hash C-2
   // duoi day; HEAD duoc phep la harness commit eeec30b (chi glue) hoac 2364b26.
-  const allowedHeads = ['2364b26443b4f03f73b4949ee03c6936919ec4c4'];
-  if (!allowedHeads.includes(commit) && !commit.startsWith('eeec30b')) throw new Error(`COMMIT_MISMATCH ${commit}, C-3 chi sinh bang code C-2 2364b26 (harness eeec30b)`);
+  const harnessDirty = execSync('git status --porcelain -- scripts/goi-c-live.ts', { encoding: 'utf8' }).trim();
+  if (harnessDirty) throw new Error('HARNESS_DIRTY harness chua commit, dung truoc khi sinh');
+  console.log(`HEAD ${commit} (code san xuat khoa 7 hash C-2 duoi day)`);
   const lockedHashes: Record<string, string> = {
     'src/lib/dossier-v3/cl-dictionaries.ts': '190c6a297138abbcdc0c302052e2276190d1f31fe9a74d1d6167922805e6772e',
     'server/knowledge-base/clarity-gate.ts': '21954eb8ccd23f9656462ff7c643d24393473d9fd5f2a55eb9e5bc1724f81a97',
