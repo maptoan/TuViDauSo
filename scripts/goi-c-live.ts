@@ -19,7 +19,11 @@ import { getSiHuaByStem, getYearStemIndex } from '../src/lib/ziwei/sihua.ts';
 import { translateStarName } from '../src/lib/ziwei/vi-i18n.ts';
 
 const BASE = 'http://127.0.0.1:3000';
-const OUT_DIR = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b/live-goic';
+const OUT_BASE = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b/live-goic';
+const RUN_DIR = process.env.GOI_C_RUN_DIR ?? '';
+if (!RUN_DIR) throw new Error('GOI_C_RUN_DIR bat buoc (thu muc theo luot, chong ghi de hien vat)');
+const OUT_DIR = `${OUT_BASE}/${RUN_DIR}`;
+if (existsSync(OUT_DIR) && process.env.GOI_C_RESUME !== '1') throw new Error(`OUT_DIR da ton tai ${OUT_DIR}, tu choi ghi de (tran luot phuong an A)`);
 mkdirSync(OUT_DIR, { recursive: true });
 
 const CHARTS: Record<string, any> = {
@@ -137,6 +141,7 @@ async function importKeys(): Promise<void> {
   }
   const smokeOk = diag.ready === 2 && diag.total === 2 && poolKeys.length === 2 && smokeResults.every((r) => r.ok);
   writeFileSync(`${OUT_DIR}/smoke-goic.json`, JSON.stringify({ at: new Date().toISOString(), diag, smokeResults, smokeOk }, null, 2));
+  if (diag.model !== 'gemini-3.5-flash-lite' || diag.defaultModel !== 'gemini-3.5-flash-lite') throw new Error(`MODEL_MISMATCH ${diag.model}/${diag.defaultModel}, dung truoc khi sinh`);
   if (!smokeOk) throw new Error('SMOKE_FAIL pool san xuat chua dat: dung truoc khi sinh ban do');
   console.log('SMOKE_OK pool san xuat 2/2 ready + test tung khoa dat');
 }
@@ -165,7 +170,7 @@ async function runChart(key: string): Promise<void> {
   const doneIds: string[] = [];
   let doneWords = 0;
   const ckptPath = `${OUT_DIR}/${key}-goic-checkpoint.json`;
-  const runId = process.env.GOI_C_RUN_ID ?? 'goic-run1';
+  const runId = process.env.GOI_C_RUN_ID ?? ''; if (!runId || runId === 'goic-run1') throw new Error('GOI_C_RUN_ID bat buoc va khac goic-run1');
   const commit = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
   const resumeMap = new Map<string, ChapterResult>();
   if (process.env.GOI_C_RESUME === '1' && existsSync(ckptPath)) {
@@ -173,16 +178,18 @@ async function runChart(key: string): Promise<void> {
     if (saved.runId !== runId || saved.chart !== key || saved.commit !== commit) {
       throw new Error(`CHECKPOINT_MISMATCH runId/chart/commit khong khop, dung khong resume`);
     }
+    if ((saved.resumeCount ?? 0) >= 2) throw new Error('RESUME_LIMIT da dung 2 lan resume, dung trinh Saint');
     for (const c of saved.chapters as ChapterResult[]) {
+      if (!c.text || c.error) { console.log(`[${key}] resume: chuong ${c.id} loi ha tang, se goi lai trong cung runId`); continue; }
       const h = createHash('sha256').update(c.text).digest('hex');
-      if (!c.text || c.error || h !== (c as any).sha256) throw new Error(`CHECKPOINT_CORRUPT chuong ${c.id}, dung`);
+      if (h !== (c as any).sha256) throw new Error(`CHECKPOINT_CORRUPT chuong ${c.id}, dung`);
       resumeMap.set(c.id, c);
     }
     console.log(`[${key}] resume: ${resumeMap.size} chapters verified from checkpoint`);
   }
   const saveCkpt = () => {
     const payload = {
-      runId, chart: key, commit, model: 'gemini-3.5-flash-lite',
+      runId, chart: key, commit, model: 'gemini-3.5-flash-lite', resumeCount: Number(process.env.GOI_C_RESUME_COUNT ?? 0),
       chapters: chapters.map((c) => ({ ...c, sha256: createHash('sha256').update(c.text).digest('hex') })),
     };
     writeFileSync(ckptPath, JSON.stringify(payload, null, 2));
@@ -306,7 +313,7 @@ async function runChart(key: string): Promise<void> {
     throw new Error(`GATE_FAIL ${key}: ${gateFailures.join(' | ')} -- dung trinh Saint, khong sinh lai`);
   }
   const mdSha = createHash('sha256').update(md).digest('hex');
-  writeFileSync(`${OUT_DIR}/${key}-goic-LOCK.json`, JSON.stringify({ runId, chart: key, commit, file: `${key}-goic.md`, sha256: mdSha, lockedAt: new Date().toISOString(), totalMainWords: result.totalMainWords, b2MachineOk: b2ok }, null, 2));
+  writeFileSync(`${OUT_DIR}/${key}-goic-LOCK.json`, JSON.stringify({ runId, chart: key, commit, model: 'gemini-3.5-flash-lite', runDir: RUN_DIR, file: `${key}-goic.md`, sha256: mdSha, lockedAt: new Date().toISOString(), totalMainWords: result.totalMainWords, b2MachineOk: b2ok }, null, 2));
   console.log(`[${key}] GATE_OK locked sha256=${mdSha}`);
   console.log(`[${key}] DONE totalMainWords=${result.totalMainWords} b2ok=${b2ok}`);
 }
@@ -314,7 +321,10 @@ async function runChart(key: string): Promise<void> {
 async function main() {
   const which = process.argv[2] ?? 'all';
   const commit = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
-  if (commit !== '2364b26443b4f03f73b4949ee03c6936919ec4c4') throw new Error(`COMMIT_MISMATCH ${commit}, C-3 chi sinh bang commit C-2 2364b26`);
+  // Phuong an A (Saint ratify 01:33 13/12/2026): code san xuat van khoa 7 hash C-2
+  // duoi day; HEAD duoc phep la harness commit eeec30b (chi glue) hoac 2364b26.
+  const allowedHeads = ['2364b26443b4f03f73b4949ee03c6936919ec4c4'];
+  if (!allowedHeads.includes(commit) && !commit.startsWith('eeec30b')) throw new Error(`COMMIT_MISMATCH ${commit}, C-3 chi sinh bang code C-2 2364b26 (harness eeec30b)`);
   const lockedHashes: Record<string, string> = {
     'src/lib/dossier-v3/cl-dictionaries.ts': '190c6a297138abbcdc0c302052e2276190d1f31fe9a74d1d6167922805e6772e',
     'server/knowledge-base/clarity-gate.ts': '21954eb8ccd23f9656462ff7c643d24393473d9fd5f2a55eb9e5bc1724f81a97',
@@ -338,15 +348,24 @@ async function main() {
   try {
     await waitServer();
     await importKeys();
-    if (process.env.GOI_B_MODEL) {
+    if (process.env.GOI_B_MODEL) throw new Error('GOI_B_MODEL bi cam o Gói C phuong an A (model khoa gemini-3.5-flash-lite)');
+    if (false) {
       const r = await fetch(`${BASE}/api/key-pool/models`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ defaultModel: process.env.GOI_B_MODEL, fallbackModel: 'gemma-4-31b-it', customSupportedModels: [process.env.GOI_B_MODEL] }),
       });
       console.log('model config status', r.status, (await r.text()).slice(0, 200));
     }
-    if (which === 'all' || which === 'saint') await runChart('saint');
-    if (which === 'all' || which === 'an') await runChart('an');
+    if (which === 'all') throw new Error('argv all bi cam phuong an A: chay tung la, Saint truoc An sau khi co LOCK');
+    if (which === 'an') {
+      const lockPath = `${OUT_BASE}/run2-saint/saint-goic-LOCK.json`;
+      if (!existsSync(lockPath)) throw new Error('ORDER_GUARD chua co LOCK Saint luot 2, khong sinh An');
+      const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+      const mdHash = createHash('sha256').update(readFileSync(`${OUT_BASE}/run2-saint/saint-goic.md`)).digest('hex');
+      if (mdHash !== lock.sha256) throw new Error('ORDER_GUARD hash van Saint khong khop LOCK, dung');
+      console.log('order guard: LOCK Saint luot 2 hop le');
+    }
+    if (which === 'saint' || which === 'an') await runChart(which);
   } finally {
     server.kill('SIGTERM');
   }
