@@ -475,7 +475,7 @@ function buildCl00PromptGuidance(): string {
     cl00Lines,
     "   - Mỗi câu tư vấn phải có động từ hành vi + tân ngữ cụ thể (không viết lời khuyên chung chung).",
     "   - Câu chứa cặp đối lập (quyết ngay/chờ, lớn/nhỏ, nhanh/chắc chắn, thuận/vướng) phải nêu tiêu chí phân tách rõ ràng (hạn chót, ngày/tuần, người liên quan, con số).",
-    "   - Câu mô tả xu hướng phải nêu biểu hiện quan sát được trong đời sống thực tế.",
+    "   - Câu xu hướng năm/giai đoạn phải đủ hướng biến chuyển + miền đời sống + biểu hiện quan sát được (sự kiện hoặc đối tượng cụ thể như chi tiêu, thu nhập, thăng tiến, giấy tờ, nhà cửa; danh từ miền trừu tượng như tài chính/quan hệ một mình chưa đủ, biểu hiện được phép ở câu ngay sau cùng đoạn). Ẩn dụ (giằng co, va chạm, mở vận, sóng gió) phải được giải thích bằng biểu hiện ngay trong câu hoặc câu kề sau cùng đoạn.",
     "   - Câu khuyên tối đa 35 từ; mỗi vế của dòng \"Khuyên:\" ngăn bởi dấu chấm phẩy tối đa 20 từ.",
     "   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).",
     "   - Câu mẫu đạt cổng: \"" + CL_GATE_SAMPLE_SENTENCE + "\"",

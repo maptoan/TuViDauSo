@@ -3212,10 +3212,10 @@ const Y2_BRIGHTNESS_PHRASES: Record<string, string> = {
 };
 
 const Y2_SIHUA_YEAR_PHRASES: Record<string, string> = {
-  "禄": "tạo động lực mở rộng cơ hội và nguồn lực phát triển",
-  "权": "thúc đẩy quyền chủ động và năng lực xoay xở trong công việc",
-  "科": "giúp giữ nhịp ổn định nhờ uy tín, học hỏi và sự hỗ trợ đúng lúc",
-  "忌": "đòi hỏi sự thận trọng, kiểm soát rủi ro và giữ kỷ luật hành động",
+  "禄": "tạo động lực mở rộng cơ hội công việc và nguồn thu nhập",
+  "权": "thúc đẩy quyền chủ động trong công việc, giúp đương số chốt hạn chót và người phụ trách rõ ràng",
+  "科": "giúp giữ nhịp ổn định nhờ uy tín và sự hỗ trợ của đồng nghiệp trong công việc",
+  "忌": "đòi hỏi sự thận trọng với giấy tờ, hợp đồng và chi tiêu, kiểm soát rủi ro chặt chẽ",
 };
 
 function findPalaceInChartForY2(chart: ZiweiChart, headingLabel: string) {

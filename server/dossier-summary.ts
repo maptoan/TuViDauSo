@@ -236,6 +236,7 @@ function buildSummaryClGuidance(): string {
     '   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).',
     '   - Cấm mở đầu câu văn xuôi bằng "Điểm cần lưu ý là": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.',
     '   - Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).',
+    '   - Câu xu hướng năm/giai đoạn phải đủ hướng biến chuyển + miền đời sống + biểu hiện quan sát được (sự kiện hoặc đối tượng cụ thể như chi tiêu, thu nhập, thăng tiến, giấy tờ; danh từ miền trừu tượng một mình chưa đủ). Ẩn dụ (giằng co, va chạm, mở vận, sóng gió) phải được giải thích bằng biểu hiện ngay trong câu hoặc câu kề sau cùng đoạn.',
   ].join("\n");
 }
 
@@ -851,6 +852,28 @@ export function conclusionFixNonRegressing(
   const delta = Math.abs(cand.audit.wordCount - cur.audit.wordCount);
   if (candDist > curDist + delta) return false;
   return true;
+}
+
+
+// L6 (C-2): kiểm không phát sinh lỗi CL mới theo danh tính câu khi nhận
+// bản sửa QC/ch.8. Hẹp hơn conclusionFixNonRegressing (dành C-S1): không
+// xét tỉ lệ sao/cung/dải từ/proxy vì các cổng đó đã có điều kiện riêng tại
+// từng điểm nhận; chỉ chặn trường hợp giảm tổng lỗi nhưng tạo lỗi CL mới
+// (vd CL-08 mới) mà so tổng số không bắt được.
+export function clarityErrorsNonRegressing(
+  currentText: string,
+  candText: string,
+  kind: DossierSummaryKind,
+): boolean {
+  const sectionId = kind === 'qc' ? 'quick_conclusion' : 'horizon_10y';
+  const cur = new Set(
+    lintClarity(currentText, { sectionId }).violations.map(
+      (v) => v.rule + ':' + c1Norm(v.sentence),
+    ),
+  );
+  return lintClarity(candText, { sectionId }).violations.every((v) =>
+    cur.has(v.rule + ':' + c1Norm(v.sentence)),
+  );
 }
 
 // C-S1: tái dùng nguyên văn câu cụ thể chương nguồn tại QC/ch.8 (đăng ký mục 3).
@@ -1568,14 +1591,25 @@ export async function convergeDossierSummaryBand(params: {
     const clRes = lintClarity(currentText, {
       sectionId: params.kind === 'qc' ? 'quick_conclusion' : 'horizon_10y',
     });
-    const seenSents = new Set<string>();
     const targets: Array<{ sentence: string; rule: string; reason: string }> = [];
+    const targetBySent = new Map<string, { sentence: string; rule: string; reason: string }>();
     for (const v of clRes.violations) {
       const sKey = v.sentence.trim();
-      if (!sKey || seenSents.has(sKey)) continue;
-      seenSents.add(sKey);
-      targets.push({ sentence: sKey, rule: v.rule, reason: v.reason });
-      if (targets.length >= 12) break;
+      if (!sKey) continue;
+      const existing = targetBySent.get(sKey);
+      if (existing) {
+        // Câu mắc hai luật (vd ẩn dụ + xu hướng CL-08) giữ cả hai lý do
+        // trong prompt sửa, không khử trùng mất một yêu cầu (panel C-2).
+        if (!existing.reason.includes(v.reason)) {
+          existing.reason += " | " + v.reason;
+          existing.rule += "+" + v.rule;
+        }
+        continue;
+      }
+      if (targets.length >= 12) continue;
+      const t = { sentence: sKey, rule: v.rule, reason: v.reason };
+      targetBySent.set(sKey, t);
+      targets.push(t);
     }
     if (targets.length === 0) break;
 
@@ -1588,6 +1622,7 @@ export async function convergeDossierSummaryBand(params: {
       '- Dòng Khuyên/Tóm lại: một hành động chính + đối tượng cụ thể + một mốc cụ thể; không hai hành động ngăn chấm phẩy, không "định kỳ/đều đặn/thường xuyên" thay mốc.',
       '- Cấm mở đầu câu văn xuôi bằng "Điểm cần lưu ý là": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.',
       '- Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).',
+      '- Câu xu hướng (năm/giai đoạn) phải đủ hướng biến chuyển + miền đời sống + biểu hiện quan sát được (sự kiện/đối tượng cụ thể, không chỉ danh từ miền trừu tượng); ẩn dụ phải được giải thích bằng biểu hiện ngay trong câu hoặc câu kề sau. Viết lại giữ nguyên năm/số/nguồn/sao/hóa, không bịa biểu hiện hay dự báo mới.',
       '- Trả về đúng thứ tự theo định dạng [1] ..., [2] ...:',
       '',
       ...targets.map((t, idx) => '[' + (idx + 1) + '] (' + t.rule + ': ' + t.reason + ') ' + t.sentence),
@@ -1632,7 +1667,10 @@ export async function convergeDossierSummaryBand(params: {
       candAudit.clarityIssueCount < currentAudit.clarityIssueCount &&
       candAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
       candAudit.kyViolations <= currentAudit.kyViolations &&
-      checklistOk
+      checklistOk &&
+      // L6: giảm tổng lỗi nhưng phát sinh lỗi mới theo danh tính (vd CL-08
+      // mới) thì loại bản sửa, không nhận theo tổng số (panel C-2).
+      clarityErrorsNonRegressing(currentText, candText, params.kind)
     ) {
       currentText = candText;
       currentAudit = candAudit;
@@ -1649,7 +1687,8 @@ export async function convergeDossierSummaryBand(params: {
       if (
         fbAudit.clarityIssueCount < currentAudit.clarityIssueCount &&
         fbAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
-        fbAudit.kyViolations <= currentAudit.kyViolations
+        fbAudit.kyViolations <= currentAudit.kyViolations &&
+        clarityErrorsNonRegressing(currentText, fbText, params.kind)
       ) {
         currentText = fbText;
         currentAudit = fbAudit;
@@ -2409,7 +2448,8 @@ export async function convergeDossierSummaryBand(params: {
           detAudit.kyViolations <= currentAudit.kyViolations &&
           (detAudit.r03Violations ?? 0) <= (currentAudit.r03Violations ?? 0) &&
           ratioCapOk &&
-          bandOk
+          bandOk &&
+          clarityErrorsNonRegressing(currentText, detText, params.kind)
         ) {
           currentText = detText;
           currentAudit = detAudit;
@@ -2447,7 +2487,11 @@ export async function convergeDossierSummaryBand(params: {
         const orig = targets[i].sentence;
         if (!rep || !currentText.includes(orig)) continue;
         if (!readerProxyPass(rep, { isConclusionLine: targets[i].isConclusionLine }).passed) continue;
-        if (lintClarity(rep, qcSectionOpts).violations.length > 0) continue;
+        if (
+          lintClarity(rep, { ...qcSectionOpts, disabledRules: new Set(['CL-08' as const]) })
+            .violations.length > 0
+        )
+          continue;
         const candText = applyCl00Normalize(params.normalizeBody(replaceSentencePreservingPunct(currentText, orig, rep).text)).text;
         const candAudit = auditDossierSummaryText(candText, params.chapters, params.kind);
         const ratioCapOk =
@@ -2460,7 +2504,8 @@ export async function convergeDossierSummaryBand(params: {
           candAudit.kyViolations <= currentAudit.kyViolations &&
           (candAudit.r03Violations ?? 0) <= (currentAudit.r03Violations ?? 0) &&
           ratioCapOk &&
-          bandOk
+          bandOk &&
+          clarityErrorsNonRegressing(currentText, candText, params.kind)
         ) {
           currentText = candText;
           currentAudit = candAudit;
@@ -2556,7 +2601,8 @@ export async function convergeDossierSummaryBand(params: {
           detAudit.kyViolations <= currentAudit.kyViolations &&
           (detAudit.r03Violations ?? 0) <= (currentAudit.r03Violations ?? 0) &&
           ratioCapOk &&
-          bandOk
+          bandOk &&
+          clarityErrorsNonRegressing(currentText, detText, params.kind)
         ) {
           currentText = detText;
           currentAudit = detAudit;

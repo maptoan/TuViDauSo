@@ -9,6 +9,11 @@ import {
   CL_QUANTITY_WORDS,
   CL_COMPARISON_WORDS,
   CL08_METAPHORS,
+  CL08_DOMAIN_NOUNS,
+  CL08_DIRECTION_MARKERS,
+  CL08_MANIFESTATION_MARKERS,
+  CL08_MANIFESTATION_VERBS,
+  CL08_HEADING_PREFIXES,
   CL01_OPENING_FRAMES,
   CL02_DEFINITION_EXCLUSIONS,
   CL00_REPLACEMENTS,
@@ -317,6 +322,11 @@ interface ExtractedSentence {
   lineText: string;
   isConclusionLine: boolean;
   isKhuyenLine: boolean;
+  // C-2 L1/L4: danh tính đoạn/mục để câu kề giải thích chỉ tính khi cùng
+  // đoạn; tiêu đề/Căn cứ/dòng trống/dòng kết luận/mục danh sách đều cắt đoạn.
+  paragraphId: number;
+  // Phụ lục B1-B4 (mẫu B3 đã khóa) không thuộc cổng CL-08 thân bài.
+  inAppendix: boolean;
 }
 
 function stripNumberedHeadingPrefix(sent: string): string {
@@ -447,6 +457,12 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
   const lines = mergeLoneLabelLines(nfcText.split(/\r?\n/));
   const result: ExtractedSentence[] = [];
   let paraBuf: string[] = [];
+  let paragraphSeq = 0;
+  let inAppendix = false;
+  const nextParagraphId = (): number => {
+    paragraphSeq += 1;
+    return paragraphSeq;
+  };
   let inCanCuContinuation = false;
   let skipCanCuBlock = false;
   let inMetaBlock = false;
@@ -472,6 +488,7 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
           .trim(),
       )
       .filter(Boolean);
+    const paragraphId = nextParagraphId();
     for (const p of parts) {
       const cleaned = stripNumberedHeadingPrefix(p);
       if (!cleaned) continue;
@@ -480,6 +497,8 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
         lineText: p,
         isConclusionLine: false,
         isKhuyenLine: false,
+        paragraphId,
+        inAppendix,
       });
     }
   };
@@ -533,6 +552,15 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
       if (!palaceSplit.rest) continue;
       s = palaceSplit.rest;
     }
+    if (/^##\s*Phụ lục\s+B[1-4]\b/iu.test(s)) {
+      flushPara();
+      inAppendix = true;
+      continue;
+    }
+    if (/^##\s/.test(s) && inAppendix) {
+      flushPara();
+      inAppendix = false;
+    }
     if (
       /^#{1,6}\s/.test(s) ||
       /^\*\*[^*\n]+\*\*:?\s*$/u.test(s) ||
@@ -578,12 +606,15 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
             .trim(),
         )
         .filter(Boolean);
+      const paragraphId = nextParagraphId();
       for (const p of parts) {
         result.push({
           text: p,
           lineText: s,
           isConclusionLine: true,
           isKhuyenLine: isKhuyen,
+          paragraphId,
+          inAppendix,
         });
       }
       continue;
@@ -598,12 +629,15 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
         .split(/[.!?…]+/)
         .map((x) => x.replace(/\uE004DEC_(\d)_(\d)\uE005/g, (_m, a, b) => a + "." + b).trim())
         .filter(Boolean);
+      const paragraphId = nextParagraphId();
       for (const p of parts) {
         result.push({
           text: p,
           lineText: s,
           isConclusionLine: false,
           isKhuyenLine: false,
+          paragraphId,
+          inAppendix,
         });
       }
       continue;
@@ -1022,34 +1056,121 @@ export function lintClarity(
     }
   }
 
-  // CL-08: canh bao cau mo ta xu huong (khong chan)
+  // ─── CL-08 cổng chặn (Gói C C-2, L1/L3/L4 Saint ratify 00:40 13/12/2026) ───
+  // Luật xu hướng: câu có dấu hiệu xu hướng (năm/giai đoạn/xu hướng/đại hạn/
+  // chặng) VÀ dấu hiệu hướng/trạng thái biến chuyển mới thuộc luật; yêu cầu
+  // miền đời sống + ≥1 biểu hiện quan sát được, mỗi thành phần được phép ở
+  // câu ngay sau cùng đoạn gắn rõ (chung token miền hoặc đại từ liên kết).
+  // Luật ẩn dụ xét độc lập (bỏ else-if): câu kề sau cùng đoạn phải giải
+  // thích bằng biểu hiện; danh từ miền/động từ chung một mình không đủ.
+  // Ngoại lệ hẹp L3: tiêu đề cấu trúc dính đầu câu bị cắt tiền tố, dòng
+  // Căn cứ thuần kỹ thuật, câu dẫn mục «như sau» thuần cấu trúc. Dòng
+  // Khuyên/Tóm lại không miễn trừ.
   if (!disabled?.has("CL-08")) {
+    const stripCl08Heading = (sent: string): string => {
+      let out = sent.trim();
+      for (const h of CL08_HEADING_PREFIXES) {
+        if (out.toLowerCase().startsWith(h.normalize("NFC").toLowerCase())) {
+          out = out.slice(h.length).trim();
+          break;
+        }
+      }
+      return out;
+    };
+    const isPureCanCuSentence = (sent: string): boolean => {
+      const t = sent.trim();
+      if (!/^(?:Căn cứ|Căn cứ ngắn):/iu.test(t)) return false;
+      // Thuần kỹ thuật: có sao/cung/hóa và không chứa miền đời sống CL-08
+      // ngoài nhãn; phần nhận định đời sống cùng câu vẫn bị kiểm (L3).
+      const body = t.replace(/^(?:Căn cứ|Căn cứ ngắn):\s*/iu, "");
+      const hasTech = /(?:Hóa\s+(?:Lộc|Quyền|Khoa|Kỵ)|tự hóa|cung\s+\p{L}|sao\s+\p{L}|tọa thủ|hội tại|lưu niên|đại hạn)/iu.test(body);
+      if (!hasTech) return false;
+      const lifeDomains = CL08_DOMAIN_NOUNS.filter(
+        (n) => !["ngày", "tuần", "tháng", "giờ", "lịch", "nhà"].includes(n),
+      );
+      return !lifeDomains.some((n) => hasWordMatch(body, n));
+    };
+    const isListIntroSentence = (sent: string): boolean =>
+      /như sau\s*$/iu.test(sent.trim()) &&
+      !CL08_DIRECTION_MARKERS.some((m) => hasWordMatch(sent, m));
+    const hasManifestation = (sent: string): boolean => {
+      if (CL08_MANIFESTATION_MARKERS.some((m) => hasWordMatch(sent, m))) return true;
+      // Số + đơn vị/tiền/% là biểu hiện; năm YYYY trần không tính.
+      const noYear = sent.replace(/năm\s+\d{4}/giu, " ");
+      if (CONCRETE_TIME_OR_NUM_RE.test(noYear) && /\d/u.test(noYear)) return true;
+      // Động từ biểu hiện + đối tượng miền trong tối đa 6 từ tiếp theo.
+      for (const verb of CL08_MANIFESTATION_VERBS) {
+        const re = buildWordBoundRegex(escapeRegExpSafe(verb.normalize("NFC")), "iu");
+        const m = re.exec(sent);
+        if (!m) continue;
+        if (verb === "lưu" && /^lưu\s+(?:ý|tâm|hóa|tuế|niên|năm)(?!\p{L})/iu.test(sent.slice(m.index))) continue;
+        const after = sent.slice(m.index + m[0].length).trim();
+        const window6 = after.split(/\s+/u).slice(0, 6).join(" ");
+        if (CL08_DOMAIN_NOUNS.some((n) => hasWordMatch(window6, n))) return true;
+      }
+      return false;
+    };
+    const domainsIn = (sent: string): string[] =>
+      CL08_DOMAIN_NOUNS.filter((n) => hasWordMatch(sent, n));
+    const nextLinked = (cur: string, next: string): boolean => {
+      if (!next) return false;
+      if (/(?:điều này|việc này|mặt này|một mặt|mặt còn lại|năm này|giai đoạn này|đương số|chặng này)/iu.test(next)) return true;
+      const curDomains = new Set(domainsIn(cur));
+      return domainsIn(next).some((n) => curDomains.has(n));
+    };
+
     for (let i = 0; i < allSents.length; i += 1) {
-      const s = allSents[i].text;
-      const nextS = allSents[i + 1]?.text ?? "";
-      const metaphor = CL08_METAPHORS.find((m) => hasWordMatch(s, m));
+      const item = allSents[i];
+      if (item.inAppendix) continue;
+      const rawSent = item.text;
+      const sent = stripCl08Heading(rawSent);
+      if (!sent) continue;
+      if (isPureCanCuSentence(sent) || isListIntroSentence(sent)) continue;
+      const nextItem = allSents[i + 1];
+      const nextSent =
+        nextItem && nextItem.paragraphId === item.paragraphId
+          ? stripCl08Heading(nextItem.text)
+          : "";
+      const nextUsable = nextSent && !isPureCanCuSentence(nextSent) ? nextSent : "";
+      const linkedNext = nextUsable && nextLinked(sent, nextUsable) ? nextUsable : "";
+
+      // L4: ẩn dụ, xét độc lập với luật xu hướng.
+      const metaphor = CL08_METAPHORS.find((m) => hasWordMatch(sent, m));
       if (metaphor) {
-        const explained =
-          CL_LIFE_DOMAIN_NOUNS.some((n) => hasWordMatch(nextS, n)) ||
-          CL_ACTION_VERBS.some((v) => hasActionVerbMatch(nextS, v));
-        if (!explained) {
-          warnings.push({
+        const explainedHere = hasManifestation(sent.replace(metaphor, " "));
+        const explainedNext = linkedNext ? hasManifestation(linkedNext) : false;
+        if (!explainedHere && !explainedNext) {
+          violations.push({
             rule: "CL-08",
-            sentence: s,
-            reason: "Ẩn dụ " + "'" + " + metaphor + " + "'" + " chưa có câu kề sau giải thích bằng biểu hiện đời sống.",
-            severity: "warning",
+            sentence: rawSent,
+            reason:
+              "Ẩn dụ '" + metaphor + "' chưa được giải thích bằng biểu hiện đời sống quan sát được trong câu hoặc câu kề sau cùng đoạn (CL-08/L4).",
+            severity: "error",
           });
         }
-      } else if (/(?:năm\s+\d{4}|giai đoạn|xu hướng)/iu.test(s)) {
-        const hasDomain = CL_LIFE_DOMAIN_NOUNS.some((n) => hasWordMatch(s, n));
-        if (!hasDomain) {
-          warnings.push({
-            rule: "CL-08",
-            sentence: s,
-            reason: "Câu mô tả xu hướng năm/giai đoạn nên nêu rõ miền đời sống và biểu hiện quan sát được.",
-            severity: "warning",
-          });
-        }
+      }
+
+      // L1: câu xu hướng = dấu hiệu xu hướng + hướng/biến chuyển.
+      const hasTrendMarker = /(?:năm\s+\d{4}|các năm\s+\d{4}|giai đoạn|xu hướng|đại hạn|chặng\s+(?:này|mới|cũ|quan hệ|công việc|\d))/iu.test(sent);
+      if (!hasTrendMarker) continue;
+      const direction = CL08_DIRECTION_MARKERS.find((m) => hasWordMatch(sent, m));
+      if (!direction) continue;
+      const missing: string[] = [];
+      const hasDomain =
+        domainsIn(sent).length > 0 || (linkedNext ? domainsIn(linkedNext).length > 0 : false);
+      if (!hasDomain) missing.push("miền đời sống");
+      const hasManifest =
+        hasManifestation(sent) || (linkedNext ? hasManifestation(linkedNext) : false);
+      if (!hasManifest) missing.push("biểu hiện quan sát được");
+      if (missing.length > 0) {
+        violations.push({
+          rule: "CL-08",
+          sentence: rawSent,
+          reason:
+            "Câu xu hướng (hướng '" + direction + "') thiếu " + missing.join(" và ") +
+            " trong câu hoặc câu kề sau cùng đoạn gắn rõ (CL-08/L1).",
+          severity: "error",
+        });
       }
     }
   }

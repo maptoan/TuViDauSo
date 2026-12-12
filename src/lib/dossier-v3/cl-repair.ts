@@ -183,8 +183,11 @@ export function splitCl05Deterministic(
 
   for (let pass = 0; pass < 5; pass += 1) {
     const res = lintClarity(current, options);
+    const cl08Sents05 = new Set(
+      res.violations.filter((v) => v.rule === "CL-08").map((v) => v.sentence.trim()),
+    );
     const cl05Targets = res.violations
-      .filter((v) => v.rule === "CL-05")
+      .filter((v) => v.rule === "CL-05" && !cl08Sents05.has(v.sentence.trim()))
       .map((v) => v.sentence.trim())
       .filter(Boolean);
     if (cl05Targets.length === 0) break;
@@ -465,10 +468,13 @@ function stripCl07KyDeltaPrePass(
   let current = text;
   let changed = false;
   const initLint = lintClarity(current, options);
+  const cl08SentsKy = new Set(
+    initLint.violations.filter((v) => v.rule === "CL-08").map((v) => v.sentence.trim()),
+  );
   const cl07Targets = Array.from(
     new Set(
       initLint.violations
-        .filter((v) => v.rule === "CL-07" && kyMatchRe.test(v.sentence))
+        .filter((v) => v.rule === "CL-07" && kyMatchRe.test(v.sentence) && !cl08SentsKy.has(v.sentence.trim()))
         .map((v) => v.sentence.trim())
         .filter(Boolean),
     ),
@@ -520,10 +526,18 @@ export function repairClarityDeterministicFallback(
 
     const seen = new Set<string>();
     let roundChanged = false;
+    // L5 (C-2): câu lỗi CL-08 cấm pool-substitute và cấm sửa xác định thay
+    // nội dung; giữ nguyên cho retry LLM viết lại bảo toàn dữ kiện. Xét theo
+    // tập câu CL-08 của toàn văn, bất kể thứ tự violation (câu mắc CL-03
+    // kèm CL-08 cũng không bị sửa theo CL-03).
+    const cl08Sents = new Set(
+      res.violations.filter((x) => x.rule === "CL-08").map((x) => x.sentence.trim()),
+    );
 
     for (const v of res.violations) {
       const sText = v.sentence.trim();
       if (!sText || seen.has(sText)) continue;
+      if (cl08Sents.has(sText)) continue;
       seen.add(sText);
 
       const loc = locateSentenceFlex(current, sText);
@@ -611,7 +625,12 @@ function validateProxyAndClarity(
 ): boolean {
   const proxy = readerProxyPass(candidateSentence, { isConclusionLine: options?.isConclusionLine });
   if (!proxy.passed) return false;
-  return lintClarity(candidateSentence, { sectionId: options?.sectionId }).violations.length === 0;
+  // CL-08 phụ thuộc câu kề cùng đoạn nên không phán trên câu rời; audit
+  // toàn văn sau khi thay vào vị trí thật là cổng quyết định (panel C-2).
+  return lintClarity(candidateSentence, {
+    sectionId: options?.sectionId,
+    disabledRules: new Set(["CL-08"]),
+  }).violations.length === 0;
 }
 
 const DOMAIN_PRIORITY_TEMPLATES: ReadonlyArray<{
@@ -765,6 +784,17 @@ export function repairProxySentenceDeterministic(
     .replace(/\s+/g, " ")
     .trim();
   if (!core) return null;
+  // L5 (C-2): câu lỗi CL-08 không sửa bằng mẫu xác định; để retry LLM viết
+  // lại bảo toàn năm/số/nguồn/sao/hóa. Kiểm trên câu rời là bảo thủ: câu
+  // xu hướng/ẩn dụ chưa tự đủ biểu hiện trong chính câu thì không đụng.
+  if (
+    lintClarity(nfc, { sectionId: options?.sectionId }).violations.some(
+      (v) => v.rule === "CL-08",
+    )
+  ) {
+    options?.onReject?.("cl08_no_deterministic_repair");
+    return null;
+  }
 
   const yearPrefixMatch = core.match(/^(Năm\s+\d{4}(?:\s*\([^)]+\))?\s*[:,]?\s*)/iu);
   const origAllNums = core.match(/\d+(?:[.,]\d+)?/g) ?? [];

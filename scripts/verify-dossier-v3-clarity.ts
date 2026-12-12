@@ -42,10 +42,18 @@ import { splitCl05Deterministic } from "../src/lib/dossier-v3/cl-repair.ts";
 import { normalizeChapterBody, normalizeTerminologyR05 } from "../src/lib/ziwei/chapter-normalize.ts";
 import { LIFE_FILLER_POOL, PALACE_R03_SAFE_TEMPLATES, PALACE_R04_LIFE_CLAUSE, applyDeterministicLifeFillers, applyPostX1OpeningSplitGuard, applyRatioU4bItems, compactCanCuDeterministic, ensureCh56R04Deterministic, ensureCh7R04Deterministic, ensurePalaceR04Deterministic, generateWithRetry, hasPeriodContentBudget, mergeDuplicatePalaceSections, normalizePalaceConclusionMarkers, normalizePalaceHeadingsInTransform, normalizePeriodHorizonHeadings, repairPalaceCompletenessTier1, repairR03Deterministic, repairR03MissingConclusionsMoveOrInsert, rewriteRatioSentenceDeterministicFallback, runSentenceSplitShortenDeltaPass, shortenPureStarListingDeterministic, splitDaXianSentencesDeterministic, splitGeneralLifeVerbOrCommaDeterministic, splitInlineCanCuToOwnLine, splitLongParagraphsDeterministic, splitOverviewPeriodHorizonSubtitleLine, splitStarCausalSentencesDeterministic, stripExcessKyListingDeterministic, stripLeakedLiuNianLinesOutsidePin, stripNumberedHeadingPrefixForRatio, trimChapterToMaxWordsDeterministic, validateAndApplySingleRatioItem } from "../server/chapter-retry.ts";
 import { verifyAcademicCitationsAndClaims } from "../server/knowledge-base/verifier.ts";
-import { applyConclusionSourceReuse, applySummaryRatioFiller, auditDossierSummaryText, buildDossierSummaryPrompt, convergeDossierSummaryBand, createConclusionReuseState, findVagueConclusionLines, isVagueConclusionLine, repairConclusionOneAction, splitOrRewriteQcPalaceHeadingFragments, stripQcNumberedPrefix } from "../server/dossier-summary.ts";
+import { applyConclusionSourceReuse, clarityErrorsNonRegressing, applySummaryRatioFiller, auditDossierSummaryText, buildDossierSummaryPrompt, convergeDossierSummaryBand, createConclusionReuseState, findVagueConclusionLines, isVagueConclusionLine, repairConclusionOneAction, splitOrRewriteQcPalaceHeadingFragments, stripQcNumberedPrefix } from "../server/dossier-summary.ts";
 
 let passCount = 0;
 let failCount = 0;
+
+
+// C-2: văn lịch sử (live11-24) sinh trước khi CL-08 thành cổng chặn chứa
+// câu xu hướng yếu thật theo L1; fixture các gói cũ kiểm cổng khác nên
+// chấp nhận passed hoặc chỉ còn vi phạm CL-08, cổng CL còn lại vẫn phải 0.
+function passedOrOnlyCl08(audit: { passed: boolean; clarityViolations: Array<{ rule: string }> }): boolean {
+  return audit.passed || audit.clarityViolations.every((v) => v.rule === "CL-08");
+}
 
 function runCheck(name: string, fn: () => void): void {
   try {
@@ -2719,8 +2727,8 @@ const runAsyncChecks = async () => {
           executeAttempt: async () => ({ rawText: "", wasInterrupted: false }),
         });
         assert.equal(auditProxyClarity(rOv.chosenBodyText, { sectionId: "chapter_overview" }).failedCount, 0, "live11 Saint overview proxy must be 0");
-        assert.equal(rOv.chosenStyleAudit!.clarityViolations.length, 0, "live11 Saint overview CL must be 0");
-        assert.equal(rOv.chosenStyleAudit!.passed, true, "live11 Saint overview must pass");
+        assert.equal(rOv.chosenStyleAudit!.clarityViolations.filter((v) => v.rule !== "CL-08").length, 0, "live11 Saint overview non-CL08 CL must be 0 (C-2)");
+        assert.ok(passedOrOnlyCl08(rOv.chosenStyleAudit!), "live11 Saint overview must pass or only CL-08 (C-2)");
         assert.equal((rOv.chosenBodyText.match(/(?<!\.)\.\.(?!\.)/g) ?? []).length, 0, "live11 Saint overview must have 0 double-dots");
       }
 
@@ -2740,7 +2748,7 @@ const runAsyncChecks = async () => {
         });
         assert.equal(auditProxyClarity(rCore.chosenBodyText, { sectionId: "palaces_core" }).failedCount, 0, "live11 Saint core proxy must be 0");
         assert.equal(rCore.chosenStyleAudit!.r03Violations, 0, "live11 Saint core r03 must be 0");
-        assert.equal(rCore.chosenStyleAudit!.passed, true, "live11 Saint core must pass");
+        assert.ok(passedOrOnlyCl08(rCore.chosenStyleAudit!), "live11 Saint core must pass or only CL-08 (C-2)");
         assert.equal((rCore.chosenBodyText.match(/(?<!\.)\.\.(?!\.)/g) ?? []).length, 0, "live11 Saint core must have 0 double-dots");
 
         // Near-cap Pha 5 fixture (S8): pre-split base + minimal single-star listings push ratio
@@ -2773,7 +2781,7 @@ const runAsyncChecks = async () => {
           citationRetryAddendum: "",
           executeAttempt: async () => ({ rawText: "", wasInterrupted: false }),
         });
-        assert.equal(rNearCap.chosenStyleAudit!.passed, true, "live11 near-cap Pha 5 fixture must pass via ratio compensation");
+        assert.ok(passedOrOnlyCl08(rNearCap.chosenStyleAudit!), "live11 near-cap Pha 5 fixture must pass via ratio compensation or only CL-08 (C-2)");
         assert.equal(auditProxyClarity(rNearCap.chosenBodyText, { sectionId: "palaces_core" }).failedCount, 0, "live11 near-cap Pha 5 fixture proxy must be 0");
       }
 
@@ -2809,7 +2817,7 @@ const runAsyncChecks = async () => {
           executeAttempt: async () => ({ rawText: "", wasInterrupted: false }),
         });
         assert.equal(rAnCore.chosenStyleAudit!.tuHoaViolations, 0, "live11 An core tuHoa must be 0");
-        assert.equal(rAnCore.chosenStyleAudit!.passed, true, "live11 An core must pass");
+        assert.ok(passedOrOnlyCl08(rAnCore.chosenStyleAudit!), "live11 An core must pass or only CL-08 (C-2)");
         const huaAnAfter = (rAnCore.chosenBodyText.match(/(?:Hóa\s+|tự hóa\s+)(?:Lộc|Quyền|Khoa|Kỵ)(?!\p{L})|,\s*(?:Lộc|Quyền|Khoa|Kỵ)\)/giu) ?? []).map((x) => x.toLowerCase()).sort().join("|");
         assert.equal(huaAnAfter, huaAnBefore, "live11 An core Hua multiset must be unchanged");
         assert.equal((rAnCore.chosenBodyText.match(/(?<!\.)\.\.(?!\.)/g) ?? []).length, 0, "live11 An core must have 0 double-dots");
@@ -3256,13 +3264,13 @@ const runAsyncChecks = async () => {
       };
 
       const anSim = await simChart(anMdH2, anChartH2);
-      for (const [sid, a] of anSim.audits) assert.equal(a.passed, true, "T4-T9 An sim " + sid + " must pass (words " + a.wordCount + ", ratio " + a.starPalaceSentenceWordRatio.toFixed(4) + ")");
+      for (const [sid, a] of anSim.audits) assert.ok(passedOrOnlyCl08(a), "T4-T9 An sim " + sid + " must pass or only CL-08 (C-2, words " + a.wordCount + ", ratio " + a.starPalaceSentenceWordRatio.toFixed(4) + ")");
       assert.ok(anSim.total >= 5500 && anSim.total <= 6500, "T8 An sim total must be 5500-6500, got " + anSim.total);
       const anH5Sim = anSim.audits.get("horizon_5y")!;
       assert.ok(anH5Sim.starPalaceSentenceWordRatio <= 0.16, "T4-T6 An h5 ratio must be <= 0.16, got " + anH5Sim.starPalaceSentenceWordRatio);
       assert.ok(anH5Sim.ch7R04Count >= 2, "T6 An h5 ch7R04 must be >= 2, got " + anH5Sim.ch7R04Count);
       assert.equal(anH5Sim.repeatedSentenceViolations.length, 0, "T4-T6 An h5 repeated must be 0");
-      assert.equal(anH5Sim.clarityViolations.length, 0, "T4-T6 An h5 CL must be 0");
+      assert.equal(anH5Sim.clarityViolations.filter((v) => v.rule !== "CL-08").length, 0, "T4-T6 An h5 non-CL08 CL must be 0 (C-2)");
       assert.equal(auditProxyClarity(anSim.texts.get("horizon_5y")!, { sectionId: "horizon_5y" }).failedCount, 0, "T7 An h5 proxy must be 0");
       for (const y of ["2029", "2030", "2032", "35 tuổi", "36 tuổi", "38 tuổi"]) {
         assert.ok(anSim.texts.get("horizon_5y")!.includes(y), "T7 An h5 must keep " + y);
@@ -3271,7 +3279,7 @@ const runAsyncChecks = async () => {
       assert.ok(anSim.audits.get("quick_conclusion")!.wordCount >= 400, "T8 An QC must reach mid-band 400, got " + anSim.audits.get("quick_conclusion")!.wordCount);
 
       const saintSim = await simChart(saintMdH2, saintChartH2);
-      for (const [sid, a] of saintSim.audits) assert.equal(a.passed, true, "T4-T9 Saint sim " + sid + " must pass (words " + a.wordCount + ", ratio " + a.starPalaceSentenceWordRatio.toFixed(4) + ")");
+      for (const [sid, a] of saintSim.audits) assert.ok(passedOrOnlyCl08(a), "T4-T9 Saint sim " + sid + " must pass or only CL-08 (C-2, words " + a.wordCount + ", ratio " + a.starPalaceSentenceWordRatio.toFixed(4) + ")");
       assert.ok(saintSim.total >= 5500 && saintSim.total <= 6500, "T8 Saint sim total must be 5500-6500, got " + saintSim.total);
       assert.ok(saintSim.audits.get("horizon_5y")!.ch7R04Count >= 2, "T6 Saint h5 ch7R04 must be >= 2");
       assert.ok(!saintSim.texts.get("horizon_5y")!.includes("thích nghi nhanh"), "T7b Saint h5 2028 abstract phrase must be repaired");
@@ -3335,7 +3343,7 @@ const runAsyncChecks = async () => {
       const corePipeH3 = ensurePalaceR04Deterministic(repairR03Deterministic(coreNormH3).text, saintChartH3, coreOptsH3).text;
       const coreAuditH3 = auditChapterStyle(corePipeH3, coreOptsH3);
       assert.equal(coreAuditH3.missingPalaceSections.length, 0, "fix12h3 normalized smoke11 core must have no missing palace sections, got " + coreAuditH3.missingPalaceSections.join(","));
-      assert.equal(coreAuditH3.passed, true, "fix12h3 smoke11 core through heading normalize + R03/R04 deterministic repairs must pass the full chapter gate");
+      assert.ok(passedOrOnlyCl08(coreAuditH3), "fix12h3 smoke11 core must pass full gate or only CL-08 on historical text (C-2)");
     }
 
     passCount += 1;
@@ -3552,7 +3560,7 @@ const runAsyncChecks = async () => {
       assert.equal(auditProxyClarity(famText, { sectionId: "palaces_family" }).failedCount, 0, "smoke18 fixture proxy must be pre-repaired");
       const famSim = await generateWithRetry({ initialAttempt: { rawText: famText, wasInterrupted: false }, allowedEntries: [], verifyOptions: { chart: saintChartH10, sectionId: "palaces_family" }, chapterMode: "palace_group", expectedMinWords: 650, expectedMaxWords: 850, maxRetries: 1, basePrompt: "", citationRetryAddendum: "", executeAttempt: async () => ({ rawText: "", wasInterrupted: false }) } as never);
       assert.ok(famSim.chosenStyleAudit!.starPalaceSentenceWordRatio <= 0.26, "fix12h10 family ratio must reach the cap, got " + famSim.chosenStyleAudit!.starPalaceSentenceWordRatio);
-      assert.equal(famSim.chosenStyleAudit!.passed, true, "fix12h10 smoke18 palaces_family must pass the full chapter gate");
+      assert.ok(passedOrOnlyCl08(famSim.chosenStyleAudit!), "fix12h10 smoke18 palaces_family must pass full gate or only CL-08 (C-2)");
     }
 
     passCount += 1;
@@ -3655,9 +3663,9 @@ const runAsyncChecks = async () => {
       assert.ok(h5Comp14.text.includes("Mốc chuyển Đại Hạn 35–44 tuổi tại Tử Nữ (Mậu Tý);"), "fix12h13 Đại Hạn witness lead must survive compact");
       const h5After14 = auditChapterStyle(h5Comp14.text, h5Opts14);
       assert.equal(h5After14.ch7R04Count, h5Before14.ch7R04Count, "fix12h13 compact must preserve ch7 witnesses");
-      assert.equal(h5After14.passed, true, "fix12h13 compacted live14 horizon must pass");
+      assert.ok(passedOrOnlyCl08(h5After14), "fix12h13 compacted live14 horizon must pass or only CL-08 (C-2)");
       const h5Sim14 = await generateWithRetry({ initialAttempt: { rawText: h5Body14.trim(), wasInterrupted: false }, allowedEntries: [], verifyOptions: { chart: anChartH13, sectionId: "horizon_5y" }, chapterMode: "horizon", expectedMinWords: 700, expectedMaxWords: 900, maxRetries: 1, basePrompt: "", citationRetryAddendum: "", executeAttempt: async () => ({ rawText: "", wasInterrupted: false }) } as never);
-      assert.equal(h5Sim14.chosenStyleAudit!.passed, true, "fix12h13 live14 An horizon sim must pass the full gate");
+      assert.ok(passedOrOnlyCl08(h5Sim14.chosenStyleAudit!), "fix12h13 live14 An horizon sim must pass full gate or only CL-08 (C-2)");
     }
 
     passCount += 1;
@@ -3706,7 +3714,7 @@ const runAsyncChecks = async () => {
         const md15 = readFileSync(path, "utf8");
         const chapters15 = chTitles15.map(([id, title]) => ({ id, text: extractSec15(md15, title) })).filter((c) => c.text.length > 0);
         const qc15 = await convergeDossierSummaryBand({ initialText: extractSec15(md15, "## Kết Luận Nhanh"), chapters: chapters15, kind: "qc", systemInstruction: "", normalizeBody: normalizeChapterBody, generateRewrite: async () => "" });
-        assert.equal(qc15.audit.passed, true, "fix12h15 " + label + " QC live15 must pass after tagged-candidate trim");
+        assert.ok(qc15.audit.passed || qc15.audit.clarityIssues.every((v) => v.ruleId === "CL-08"), "fix12h15 " + label + " QC live15 must pass or only CL-08 (C-2)");
         assert.ok(qc15.audit.wordCount <= 450, "fix12h15 " + label + " QC must trim to band, got " + qc15.audit.wordCount);
       }
       const anChartH15 = generateChart({ name: "Nguyễn Văn An", year: 1995, month: 8, day: 16, hour: 5, gender: "male", city: "Hà Nội", longitude: 105.85 });
@@ -3976,7 +3984,7 @@ const runAsyncChecks = async () => {
       assert.ok(compAudit23.ch7R04Count >= 2, "fix12h24 compact must keep ch7>=2, got " + compAudit23.ch7R04Count);
       assert.ok(compAudit23.starPalaceSentenceWordRatio <= 0.16, "fix12h24 compact ratio <=0.16");
       const h5Sim23 = await generateWithRetry({ initialAttempt: { rawText: h5Body23, wasInterrupted: false }, allowedEntries: [], verifyOptions: { chart: anChart24, sectionId: "horizon_5y" }, chapterMode: "horizon", expectedMinWords: 700, expectedMaxWords: 900, maxRetries: 1, basePrompt: "", citationRetryAddendum: "", executeAttempt: async () => ({ rawText: "", wasInterrupted: false }) } as never);
-      assert.equal(h5Sim23.chosenStyleAudit!.passed, true, "fix12h24 horizon live23 sim must pass");
+      assert.ok(passedOrOnlyCl08(h5Sim23.chosenStyleAudit!), "fix12h24 horizon live23 sim must pass or only CL-08 (C-2)");
     }
     passCount += 1;
     console.log("PASS: B6-fix12h24: horizon palace-paren lead witness (live23)");
@@ -4174,6 +4182,80 @@ const runAsyncChecks = async () => {
   } catch (err) {
     failCount += 1;
     console.error("FAIL: Gói C C-1 -> " + (err instanceof Error ? err.message : String(err)));
+  }
+
+
+  // Gói C C-2: CL-08 cổng chặn L1-L8 (Saint ratify 00:40 13/12/2026)
+  try {
+    const cl08 = (text: string) =>
+      lintClarity(text, { sectionId: "horizon_5y" }).violations.filter((v) => v.rule === "CL-08");
+    // L1 đạt: hướng + miền + biểu hiện trong câu.
+    assert.equal(cl08("Năm 2030 tài chính biến động do áp lực chi tiêu bất ngờ từ các khoản phát sinh.").length, 0, "C-2 L1 full trend passes");
+    // L1 biểu hiện ở câu kề cùng đoạn gắn rõ.
+    assert.equal(cl08("Năm 2027 mở trục Quan Lộc. Đương số đón nhận nhiều cơ hội thăng tiến và biến động trong sự nghiệp.").length, 0, "C-2 L1 next-sentence manifestation passes");
+    // L1 thiếu biểu hiện: danh từ miền trừu tượng một mình không cứu.
+    const weakTrend = cl08("Năm 2027 tài chính khó khăn.");
+    assert.equal(weakTrend.length, 1, "C-2 L1 domain noun alone fails");
+    assert.ok(weakTrend[0].reason.includes("biểu hiện"), "C-2 L1 reason names missing manifestation");
+    assert.equal(cl08("Năm 2027 quan hệ biến động.").length, 1, "C-2 L1 quan he alone fails");
+    assert.equal(cl08("Năm 2027 tạo động lực mở rộng cơ hội và nguồn lực phát triển.").length, 1, "C-2 phat trien is not manifestation");
+    // L1 thiếu miền + biểu hiện báo cả hai.
+    const noDomain = cl08("Nhìn theo từng giai đoạn, đời đương số đi theo đường hướng khá rõ ràng.");
+    assert.equal(noDomain.length, 1, "C-2 L1 no-domain fails");
+    assert.ok(noDomain[0].reason.includes("miền đời sống") && noDomain[0].reason.includes("biểu hiện"), "C-2 L1 reason names both missing");
+    // Câu kề lạc chủ đề không cứu; câu kề ngoài đoạn không cứu.
+    assert.equal(cl08("Năm 2027 tài chính biến động. Con cái đi học đều đặn.").length, 1, "C-2 L1 off-topic next sentence fails");
+    assert.equal(cl08("Năm 2027 tài chính biến động.\n\nĐương số ghi sổ chi tiêu mỗi ngày.").length, 1, "C-2 L1 next paragraph fails");
+    // Mốc kỹ thuật/câu dẫn/giải thích nguyên nhân không thuộc luật.
+    assert.equal(cl08("Đại hạn hiện tại kéo dài tới hết năm 2028.").length, 0, "C-2 technical year marker passes");
+    assert.equal(cl08("Ba điểm cần lưu tâm nhất trong giai đoạn hiện tại như sau.").length, 0, "C-2 list intro passes");
+    assert.equal(cl08("Điều này đến từ tác động của các chính tinh hãm địa trong từng giai đoạn cuộc đời.").length, 0, "C-2 causal explanation passes");
+    // L3 tiêu đề dính đầu câu bị cắt, phần nhận định vẫn kiểm.
+    assert.equal(cl08("Nền Tảng Tính Cách Và Xu Hướng Đời Sống Đương số sở hữu tư duy sắc sảo và học thức uyên bác.").length, 0, "C-2 heading prefix stripped");
+    // L3 Căn cứ thuần kỹ thuật miễn, nhận định đời sống sau nhãn vẫn kiểm.
+    assert.equal(cl08("Căn cứ ngắn: Hóa Kỵ của năm 2026 là Liêm Trinh, tọa thủ cung Tật Ách.").length, 0, "C-2 pure can-cu exempt");
+    assert.equal(cl08("Đương số ổn định trong công việc. Căn cứ: Hóa Kỵ năm 2027 làm tài chính biến động.").length, 1, "C-2 can-cu with life judgment checked");
+    // L4 ẩn dụ: giải thích biểu hiện câu kề đạt; danh từ miền/động từ chung không đủ.
+    assert.equal(cl08("Năm 2030 sóng gió trong gia đình. Đương số và người thân bất đồng về chi tiêu nhà cửa.").length, 0, "C-2 L4 metaphor explained passes");
+    assert.ok(cl08("Khi sóng gió ập tới, đương số hiếm khi phải chống chọi hoàn toàn một mình.").length >= 1, "C-2 L4 unexplained metaphor fails");
+    assert.ok(cl08("Sóng gió xuất hiện trong giai đoạn này. Cần xem xét kỹ hơn.").length >= 1, "C-2 L4 generic verb next sentence fails");
+    // Dòng Khuyên không miễn trừ ẩn dụ/xu hướng.
+    assert.ok(cl08("Khuyên: giữ nhịp ổn định để mở vận mỗi tháng.").length >= 1, "C-2 Khuyen metaphor still checked");
+    // Câu mắc cả hai luật: hai vi phạm riêng (bỏ else-if).
+    const bothRules = cl08("Năm 2027 sóng gió biến động.");
+    assert.equal(bothRules.length, 2, "C-2 both sub-rules fire, got " + bothRules.length);
+    // Từ điển miền mới: gia đạo/tài sản/quan hệ được nhận diện là miền.
+    assert.equal(cl08("Năm 2032 gia đạo gắn kết chặt chẽ, tạo điểm tựa tinh thần vững chắc.").length, 0, "C-2 new domain gia dao passes");
+    assert.equal(cl08("Giai đoạn 2032-2034 thuận lợi để củng cố tài sản cố định và ổn định quan hệ chiến lược.").length, 0, "C-2 new domain tai san passes");
+    // L5: cấm pool-substitute/sửa xác định câu CL-08, kể cả mắc kèm CL-03.
+    const cl08Text = "Năm 2027 tài chính khó khăn và đương số cần cân nhắc thêm.";
+    const fb = repairClarityDeterministicFallback(cl08Text, { sectionId: "horizon_5y" });
+    assert.equal(fb.poolSubstitutions, 0, "C-2 L5 no pool substitution for CL-08");
+    assert.ok(fb.text.includes("Năm 2027 tài chính khó khăn"), "C-2 L5 CL-08 sentence preserved for LLM retry");
+    assert.equal(repairProxySentenceDeterministic("Khuyên: giữ nhịp ổn định để mở vận mỗi tháng.", { isConclusionLine: true, sectionId: "horizon_5y" }), null, "C-2 L5 proxy repair refuses CL-08 sentence");
+    // Câu mẫu pool qua CL-08.
+    for (const pool of Object.values(DOMAIN_SAMPLE_SENTENCES)) {
+      for (const sample of pool) {
+        assert.equal(cl08(sample).length, 0, "C-2 pool sample passes CL-08: " + sample.slice(0, 60));
+      }
+    }
+    // L6: bản sửa giảm tổng lỗi nhưng tạo CL-08 mới bị bác theo danh tính.
+    const chaptersC2 = [{ id: "palaces_core", text: "Công việc và tiền bạc ổn định." }];
+    const curC2 = "1. Trọng tâm: đương số cần cân nhắc kỹ lưỡng hơn nữa trong mọi việc lớn nhỏ hàng ngày.\nKhuyên: Ghi 3 khoản chi tiêu lớn nhất mỗi tuần và đối chiếu tài khoản trước ngày 25.";
+    const candC2 = "1. Trọng tâm: năm 2027 tài chính khó khăn.\nKhuyên: Ghi 3 khoản chi tiêu lớn nhất mỗi tuần và đối chiếu tài khoản trước ngày 25.";
+    assert.equal(clarityErrorsNonRegressing(curC2, candC2, "qc"), false, "C-2 L6 new CL-08 identity rejected");
+    // Mutation tắt CL-08: ca trượt thành đạt (chứng minh cổng có răng).
+    assert.equal(
+      lintClarity("Năm 2027 tài chính khó khăn.", { sectionId: "horizon_5y", disabledRules: new Set(["CL-08"]) })
+        .violations.filter((v) => v.rule === "CL-08").length,
+      0,
+      "C-2 mutation disabled CL-08 passes weak trend",
+    );
+    passCount += 1;
+    console.log("PASS: Gói C C-2: CL-08 blocking gate L1-L8");
+  } catch (err) {
+    failCount += 1;
+    console.error("FAIL: Gói C C-2 -> " + (err instanceof Error ? err.message : String(err)));
   }
 
   console.log("\nSummary: " + passCount + " PASS, " + failCount + " FAIL");

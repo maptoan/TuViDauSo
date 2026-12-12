@@ -7718,8 +7718,20 @@ export async function generateWithRetry<TMeta = unknown>(
 
       const clFb = repairClarityDeterministicFallback(cur, clarityOpts);
       if (clFb.changed) {
-        cur = clFb.text;
-        totalPoolSubstitutions += clFb.poolSubstitutions;
+        // L6 (C-2): chỉ nhận fallback khi không phát sinh lỗi CL mới theo
+        // danh tính câu (vd CL-08 mới) trên toàn văn; audit cuối vẫn chặn.
+        const beforeFbCl = new Set(
+          lintClarity(cur, clarityOpts).violations.map(
+            (v) => v.rule + "||" + v.sentence.normalize("NFC").trim(),
+          ),
+        );
+        const hasNewFbCl = lintClarity(clFb.text, clarityOpts).violations.some(
+          (v) => !beforeFbCl.has(v.rule + "||" + v.sentence.normalize("NFC").trim()),
+        );
+        if (!hasNewFbCl) {
+          cur = clFb.text;
+          totalPoolSubstitutions += clFb.poolSubstitutions;
+        }
       }
 
       const r03Fix = repairR03Deterministic(cur);
