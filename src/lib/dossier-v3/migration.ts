@@ -30,10 +30,12 @@ export interface SummaryAuditResult {
   kind: "qc" | "checklist";
   wordCount: number;
   starPalaceRatio: number;
+  starPalaceSentenceWordRatio?: number;
   clarityIssueCount: number;
   clarityIssues: Array<{ ruleId: string; message: string }>;
   unmatchedSourceTokens: string[];
   kyViolations: number;
+  r03Violations?: number;
   checklistViolations: number;
 }
 

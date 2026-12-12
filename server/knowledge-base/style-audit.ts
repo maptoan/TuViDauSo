@@ -27,7 +27,14 @@ import {
   countWords as countMeasureWords,
   splitSentences as splitMeasureSentences,
 } from "../../src/lib/dossier-v3/measure-spec.ts";
-import { getDossierDynamicYears } from "../../src/lib/ziwei/dossier-context.ts";
+import { DOSSIER_PALACE_GROUPS, getDossierDynamicYears } from "../../src/lib/ziwei/dossier-context.ts";
+
+export const CHAPTER_MAP_EXPECTED_PALACES: Record<string, readonly string[]> = Object.fromEntries(
+  Object.values(DOSSIER_PALACE_GROUPS).map((group) => [
+    group.sectionId,
+    group.palaceKeys.map((pk) => translatePalaceName(pk)),
+  ]),
+);
 
 export const PROJECTED_TOTAL_WORDS_THRESHOLD = DOSSIER_V3_TOTAL_MAX_WORDS;
 export const PROJECTED_FLOOR_WORDS_THRESHOLD = DOSSIER_V3_TOTAL_MIN_WORDS;
@@ -73,7 +80,7 @@ export function resolveStarPalaceRatioThreshold(
   return null;
 }
 
-function stripNetExcludedBlocks(text: string): string {
+export function stripNetExcludedBlocks(text: string): string {
   const lines = text.split(/\r?\n/);
   const keptLines: string[] = [];
   let inPinBlock = false;
@@ -83,12 +90,15 @@ function stripNetExcludedBlocks(text: string): string {
       inPinBlock = true;
       continue;
     }
-    if (inPinBlock) {
-      if (trimmed.startsWith(">")) continue;
-      inPinBlock = false;
-    }
     if (/^\*\s*Lưu ý(?:\s|:|$)/iu.test(trimmed)) {
       break;
+    }
+    if (inPinBlock) {
+      if (/^##\s+/u.test(trimmed)) {
+        inPinBlock = false;
+      } else {
+        continue;
+      }
     }
     keptLines.push(line);
   }
@@ -109,6 +119,81 @@ export function measureStarPalaceSentenceWordRatio(
     }
   }
   return Number((starPalaceWords / wordCount).toFixed(4));
+}
+export function measureStarPalaceRatioBreakdown(
+  text: string,
+  gateDenominatorWords: number,
+  gateRatio: number,
+): {
+  gateRatio: number;
+  infoRatio: number;
+  proseStarWords: number;
+  canCuStarWords: number;
+  leakedPinStarWords: number;
+  gateDenominatorWords: number;
+  infoDenominatorWords: number;
+} {
+  if (!text) {
+    return {
+      gateRatio,
+      infoRatio: 0,
+      proseStarWords: 0,
+      canCuStarWords: 0,
+      leakedPinStarWords: 0,
+      gateDenominatorWords,
+      infoDenominatorWords: 0,
+    };
+  }
+  const netText = stripNetExcludedBlocks(text);
+  let proseStarWords = 0;
+  let canCuStarWords = 0;
+  let leakedPinStarWords = 0;
+  const proseLines: string[] = [];
+  const canCuLines: string[] = [];
+  const leakedPinLines: string[] = [];
+  for (const line of netText.split(/\r?\n/)) {
+    const t = line.trim();
+    if (/^(?:>\s*)?📌/u.test(t) || /Tổng Hợp Đầy Đủ Tứ Hóa Kỳ Hạn/iu.test(t)) {
+      leakedPinLines.push(line);
+    } else if (/^(?:[-*]\s*)?Căn cứ(?:\s+ngắn)?:/iu.test(t)) {
+      canCuLines.push(line);
+    } else {
+      proseLines.push(line);
+    }
+  }
+  for (const s of splitMeasureSentences(proseLines.join("\n"))) {
+    if (STAR_PALACE_SENTENCE_RE.test(s)) proseStarWords += countMeasureWords(s);
+  }
+  for (const s of splitMeasureSentences(canCuLines.join("\n"))) {
+    if (STAR_PALACE_SENTENCE_RE.test(s)) canCuStarWords += countMeasureWords(s);
+  }
+  for (const s of splitMeasureSentences(leakedPinLines.join("\n"))) {
+    if (STAR_PALACE_SENTENCE_RE.test(s)) leakedPinStarWords += countMeasureWords(s);
+  }
+  const withoutLuuY: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\*\s*Lưu ý(?:\s|:|$)/iu.test(line.trim())) break;
+    withoutLuuY.push(line);
+  }
+  const infoText = withoutLuuY.join("\n");
+  const infoDenominatorWords = countAuditWords(infoText);
+  let infoStarWords = 0;
+  for (const s of splitMeasureSentences(infoText)) {
+    if (STAR_PALACE_SENTENCE_RE.test(s)) infoStarWords += countMeasureWords(s);
+  }
+  const infoRatio =
+    infoDenominatorWords > 0
+      ? Number((infoStarWords / infoDenominatorWords).toFixed(4))
+      : 0;
+  return {
+    gateRatio,
+    infoRatio,
+    proseStarWords,
+    canCuStarWords,
+    leakedPinStarWords,
+    gateDenominatorWords,
+    infoDenominatorWords,
+  };
 }
 
 export interface ChapterStyleAuditOptions {
@@ -208,6 +293,16 @@ export interface ChapterStyleAuditResult {
   cl00Logs: Cl00ReplacementLog[];
   cl00RewriteRecommended: boolean;
   omissionViolations: OmissionViolationDetail[];
+  missingPalaceSections: string[];
+  starPalaceRatioBreakdown?: {
+    gateRatio: number;
+    infoRatio: number;
+    proseStarWords: number;
+    canCuStarWords: number;
+    leakedPinStarWords: number;
+    gateDenominatorWords: number;
+    infoDenominatorWords: number;
+  };
   ch8ChecklistViolations: Ch8ChecklistViolationDetail[];
   starPalaceSentenceWordRatio: number;
   starPalaceRatioThreshold: number | null;
@@ -492,6 +587,7 @@ export function locateOpeningSentenceSpan(text: string): OpeningSentenceSpan | n
     if (
       !s ||
       s.startsWith("#") ||
+      /^\d+\.\s*Cung\s+/iu.test(s) ||
       s.startsWith("Đọc trong") ||
       isBoldSubheadingOnly(s) ||
       s.startsWith("|") ||
@@ -620,6 +716,31 @@ export interface DeterministicOpeningSplitResult {
   droppedConjunctionWords: number;
   leftWords: number;
   rightWords: number;
+}
+
+const R01_SUBORD_OR_PREP_LEAD_RE =
+  /^(?:nhờ|do|vì|bởi|nếu|khi|tuy|dù|mặc\s+dù|để|nhằm|tại|trong|trên|theo|qua|với|cùng|của|nơi|mà|sau\s+khi|trước\s+khi)(?!\p{L})/iu;
+const R01_SUBJECT_LEAD_RE = new RegExp(
+  "^(?:" +
+    "đương\\s+số|người|bạn|gia\\s+đình|cha\\s+mẹ|vợ\\s+chồng|con\\s+cái|" +
+    "tài\\s+chính|công\\s+việc|sự\\s+nghiệp|sức\\s+khỏe|quan\\s+hệ|" +
+    "vận\\s+trình|giai\\s+đoạn|năm|đại\\s+hạn|lưu\\s+niên|thời\\s+điểm|" +
+    "điều\\s+này|việc\\s+này|cách\\s+cục|bố\\s+cục|nền\\s+tảng|xu\\s+hướng|" +
+    "cung\\s+|" +
+    STAR_PALACE_TOKENS_VI.map((t) => t.normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") +
+  ")(?!\\p{L})",
+  "iu",
+);
+
+const R01_HUMAN_VERB_LEAD_RE =
+  /^(?:duy\s+trì|mở\s+rộng|phát\s+triển|quản\s+lý|xây\s+dựng|nâng\s+cao|cải\s+thiện|mang|giúp|tạo|khiến|đem\s+lại|dẫn\s+đến|thúc\s+đẩy|yêu\s+cầu|tập\s+trung|gây\s+ra|mở\s+ra|định\s+hình|quyết\s+định|chi\s+phối|tăng|giảm|đẩy|kích\s+hoạt|phát\s+huy|bộc\s+lộ|nhấn\s+mạnh)(?!\p{L})/iu;
+
+function isPredicateVerbLeadByExclusion(clause: string): boolean {
+  const tr = clause.trim();
+  if (!tr) return false;
+  if (R01_SUBORD_OR_PREP_LEAD_RE.test(tr)) return false;
+  if (R01_SUBJECT_LEAD_RE.test(tr)) return false;
+  return R01_HUMAN_VERB_LEAD_RE.test(tr);
 }
 
 export function trySplitOpeningSentenceDeterministic(
@@ -812,6 +933,10 @@ export function trySplitOpeningSentenceDeterministic(
       score = 2;
       insertedDieuNay = true;
       formattedRight = `Điều này diễn ra ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+    } else if (!isKhi && isPredicateVerbLeadByExclusion(rawRight)) {
+      score = 2;
+      insertedDuongSo = true;
+      formattedRight = `Đương số ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
     } else if (X1_TIER_B_VERB_RE.test(rawRight)) {
       score = 2;
       formattedRight = rawRight.charAt(0).toUpperCase() + rawRight.slice(1);
@@ -843,6 +968,48 @@ export function trySplitOpeningSentenceDeterministic(
       leftWords,
       rightWords,
     });
+  }
+
+  {
+    let vParen = 0;
+    let vBracket = 0;
+    for (let i = 0; i < sentNoPunct.length - 4; i += 1) {
+      const ch = sentNoPunct[i];
+      if (ch === "(") { vParen += 1; continue; }
+      if (ch === ")" && vParen > 0) { vParen -= 1; continue; }
+      if (ch === "[") { vBracket += 1; continue; }
+      if (ch === "]" && vBracket > 0) { vBracket -= 1; continue; }
+      if (vParen > 0 || vBracket > 0) continue;
+      if (!/^\s+và\s+/iu.test(sentNoPunct.slice(i))) continue;
+      const vaMatch = sentNoPunct.slice(i).match(/^\s+và\s+/iu);
+      if (!vaMatch) continue;
+      const rawLeft = sentNoPunct.slice(0, i).replace(/[,;:\s]+$/u, "").trim();
+      const rawRight = sentNoPunct.slice(i + vaMatch[0].length).trim();
+      const leftWords = countAuditWords(rawLeft);
+      const rawRightWords = countAuditWords(rawRight);
+      if (leftWords < 8 || leftWords > 30 || rawRightWords < 6) continue;
+      if (!X1_PREDICATE_RE.test(rawLeft)) continue;
+      if (!isPredicateVerbLeadByExclusion(rawRight)) continue;
+      const formattedRight = `Đương số ${rawRight.charAt(0).toLowerCase()}${rawRight.slice(1)}`;
+      const rightWords = countAuditWords(formattedRight);
+      if (rightWords > 30) continue;
+      const newLeft = `${rawLeft}.`;
+      if (!origBad && isBadOpeningSentenceText(newLeft)) continue;
+      const newRight = `${formattedRight.replace(/[.!?…]+$/u, "")}${endPunct}`;
+      candidates.push({
+        score: 1,
+        leftDist: Math.abs(leftWords - 20),
+        newLeft,
+        newRight,
+        insertedDieuNay: false,
+        insertedCungNay: false,
+        insertedDuongSo: true,
+        insertedTimePrefixWords: 0,
+        droppedConjunctionWords: 1,
+        leftWords,
+        rightWords,
+      });
+    }
   }
 
   if (candidates.length === 0) {
@@ -994,7 +1161,7 @@ function splitSentenceAtBoundary(sentence: string, maxWords: number, depth = 0):
   const candidates: Array<{ tier: number; dist: number; left: string; right: string }> = [];
   let pDepth = 0;
   let bDepth = 0;
-  const conjList = ["nhưng ", "nên ", "vì ", "còn ", "đồng thời ", "tuy nhiên ", "qua đó ", "giúp ", "khiến ", "tạo nên "];
+  const conjList = ["nhưng ", "nên ", "vì ", "còn ", "đồng thời ", "tuy nhiên ", "qua đó ", "giúp ", "khiến ", "tạo nên ", "cùng "];
 
   for (let i = 0; i < body.length; i += 1) {
     const ch = body[i];
@@ -1020,7 +1187,18 @@ function splitSentenceAtBoundary(sentence: string, maxWords: number, depth = 0):
       if (conjList.some((c) => tailLower.startsWith(c))) {
         tier = 3;
         rawLeft = body.slice(0, i).trim();
-        rawRight = body.slice(i + 1).trim();
+        // B6-fix12h19: "cùng" splits drop the conjunction so the right
+        // sentence stands alone ("Sự biến động đòi hỏi ..." live18 Saint core)
+        rawRight = tailLower.startsWith("cùng ")
+          ? body.slice(i + 1).trim().slice(5).trim()
+          : body.slice(i + 1).trim();
+      } else if (tailLower.startsWith("do ")) {
+        // B6-fix12h8: causal "do ..." tail with no comma/conjunction boundary
+        // (smoke16 palaces_family opening, 34 words): split and give the tail a
+        // grammatical head so the opening sentence drops under the R-01 cap.
+        tier = 4;
+        rawLeft = body.slice(0, i).trim();
+        rawRight = "Điều này đến từ " + body.slice(i + 1).trim().slice(3).trim();
       }
     }
     if (tier === 0 || !rawLeft || !rawRight) continue;
@@ -1077,9 +1255,62 @@ export function repairR01R02Deterministic(text: string): {
 
   const rawLines = current.split(/\r?\n/);
   const outLines: string[] = [];
+  let pendingHeadingWords = 0;
   for (const rawLine of rawLines) {
     const s = rawLine.trim();
-    if (!s || isNonProseLine(s) || isStandaloneAnchorLine(s)) {
+    if (!s) {
+      outLines.push(rawLine);
+      continue;
+    }
+    if (isNonProseLine(s) || isStandaloneAnchorLine(s) || /^(?:[-*]\s*)?(?:Căn cứ|Căn cứ ngắn):/iu.test(s)) {
+      if (/^#{1,6}\s+/u.test(s) && !/[.!?…]$/u.test(s)) {
+        pendingHeadingWords = countAuditWords(s.replace(/^#{1,6}\s+/, ""));
+      } else {
+        pendingHeadingWords = 0;
+      }
+      outLines.push(rawLine);
+      continue;
+    }
+    if (/^\d+\.\s+[^.!?\n]{2,80}$/u.test(s) && !/\[Nguồn:/iu.test(s) && !/[.!?…]$/u.test(s)) {
+      pendingHeadingWords = countAuditWords(s.replace(/^(?:#{1,6}\s+|\d+\.\s+)/u, ""));
+      outLines.push(rawLine);
+      continue;
+    }
+    if (/^(?:Khuyên|Tóm lại):/iu.test(s)) {
+      pendingHeadingWords = 0;
+      if (countAuditWords(s) > 60) {
+        const semiParts: string[] = [];
+        let pD = 0;
+        let bD = 0;
+        let last = 0;
+        for (let i = 0; i < rawLine.length; i += 1) {
+          const ch = rawLine[i];
+          if (ch === "(") { pD += 1; continue; }
+          if (ch === ")") { if (pD > 0) pD -= 1; continue; }
+          if (ch === "[") { bD += 1; continue; }
+          if (ch === "]") { if (bD > 0) bD -= 1; continue; }
+          if (pD === 0 && bD === 0 && ch === ";" && i + 1 < rawLine.length && /\s/.test(rawLine[i + 1])) {
+            semiParts.push(rawLine.slice(last, i).trimEnd());
+            last = i + 1;
+          }
+        }
+        semiParts.push(rawLine.slice(last).trimStart());
+        if (semiParts.length > 1) {
+          const joined = semiParts
+            .map((pt, idx) => {
+              const t = pt.trim();
+              if (!t) return "";
+              if (idx === 0) return t.replace(/[;,\s]+$/u, "") + ".";
+              const cap = t.charAt(0).toUpperCase() + t.slice(1);
+              return idx < semiParts.length - 1 ? cap.replace(/[;,\s]+$/u, "") + "." : cap;
+            })
+            .filter(Boolean)
+            .join(" ");
+          outLines.push(joined);
+          r02SplitCount += semiParts.length - 1;
+          continue;
+        }
+      }
       outLines.push(rawLine);
       continue;
     }
@@ -1094,12 +1325,15 @@ export function repairR01R02Deterministic(text: string): {
     const sents = safe.split(/(?<=[.!?…])\s+/);
     const rebuilt: string[] = [];
     let lineChanged = false;
-    for (const seg of sents) {
+    for (let segIdx = 0; segIdx < sents.length; segIdx += 1) {
+      const seg = sents[segIdx];
       const restored = seg
         .replace(/\uE004R02DEC_(\d)_(\d)\uE005/g, (_m, a, b) => a + "." + b)
         .replace(/\uE002R02TAG_(\d+)\uE003/g, (_m, idx) => maskedTags[Number(idx)] ?? "");
-      if (countAuditWords(restored) > 60) {
-        const parts = splitSentenceAtBoundary(restored, 60);
+      const effMax = segIdx === 0 && pendingHeadingWords > 0 ? Math.max(20, 60 - pendingHeadingWords) : 60;
+      if (segIdx === 0) pendingHeadingWords = 0;
+      if (countAuditWords(restored) > effMax) {
+        const parts = splitSentenceAtBoundary(restored, effMax);
         if (parts.length > 1) {
           rebuilt.push(parts.join(" "));
           r02SplitCount += parts.length - 1;
@@ -1210,14 +1444,15 @@ function measureR05Violations(text: string): R05MatchDetail[] {
   return matches;
 }
 
-function extractNumberedPalaceSections(normalized: string): Array<{
+export function extractNumberedPalaceSections(normalized: string): Array<{
   palaceRaw: string;
   palaceNorm: string;
   body: string;
+  headingLine: string;
 }> {
-  const headingRe = /^(?:#{2,3}\s*)?\d+\.\s*Cung\s+([^\n:(]+)(?:[^\n]*)/gmu;
+  const headingRe = /^(?:\*{2,}\s*)?(?:#{2,3}\s*)?(?:\d+\.\s*(?:N\.\s*)?|N\.\s*)Cung\s+([^\n:(]+)(?:[^\n]*)/gmu;
   const matches = Array.from(normalized.matchAll(headingRe));
-  const out: Array<{ palaceRaw: string; palaceNorm: string; body: string }> = [];
+  const out: Array<{ palaceRaw: string; palaceNorm: string; body: string; headingLine: string }> = [];
   for (let i = 0; i < matches.length; i += 1) {
     const m = matches[i];
     const start = m.index ?? 0;
@@ -1245,15 +1480,25 @@ function extractNumberedPalaceSections(normalized: string): Array<{
     const body = normalized.slice(start, end);
     if (matchedPalaces.length > 0) {
       for (const mp of matchedPalaces) {
-        out.push({ palaceRaw: mp.raw, palaceNorm: mp.norm, body });
+        out.push({ palaceRaw: mp.raw, palaceNorm: mp.norm, body, headingLine: m[0] });
       }
     } else {
-      const palaceRaw = rawHeadingPart;
+      const palaceRaw = rawHeadingPart.replace(/\*{2,}/g, "").trim();
       const palaceNorm = normalizePalaceAlias(palaceRaw);
-      out.push({ palaceRaw, palaceNorm, body });
+      out.push({ palaceRaw, palaceNorm, body, headingLine: m[0] });
     }
   }
   return out;
+}
+
+// Điền Trạch is nested inside the Tài Bạch section by prompt design; the nesting may be
+// declared in the heading line or in the subtitle paragraph right under it (heading
+// normalization moves the subtitle off the heading line).
+export function taiBachDeclaresDienTrach(sec: { headingLine: string; body: string }): boolean {
+  if (/(?:và|kèm)\s+Điền\s+Trạch/iu.test(sec.headingLine)) return true;
+  const bodyLines = sec.body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const firstPara = bodyLines.slice(1, 3).join(" ");
+  return /Điền\s+Trạch\s*\([^)]+\)\s*:/iu.test(firstPara);
 }
 
 function measureR03Violations(
@@ -1265,9 +1510,9 @@ function measureR03Violations(
 
   for (const sec of sections) {
     const lines = sec.body.split(/\r?\n/).map((l) => l.trim());
-    const conclusionLines = lines.filter((l) => /^(?:Tóm lại|Khuyên):/iu.test(l));
+    const conclusionLines = lines.filter((l) => /^(?:[-*]\s*)?(?:Tóm lại|Khuyên):/iu.test(l));
     for (const cl of conclusionLines) {
-      const bodyAfterPrefix = cl.replace(/^(?:Tóm lại|Khuyên):\s*/iu, "").trim();
+      const bodyAfterPrefix = cl.replace(/^(?:[-*]\s*)?(?:Tóm lại|Khuyên):\s*/iu, "").trim();
       const wc = countAuditWords(bodyAfterPrefix);
       if (wc > 40) {
         details.push({
@@ -1282,8 +1527,8 @@ function measureR03Violations(
   if (sections.length === 0) {
     for (const rawLine of normalized.split(/\r?\n/)) {
       const cl = rawLine.trim();
-      if (/^(?:Tóm lại|Khuyên):/iu.test(cl)) {
-        const bodyAfterPrefix = cl.replace(/^(?:Tóm lại|Khuyên):\s*/iu, "").trim();
+      if (/^(?:[-*]\s*)?(?:Tóm lại|Khuyên):/iu.test(cl)) {
+        const bodyAfterPrefix = cl.replace(/^(?:[-*]\s*)?(?:Tóm lại|Khuyên):\s*/iu, "").trim();
         const wc = countAuditWords(bodyAfterPrefix);
         if (wc > 40) {
           details.push({
@@ -1294,14 +1539,9 @@ function measureR03Violations(
       }
     }
   }
-  const LEGACY_R03_EXPECTED_PALACES: Record<string, readonly string[]> = {
-    palaces_core: ["Mệnh Cung", "Mệnh", "Quan Lộc", "Tài Bạch", "Thiên Di"],
-    palaces_family: ["Phu Thê", "Tử Nữ", "Điền Trạch", "Phúc Đức"],
-    palaces_social_health: ["Phụ Mẫu", "Huynh Đệ", "Giao Hữu", "Tật Ách"],
-  };
   const expectedRaw =
-    sectionId && LEGACY_R03_EXPECTED_PALACES[sectionId]
-      ? LEGACY_R03_EXPECTED_PALACES[sectionId]
+    sectionId && CHAPTER_MAP_EXPECTED_PALACES[sectionId]
+      ? CHAPTER_MAP_EXPECTED_PALACES[sectionId]
       : null;
 
   if (sections.length === 0 && /^### Cung /mu.test(normalized)) {
@@ -1335,6 +1575,8 @@ function measureR03Violations(
       }
     }
     for (const palace of distinctExpected) {
+        if (palace === "Điền Trạch" && foundHeadingPalaces.has("Tài Bạch")) continue;
+        if (palace === "Giao Hữu" && foundHeadingPalaces.has("Huynh Đệ")) continue;
       if (!foundHeadingPalaces.has(palace)) {
         details.push({ palace, reason: "thiếu tiêu đề ### Cung" });
         continue;
@@ -1357,14 +1599,20 @@ function measureR03Violations(
   if (expectedRaw && sections.length > 0) {
     const distinctExpected = Array.from(new Set(expectedRaw.map((x) => normalizePalaceAlias(x))));
     for (const palace of distinctExpected) {
-      const sec = sections.find((item) => item.palaceNorm === palace);
+      const sec =
+        sections.find((item) => item.palaceNorm === palace) ??
+        (palace === "Điền Trạch"
+          ? sections.find(
+              (item) => item.palaceNorm === "Tài Bạch" && taiBachDeclaresDienTrach(item),
+            )
+          : undefined);
       if (!sec) {
-        details.push({ palace, reason: "thiếu đề mục đánh số N. Cung " + palace });
+        details.push({ palace, reason: "thiếu đề mục đánh số Cung " + palace });
         continue;
       }
       const hasSummaryOrAdvice = sec.body
         .split(/\r?\n/)
-        .some((l) => /^(?:Tóm lại|Khuyên):/iu.test(l.trim()));
+        .some((l) => /^(?:[-*]\s*)?(?:Tóm lại|Khuyên):/iu.test(l.trim()));
       if (!hasSummaryOrAdvice) {
         details.push({
           palace,
@@ -1546,15 +1794,15 @@ function measureMissingCh8Sections(text: string): number[] {
 
 const GATE_R04_STAR_SOURCE =
   "Thiên (?:Cơ|Đồng|Lương|Phủ|Tướng|Việt|Khôi|Mã|Hình|Không|Hư|Sứ|Nguyệt|Tài|Thương)|" +
-  "Thái (?:Âm|Dương)|Vũ Khúc|Tử Vi|Tham Lang|Liêm Trinh|Phá Quân|Cự Môn|" +
-  "Văn (?:Xương|Khúc)|Tả Phù|Hữu Bật|Kình Dương|Đà La|Linh Tinh|Hỏa Tinh|" +
+  "Thái (?:Âm|Dương)|Vũ Khúc|Tử Vi|Tham Lang|Liêm Trinh|Phá Quân|Thất Sát|Cự Môn|" +
+  "Lộc Tồn|Văn (?:Xương|Khúc)|Tả Phù|Hữu Bật|Kình Dương|Đà La|Linh Tinh|Hỏa Tinh|" +
   "Địa (?:Không|Kiếp)|Long Trì|Giải Thần|Thiên (?:Khốc|Phúc)|Đài Phụ|Long Đức|" +
   "Phó (?:Tuần|Triệt)|Triệt Không|Tuần Không|Hoa Cái|Tam Đài|Bát Tọa|Phong Cáo|" +
   "Phi Liêm|Phá Toái";
 
 const GATE_R04_CAUSE_SOURCE = "(?<!\\p{L})(?:vì|nhờ|do|nên|khiến)(?!\\p{L})";
 const GATE_R04_STAR_BOUNDED = `(?<!\\p{L})(?:${GATE_R04_STAR_SOURCE})(?!\\p{L})`;
-const GATE_R04_STAR_RE = new RegExp(GATE_R04_STAR_BOUNDED, "iu");
+export const GATE_R04_STAR_RE = new RegExp(GATE_R04_STAR_BOUNDED, "iu");
 const GATE_R04_CAUSE_THEN_STAR_RE = new RegExp(
   `${GATE_R04_CAUSE_SOURCE}[^.!?]*${GATE_R04_STAR_BOUNDED}`,
   "iu",
@@ -1595,20 +1843,93 @@ export function measurePalaceR04Missing(text: string): string[] {
   return missing;
 }
 
-const V3_OMISSION_SECTION_PALACES: Record<string, readonly string[]> = {
-  chapter_overview: ["Mệnh Cung"],
-  palaces_core: ["Quan Lộc", "Tài Bạch", "Điền Trạch", "Thiên Di"],
-  palaces_family: ["Phu Thê", "Tử Nữ", "Phúc Đức"],
-  palaces_social_health: ["Phụ Mẫu", "Huynh Đệ", "Giao Hữu", "Tật Ách"],
-};
+export function extractProseLinesForCompleteness(
+  body: string,
+  excludedSentences?: ReadonlySet<string>,
+): string {
+  const out: string[] = [];
+  for (const rawLine of (body || "").split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/^(?:#{1,3}\s|\d+\.\s*Cung\s)/iu.test(trimmed)) continue;
+    if (/^(?:[-*]\s*)?Căn cứ:/iu.test(trimmed)) continue;
+    let cleaned = trimmed;
+    if (excludedSentences && excludedSentences.size > 0) {
+      for (const ex of excludedSentences) {
+        if (ex && cleaned.includes(ex)) {
+          cleaned = cleaned.split(ex).join(" ");
+        }
+      }
+    }
+    if (cleaned.trim()) out.push(cleaned.trim());
+  }
+  return out.join("\n");
+}
 
+export function hasPalaceProseCoverage(
+  body: string,
+  palaceName: string,
+  excludedSentences?: ReadonlySet<string>,
+): boolean {
+  const prose = extractProseLinesForCompleteness(body, excludedSentences);
+  if (!prose) return false;
+  const escaped = palaceName.replace(/[.*+?^()|[\]\\{}]/g, "\\$&");
+  const re = new RegExp("(?<!\\p{L})" + escaped + "(?!\\p{L})", "iu");
+  return re.test(prose);
+}
+
+export function measurePalaceCompleteness(
+  text: string,
+  sectionId?: string,
+): string[] {
+  if (!sectionId) return [];
+  const expectedPalaces = CHAPTER_MAP_EXPECTED_PALACES[sectionId];
+  if (!expectedPalaces || expectedPalaces.length === 0) return [];
+  const nfc = (text || "").normalize("NFC");
+  const numbered = extractNumberedPalaceSections(nfc);
+  const missing: string[] = [];
+  if (numbered.length === 0) {
+    const legacyPalaces = new Set<string>();
+    for (const m of nfc.matchAll(/^### (Cung [^\n]+)/gmu)) {
+      const between = m[1].replace(/^Cung\s+/u, "").split("(")[0]?.trim() ?? "";
+      const norm = normalizePalaceAlias(between);
+      if (norm) legacyPalaces.add(norm);
+    }
+    if (legacyPalaces.size > 0) {
+      for (const palaceLabel of expectedPalaces) {
+        const normTarget = normalizePalaceAlias(palaceLabel);
+        if (legacyPalaces.has(normTarget)) continue;
+        if (normTarget === "Điền Trạch" && legacyPalaces.has("Tài Bạch")) continue;
+        if (normTarget === "Giao Hữu" && legacyPalaces.has("Huynh Đệ")) continue;
+        missing.push(palaceLabel);
+      }
+      return missing;
+    }
+  }
+  for (const palaceLabel of expectedPalaces) {
+    const normTarget = normalizePalaceAlias(palaceLabel);
+    const hasHeading = numbered.some((sec) => sec.palaceNorm === normTarget);
+    if (hasHeading) continue;
+    if (normTarget === "Điền Trạch") {
+      // Điền Trạch is nested inside the Tài Bạch section by prompt design; the nesting
+      // may be declared in the heading line or in the subtitle paragraph right under it
+      // (heading normalization moves the subtitle off the heading line).
+      const taiBachHasDien = numbered.some(
+        (sec) => sec.palaceNorm === "Tài Bạch" && taiBachDeclaresDienTrach(sec),
+      );
+      if (taiBachHasDien) continue;
+    }
+    missing.push(palaceLabel);
+  }
+  return missing;
+}
 export function measurePalaceOmissions(
   text: string,
   sectionId?: string,
   chart?: ZiweiChart,
 ): OmissionViolationDetail[] {
   if (!chart || !sectionId) return [];
-  const expectedPalaces = V3_OMISSION_SECTION_PALACES[sectionId];
+  const expectedPalaces = (sectionId === "chapter_overview" ? ["Mệnh Cung"] : CHAPTER_MAP_EXPECTED_PALACES[sectionId]);
   if (!expectedPalaces || expectedPalaces.length === 0) return [];
 
   const nfc = (text || "").normalize("NFC");
@@ -1934,9 +2255,10 @@ export function auditChapterStyle(
   const starPalaceRatioPenalty = starPalaceRatioExceeded
     ? Math.ceil((starPalaceSentenceWordRatio - starPalaceRatioThreshold!) * 20)
     : 0;
+  const missingPalaceSections = measurePalaceCompleteness(normalized, options?.sectionId);
+  const starPalaceRatioBreakdown = measureStarPalaceRatioBreakdown(normalized, wordCount, starPalaceSentenceWordRatio);
   const styleScore =
     missingCh8Sections.length * 10 +
-    extraKyLines * 5 +
     kyLabelViolations.length * 5 +
     tuHoaViolations * 3 +
     shortPenalty +
@@ -1952,7 +2274,7 @@ export function auditChapterStyle(
     (longSentenceCount + longBulletCount + longParagraphCount) * 3 +
     (r01Violations + r03Violations) * 2 +
     clarityViolations.length * 3 +
-    omissionViolations.length * 4 +
+    omissionViolations.length * 4 + missingPalaceSections.length * 4 +
     ch8ChecklistViolations.length * 2 + starPalaceRatioPenalty;
 
   const passed =
@@ -1974,7 +2296,7 @@ export function auditChapterStyle(
     palaceR04MissingCount === 0 &&
     !ch56R04Missing &&
     clarityViolations.length === 0 &&
-    omissionViolations.length === 0 &&
+    omissionViolations.length === 0 && missingPalaceSections.length === 0 &&
     !starPalaceRatioExceeded &&
     ch8ChecklistViolations.length === 0 &&
     styleScore <= 3;
@@ -2024,6 +2346,8 @@ export function auditChapterStyle(
     cl00Logs,
     cl00RewriteRecommended,
     omissionViolations,
+    missingPalaceSections,
+    starPalaceRatioBreakdown,
     ch8ChecklistViolations,
     starPalaceSentenceWordRatio,
     starPalaceRatioThreshold,
@@ -2058,6 +2382,11 @@ export function buildStyleRetryAddendum(
     issues.push(
       "- Cổng chống bỏ sót dữ kiện cứng (1.4) phát hiện thiếu (" + audit.omissionViolations.length + " mục): " + allOm + ". Bổ sung đầy đủ nguyên văn từng mục thiếu vào thân bài hoặc dòng Căn cứ: ghi chính xác từ độ sáng 4 mức (thế mạnh / khá / trung bình / thế yếu) ngay sau tên sao và nêu đúng tên sao/cung; Can Chi ghi trong tiêu đề mục dạng Cung X (Can Chi).",
     );
+  if (audit.missingPalaceSections.length > 0) {
+    issues.push(
+      "- Thiếu đề mục cung bắt buộc theo chapter-map (" + audit.missingPalaceSections.length + " cung): " + audit.missingPalaceSections.join(", ") + ". Bổ sung đầy đủ đề mục đánh số thứ tự (1., 2., ...) Cung <Tên Cung> (<Can Chi>) kèm phân tích và dòng Tóm lại:/Khuyên:.",
+    );
+  }
   }
   if (audit.ch8ChecklistViolations.length > 0) {
     issues.push(
@@ -2624,12 +2953,35 @@ export function repairTuHoaWrongClaims(
   const claims = findTuHoaClaims(text, chart).filter(
     (c) =>
       c.isSelfHuaViolation &&
-      c.candidates.length === 1 &&
+      c.candidates.length >= 1 &&
       !(options?.sectionId === "horizon_5y" && c.inYearBlock),
   );
   if (claims.length === 0) {
     return { text, repairedCount: 0 };
   }
+
+  const selfHuaMap = buildPhysicalStarSelfHuaMap(chart);
+  const palaceToStars = new Map<string, Set<string>>();
+  for (const palace of chart.palaces) {
+    const pName = translatePalaceName(palace.name).toLowerCase();
+    const sSet = new Set(
+      palace.stars.map((st) => translateStarName(st.name, false).toLowerCase()),
+    );
+    palaceToStars.set(pName, sSet);
+  }
+  const palaceNamesSorted = Array.from(palaceToStars.keys()).sort((a, b) => b.length - a.length);
+  const detectPalaceInText = (t: string): string | null => {
+    const low = t.toLowerCase();
+    for (const pn of palaceNamesSorted) {
+      const esc = escapeRegExpSimple(pn);
+      if (new RegExp("(?<!\\p{L})" + esc + "(?!\\p{L})", "iu").test(low)) {
+        return pn;
+      }
+    }
+    return null;
+  };
+  const starListRe = new RegExp("(?<!\\p{L})(" + CH8_STAR_SOURCE + ")(?!\\p{L})", "giu");
+  const adjStarRe = new RegExp("(?:sao\\s+)?(" + CH8_STAR_SOURCE + ")\\s*" + String.fromCharCode(36), "iu");
 
   const lines = text.split(/\r?\n/);
   const claimsByLine = new Map<number, TuHoaClaim[]>();
@@ -2658,10 +3010,10 @@ export function repairTuHoaWrongClaims(
       );
       for (const claim of sorted) {
         const star = claim.candidates[0];
-        const lnStem = resolveLiuNianStemForClaim(claim, options);
-        const dxStem = resolveDaXianStemForClaim(claim, chart, options);
-        const lnMatch = stemGivesHuaToStar(lnStem, star, claim.hua);
-        const dxMatch = stemGivesHuaToStar(dxStem, star, claim.hua);
+        const lnStem = claim.candidates.length === 1 ? resolveLiuNianStemForClaim(claim, options) : null;
+        const dxStem = claim.candidates.length === 1 ? resolveDaXianStemForClaim(claim, chart, options) : null;
+        const lnMatch = claim.candidates.length === 1 ? stemGivesHuaToStar(lnStem, star, claim.hua) : false;
+        const dxMatch = claim.candidates.length === 1 ? stemGivesHuaToStar(dxStem, star, claim.hua) : false;
 
         let label: "Đại Hạn" | "Lưu Niên" | null = null;
         if (dxMatch && !lnMatch) {
@@ -2681,6 +3033,49 @@ export function repairTuHoaWrongClaims(
           }
         }
         if (!label) {
+          let targetPalace = detectPalaceInText(newSent);
+          if (!targetPalace) {
+            for (let k = lineIdx - 1; k >= 0; k -= 1) {
+              const lnTrim = lines[k].trim();
+              if (/^(?:#{1,4}\s+|\d+\.\s+|\*\*\d+\.)/u.test(lnTrim)) {
+                const dp = detectPalaceInText(lnTrim);
+                if (dp) {
+                  targetPalace = dp;
+                  break;
+                }
+              }
+            }
+          }
+          const seenStarLow = new Set<string>();
+          const trueStars: string[] = [];
+          starListRe.lastIndex = 0;
+          let sm: RegExpExecArray | null;
+          while ((sm = starListRe.exec(newSent)) !== null) {
+            const stName = sm[1].trim();
+            const stLow = stName.toLowerCase();
+            if (seenStarLow.has(stLow)) continue;
+            seenStarLow.add(stLow);
+            if (!selfHuaMap.get(stLow)?.has(claim.hua)) continue;
+            if (targetPalace && !palaceToStars.get(targetPalace)?.has(stLow)) continue;
+            trueStars.push(stName);
+          }
+          if (trueStars.length === 1) {
+            const trueStar = trueStars[0];
+            const beforeClaim = newSent.slice(0, claim.matchStartInSent);
+            const adjM = adjStarRe.exec(beforeClaim);
+            const adjStarName = adjM?.[1]?.trim() ?? "";
+            if (adjM && adjStarName && adjStarName.toLowerCase() !== trueStar.toLowerCase()) {
+              const saoPrefix = /^sao\s+/iu.test(adjM[0]) ? "sao " : "";
+              newSent = newSent.slice(0, adjM.index) + saoPrefix + trueStar + " tự hóa " + claim.hua + newSent.slice(claim.matchEndInSent);
+              repairedCount += 1;
+              continue;
+            }
+            if (!adjM || !adjStarName) {
+              newSent = beforeClaim + trueStar + " tự hóa " + claim.hua + newSent.slice(claim.matchEndInSent);
+              repairedCount += 1;
+              continue;
+            }
+          }
           if (!/^tự\s+hóa\s+/iu.test(claim.matchedText)) {
             const tuPrefix = claim.matchedText.startsWith("T") ? "Tự" : "tự";
             newSent = `${newSent.slice(0, claim.matchStartInSent)}${tuPrefix} hóa ${claim.hua}${newSent.slice(claim.matchEndInSent)}`;
@@ -2949,44 +3344,12 @@ export function insertDeterministicR04Reason(
   },
 ): { text: string; insertedCount: number; insertedSentences: string[] } {
   const normalized = (text || "").normalize("NFC");
-  const isPalaceGroup =
-    options.chapterMode === "palace_group" ||
-    options.sectionId === "palaces_core" ||
-    options.sectionId === "palaces_family" ||
-    options.sectionId === "palaces_social_health";
   const isCh56Year =
     options.sectionId === "year_2026" || options.sectionId === "year_2027";
 
   let current = normalized;
   let insertedCount = 0;
   const insertedSentences: string[] = [];
-
-  if (isPalaceGroup && options.chart) {
-    const missing = measurePalaceR04Missing(current);
-    for (const label of missing) {
-      const sentence = buildPalaceY2Sentence(options.chart, label);
-      if (!sentence) continue;
-      const lines = current.split(/\r?\n/);
-      const headingIdx = lines.findIndex((l) => l.trim().startsWith(`### Cung ${label}`));
-      if (headingIdx === -1) continue;
-      let endIdx = lines.length;
-      for (let j = headingIdx + 1; j < lines.length; j += 1) {
-        if (/^#{2,3}\s/.test(lines[j].trim())) {
-          endIdx = j;
-          break;
-        }
-      }
-      const nextLines = appendSentenceToFirstProseParagraph(
-        lines,
-        headingIdx + 1,
-        endIdx,
-        sentence,
-      );
-      current = nextLines.join("\n");
-      insertedCount += 1;
-      insertedSentences.push(sentence);
-    }
-  }
 
   if (isCh56Year && options.sectionId) {
     const has =

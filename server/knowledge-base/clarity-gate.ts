@@ -2,6 +2,7 @@ import {
   CL_MODAL_VERBS,
   CL_ACTION_VERBS,
   CL_ABSTRACT_ATTITUDE_VERBS,
+  CL_PROXY_EXTRA_VERBS,
   CL_ABSTRACT_NOUNS,
   CL_LIFE_DOMAIN_NOUNS,
   CL_OPPOSITION_PAIRS,
@@ -203,7 +204,7 @@ function maskProtectedRegions(nfcText: string, properNames?: string[]): MaskedTe
   maskPattern(/‘[^’\n]*’/gu);
   // 5. Tiêu đề chương/cung
   maskPattern(/^#{1,6}\s+[^\n]*/gmu);
-  maskPattern(/^\d+\.\s*Cung\s+[^\n]*/gmu);
+  maskPattern(/^\d+\.\s*Cung\s+[^:\n(]{1,80}(?:\([^)]*\))?\s*:?/gmu);
   // 6. Dòng Căn cứ / Căn cứ ngắn
   maskPattern(/^(?:Căn cứ|Căn cứ ngắn):[^\n]*/gmu);
   // 7. Can Chi
@@ -319,11 +320,40 @@ interface ExtractedSentence {
 }
 
 function stripNumberedHeadingPrefix(sent: string): string {
-  const m = /^\d+\.\s+([^:\n]+):(?:\s*(.*))?$/su.exec(sent.trim());
-  if (!m) return sent;
-  const titleWords = m[1].trim().split(/\s+/).filter(Boolean);
-  if (titleWords.length === 0 || titleWords.length > 8) return sent;
-  return (m[2] ?? "").trim();
+  const trimmed = sent.trim();
+  if (!/^\d+\.\s+/u.test(trimmed)) return sent;
+  const colonMatch = /^\d+\.\s+([^:\n]+):(?:\s*(.*))?$/su.exec(trimmed);
+  if (colonMatch) {
+    const prefix = colonMatch[1].trim();
+    const prefixWords = prefix.split(/\s+/).filter(Boolean);
+    if (
+      prefixWords.length > 0 &&
+      prefixWords.length <= 10 &&
+      prefix.length <= 60 &&
+      !/[.!?…]/u.test(prefix) &&
+      !/\[Nguồn:/iu.test(prefix)
+    ) {
+      return (colonMatch[2] ?? "").trim();
+    }
+  }
+  const parenMatch = /^\d+\.\s+([^\n()]+?)\s*\(([^)\n]+)\)(?:\s*(.*))?$/su.exec(trimmed);
+  if (parenMatch) {
+    const beforeParen = parenMatch[1].trim();
+    const parenInner = parenMatch[2].trim();
+    const beforeWords = beforeParen.split(/\s+/).filter(Boolean);
+    const parenWords = parenInner.split(/\s+/).filter(Boolean);
+    if (
+      beforeWords.length <= 8 &&
+      !/[.!?…]/u.test(beforeParen) &&
+      !/\[Nguồn:/iu.test(beforeParen) &&
+      parenWords.length >= 1 &&
+      parenWords.length <= 4 &&
+      !/[.!?…]/u.test(parenInner)
+    ) {
+      return (parenMatch[3] ?? "").trim();
+    }
+  }
+  return trimmed.replace(/^\d+\.\s+/u, "").trim();
 }
 
 const STANDARD_HEADING_TITLES: string[] = Array.from(
@@ -332,6 +362,11 @@ const STANDARD_HEADING_TITLES: string[] = Array.from(
     "Điểm Thuận Lợi & Động Lực Đời Sống",
     "Điểm Cần Lưu Ý & Trục Xung Chiếu",
     "Khuyến Nghị Hành Động Cụ Thể",
+    "Tổng quan chuyển dịch & mốc Đại Hạn",
+    "Nhịp từng nhóm năm (YYYY–YYYY)",
+    "Nhịp từng nhóm năm",
+    "Điểm rơi cơ hội & rủi ro",
+    "Khuyến nghị hành động",
     ...DOSSIER_V3_CHAPTER_MAP.flatMap((c) =>
       c.title.includes("…") ? [c.title, c.title.replace(/…/g, "...")] : [c.title],
     ),
@@ -339,7 +374,7 @@ const STANDARD_HEADING_TITLES: string[] = Array.from(
 ).sort((a, b) => b.length - a.length);
 
 const STANDARD_HEADING_PREFIX_RE = new RegExp(
-  "^\\s*(?:#{1,6}\\s*)?(?:\\*{1,2})?\\s*(?:\\d+\\s*[.):-]?\\s*)?(?:\\*{1,2})?\\s*(?:" +
+  "^\\s*(?:#{1,6}\\s*)?(?:\\*{1,2})?\\s*(?:\\d+\\s*[.):-]?\\s*)?(?:\\*{1,2})?\\s*(?:Nhịp từng nhóm năm\\s*\\(\\d{4}\\s*[–—-]\\s*\\d{4}\\)|" +
     STANDARD_HEADING_TITLES.map((t) => escapeRegExpSafe(t.normalize("NFC"))).join("|") +
     ")\\s*(?:\\*{1,2})?\\s*(?:[:.\\-–—]\\s*(?:\\*{1,2})?\\s*|\\s+|$)",
   "iu",
@@ -386,12 +421,35 @@ function mergeLoneLabelLines(rawLines: string[]): string[] {
   return merged;
 }
 
+const PALACE_NAME_ALT_CG =
+  "(?:Mệnh\\s+Cung|Mệnh|Phụ\\s+Mẫu|Phúc\\s+Đức|Điền\\s+Trạch|Quan\\s+Lộc|Giao\\s+Hữu|Nô\\s+Bộc|Thiên\\s+Di|Tật\\s+Ách|Tài\\s+Bạch|Tử\\s+Nữ|Phu\\s+Thê|Huynh\\s+Đệ)";
+const PALACE_HEADING_PREFIX_CG_RE = new RegExp(
+  "^(?:#{2,3}\\s*)?\\d+\\.\\s*Cung\\s+" +
+    PALACE_NAME_ALT_CG +
+    "(?:\\s*(?:và|&|cùng|kèm)\\s*(?:Cung\\s+)?" + PALACE_NAME_ALT_CG + ")*" +
+    "(?:\\s*(?:và\\s+)?Thân\\s+Cư(?:\\s+" + PALACE_NAME_ALT_CG + ")?)?" +
+    "(?:\\s*(?:\\([^)]*\\)|\\[[^\\]]*\\]))*",
+  "iu",
+);
+
+function stripPalaceHeadingPrefix(line: string): { matched: boolean; rest: string } {
+  const t = line.trim();
+  if (!/^(?:#{2,3}\s*)?\d+\.\s*Cung\s+/iu.test(t)) return { matched: false, rest: line };
+  const colonMatch = t.match(/^(?:#{2,3}\s*)?\d+\.\s*Cung\s+[^:\n]{1,140}:\s*(.*)$/iu);
+  if (colonMatch) {
+    return { matched: true, rest: (colonMatch[1] ?? "").trim() };
+  }
+  const m = PALACE_HEADING_PREFIX_CG_RE.exec(t);
+  if (!m) return { matched: false, rest: line };
+  return { matched: true, rest: t.slice(m[0].length).replace(/^\s*[:\-–—]\s*/, "").trim() };
+}
 function extractProseSentences(nfcText: string): ExtractedSentence[] {
   const lines = mergeLoneLabelLines(nfcText.split(/\r?\n/));
   const result: ExtractedSentence[] = [];
   let paraBuf: string[] = [];
   let inCanCuContinuation = false;
   let skipCanCuBlock = false;
+  let inMetaBlock = false;
 
   const flushPara = () => {
     if (paraBuf.length === 0) return;
@@ -406,7 +464,7 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
       })
       .replace(/(\d)\.(\d)/g, "\uE004DEC_$1_$2\uE005");
     const parts = safe
-      .split(/[.!?…]+/)
+      .split(/(?:\.{2,}|…)(?=\s|$)|(?<!\.)\.(?!\.)|[!?]+/u)
       .map((s) =>
         s
           .replace(/\uE004DEC_(\d)_(\d)\uE005/g, (_m, a, b) => a + "." + b)
@@ -431,8 +489,23 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
     if (!s) {
       skipCanCuBlock = false;
       inCanCuContinuation = false;
+      inMetaBlock = false;
       flushPara();
       continue;
+    }
+    if (inMetaBlock) {
+      if (s.startsWith(">")) continue;
+      inMetaBlock = false;
+      flushPara();
+    }
+    if (/^>\s*(?:📌|📚|⚠️|\[Tổng Hợp Đầy Đủ Tứ Hóa Kỳ Hạn|\*\*\[Tổng Hợp)/iu.test(s)) {
+      flushPara();
+      inMetaBlock = true;
+      continue;
+    }
+    if (s.startsWith(">")) {
+      s = s.replace(/^>+\s*/, "").trim();
+      if (!s) continue;
     }
     if (skipCanCuBlock) {
       continue;
@@ -454,17 +527,29 @@ function extractProseSentences(nfcText: string): ExtractedSentence[] {
         continue;
       }
     }
+    const palaceSplit = stripPalaceHeadingPrefix(s);
+    if (palaceSplit.matched) {
+      flushPara();
+      if (!palaceSplit.rest) continue;
+      s = palaceSplit.rest;
+    }
     if (
       /^#{1,6}\s/.test(s) ||
       /^\*\*[^*\n]+\*\*:?\s*$/u.test(s) ||
-      /^\d+\.\s*Cung\s+/iu.test(s) ||
-      (/^\d+\.\s+/.test(s) && s.split(/\s+/).length <= 10 && ![".", "!", "?", "…"].includes(s.slice(-1))) ||
+      (/^\d+\.\s+/.test(s) && s.split(/\s+/).length <= 14 && ![".", "!", "?", "…"].includes(s.slice(-1))) ||
       /^\|/.test(s) ||
       /^(?:Căn cứ|Căn cứ ngắn):/iu.test(s) ||
       /^##\s*Phụ lục\s+B[1-4]\b/iu.test(s)
     ) {
       flushPara();
       continue;
+    }
+    const midMarkerMatch = /([.!?…])\s+(?:\*\*)?(Khuyên|Tóm lại)(?:\*\*)?:\s*(.+)$/u.exec(s);
+    if (midMarkerMatch && midMarkerMatch.index !== undefined) {
+      const beforePart = s.slice(0, midMarkerMatch.index + midMarkerMatch[1].length).trim();
+      if (beforePart) paraBuf.push(beforePart);
+      flushPara();
+      s = midMarkerMatch[2] + ": " + midMarkerMatch[3].replace(/^\*\*\s*/, "").trim();
     }
     const afterStdHeading = stripStandardHeadingPrefix(s);
     if (afterStdHeading !== s) {
@@ -555,7 +640,10 @@ export function classifyAdvisorySentences(
     const cleanStart = item.text.replace(/^(?:Khuyên|Tóm lại):\s*/iu, "").trim();
     let hasModal = CL_MODAL_VERBS.some((m) => hasWordMatch(item.text, m));
     if (hasModal && !CL_MODAL_VERBS.some((m) => m !== "nên" && hasWordMatch(item.text, m))) {
-      if (!item.isConclusionLine && !isAdvisorySection) {
+      const nonCompoundNen = /(?<!(?:tạo|trở|làm)\s)(?<!\p{L})nên(?!\p{L})/iu.test(item.text);
+      if (!nonCompoundNen) {
+        hasModal = false;
+      } else if (!item.isConclusionLine && !isAdvisorySection) {
         const nenMatch = /(?<!\p{L})nên(?!\p{L})/iu.exec(item.text);
         if (nenMatch) {
           const beforeNen = item.text.slice(0, nenMatch.index);
@@ -579,15 +667,24 @@ export function classifyAdvisorySentences(
       continue;
     }
     const startsWithActionVerb = startsWithActionVerbMatch(cleanStart);
+    const startsWithAttitudeVerb = CL_ABSTRACT_ATTITUDE_VERBS.some((v) =>
+      buildWordBoundRegex("^" + escapeRegExpSafe(v.normalize("NFC")), "iu").test(cleanStart),
+    );
+    const hasDuongSo = /(?<!\p{L})đương\s+số(?!\p{L})/iu.test(item.text);
     let reason: AdvisorySentence["reason"] | null = null;
     if (hasModal) {
       reason = "modal";
     } else if (startsWithActionVerb) {
       reason = "action_verb";
+    } else if (startsWithAttitudeVerb) {
+      reason = "section_or_prefix";
+    } else if (options?.sectionId === "quick_conclusion") {
+      if (item.isConclusionLine || startsWithAttitudeVerb || hasDuongSo) {
+        reason = "section_or_prefix";
+      }
     } else if (isAdvisorySection || item.isConclusionLine) {
       reason = "section_or_prefix";
     }
-
     if (reason) {
       const excludeFromCl02 = CL02_DEFINITION_EXCLUSIONS.some((ex) => hasWordMatch(item.text, ex));
       out.push({
@@ -641,7 +738,7 @@ function hasAttitudeVerbWithConcreteComplement(text: string): boolean {
 
 function hasActionVerbMatch(text: string, verb: string): boolean {
   if (verb === "lưu") {
-    return /(?<!\p{L})lưu(?!\p{L})(?!\s+(?:ý|tâm|hóa|tuế|niên|năm)(?!\p{L}))/iu.test(text);
+    return /(?<!\p{L})lưu(?!\p{L})(?!\s+(?:ý|tâm|hóa|tuế|niên|năm|mệnh|thân|cung|hạn)(?!\p{L}))/iu.test(text);
   }
   return hasWordMatch(text, verb);
 }
@@ -766,10 +863,32 @@ export function lintClarity(
 
     // CL-03: dong tu + tan ngu cu the
     if (!disabled?.has("CL-03")) {
+      const clauses = cleanSent.split(/[;,]+/).map((c) => c.trim()).filter(Boolean);
+      const isCondClause = (c: string): boolean => /^(?:khi|nếu|trước\s+khi)(?!\p{L})/iu.test(c);
+      const clauseHasVerb = (c: string): boolean =>
+        CL_ACTION_VERBS.some((v) => hasActionVerbMatch(c, v)) ||
+        CL_ABSTRACT_ATTITUDE_VERBS.some((v) => hasWordMatch(c, v));
+      const clausePasses = (c: string): boolean =>
+        (CL_ACTION_VERBS.some((v) => hasActionVerbMatch(c, v)) && hasConcreteObject(c)) ||
+        hasAttitudeVerbWithConcreteComplement(c);
+        const isHealthAdvice = ["sức khỏe", "giấc ngủ", "ngủ", "tập", "thói quen", "ăn uống"].some(
+          (k) => hasWordMatch(cleanSent, k),
+        );
+      const startsWithAttitude = (c: string): boolean =>
+        CL_ABSTRACT_ATTITUDE_VERBS.some((v) =>
+          buildWordBoundRegex("^" + escapeRegExpSafe(v.normalize("NFC")), "iu").test(c),
+        );
+      const firstVerbClause = clauses.find((c) => !isCondClause(c) && clauseHasVerb(c));
+      const badAttitudeClause = clauses.find(
+        (c) => !isCondClause(c) && startsWithAttitude(c) && !hasAttitudeVerbWithConcreteComplement(c),
+      );
       const hasActVerb = CL_ACTION_VERBS.some((v) => hasActionVerbMatch(cleanSent, v));
       const hasAttWithComp = hasAttitudeVerbWithConcreteComplement(cleanSent);
       const hasObj = hasConcreteObject(cleanSent);
-      if (!((hasActVerb && hasObj) || hasAttWithComp)) {
+      const clauseFailed =
+        (firstVerbClause !== undefined && !clausePasses(firstVerbClause)) ||
+        badAttitudeClause !== undefined;
+      if (clauseFailed || !((hasActVerb && hasObj) || hasAttWithComp)) {
         violations.push({
           rule: "CL-03",
           sentence: sent,
@@ -777,9 +896,6 @@ export function lintClarity(
           severity: "error",
         });
       } else {
-        const isHealthAdvice = ["sức khỏe", "giấc ngủ", "ngủ", "tập", "thói quen", "ăn uống"].some(
-          (k) => hasWordMatch(cleanSent, k),
-        );
         if (isHealthAdvice && !HEALTH_DURATION_RE.test(cleanSent)) {
           violations.push({
             rule: "CL-03",
@@ -948,5 +1064,293 @@ export function lintClarity(
     violations,
     warnings,
     passed: violations.length === 0,
+  };
+}
+
+export interface ReaderProxyResult {
+  passed: boolean;
+  reason?: string;
+  firstActionClause?: string;
+  verb?: string;
+  clauseWords?: number;
+  sentenceWords: number;
+}
+
+const PROXY_ACTION_SET = new Set(CL_ACTION_VERBS.map((v) => v.normalize("NFC").toLowerCase()));
+const PROXY_ATTITUDE_SET = new Set(CL_ABSTRACT_ATTITUDE_VERBS.map((v) => v.normalize("NFC").toLowerCase()));
+const PROXY_ALL_VERBS_SORTED = Array.from(
+  new Set([
+    ...CL_ACTION_VERBS,
+    ...CL_ABSTRACT_ATTITUDE_VERBS,
+    ...CL_PROXY_EXTRA_VERBS,
+  ].map((v) => v.normalize("NFC").toLowerCase())),
+).sort((a, b) => b.length - a.length);
+
+const PROXY_UNIT_RE = /(?<!\p{L})(?:\d+|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)\s*(?:phút|giờ|ngày|tuần|tháng|năm|quý|triệu|tỷ|đồng|%|lần|bước|mục|khoản|trang|phòng)(?!\p{L})/iu;
+const PROXY_ANCHOR_RE = /(?<!\p{L})(?:mỗi|hàng|trước|sau)\s+(?:\d+|\p{L}+)/iu;
+const PROXY_FRAMING_START_RE = /^(?:khi|nếu|trước\s+khi|sau\s+khi|để|về|trong|với|mỗi|hàng)(?!\p{L})/iu;
+const PROXY_MODAL_RE = new RegExp(
+  "(?<!\\p{L})(?:" + CL_MODAL_VERBS.map((m) => escapeRegExpSafe(m.normalize("NFC"))).join("|") + ")(?!\\p{L})",
+  "iu",
+);
+
+function findFirstVerbHeadInClause(clause: string): { verb: string; index: number; after: string } | null {
+  let best: { verb: string; index: number; after: string } | null = null;
+  for (const v of PROXY_ALL_VERBS_SORTED) {
+    const re = buildWordBoundRegex(escapeRegExpSafe(v), "iu");
+    const m = re.exec(clause);
+    if (!m || m.index === undefined) continue;
+    if (v === "lưu") {
+      const tail = clause.slice(m.index).trim();
+      if (/^lưu\s+(?:ý|tâm|hóa|tuế|niên|năm)(?!\p{L})/iu.test(tail)) continue;
+    }
+    if (!best || m.index < best.index || (m.index === best.index && v.length > best.verb.length)) {
+      best = {
+        verb: v,
+        index: m.index,
+        after: clause.slice(m.index + m[0].length).trim(),
+      };
+    }
+  }
+  return best;
+}
+
+export function readerProxyPass(
+  sentence: string,
+  options?: { isConclusionLine?: boolean },
+): ReaderProxyResult {
+  const cleanSent = (sentence || "")
+    .normalize("NFC")
+    .replace(/^(?:Khuyên|Tóm lại):\s*/iu, "")
+    .replace(/\[Nguồn:[^\]]*\]/giu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const sentenceWords = countAuditWords(cleanSent);
+  if (!cleanSent) {
+    return { passed: false, reason: "empty_sentence", sentenceWords: 0 };
+  }
+  if (sentenceWords > 35) {
+    return { passed: false, reason: "sentence_over_35w", sentenceWords };
+  }
+
+  const rawClauses = cleanSent
+    .split(/\s*;\s*|\s*,\s*|\s+(?:và|rồi)\s+/iu)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  let firstAction: { clause: string; verb: string; after: string } | null = null;
+  for (let i = 0; i < rawClauses.length; i += 1) {
+    const cl = rawClauses[i];
+    if (
+      i < rawClauses.length - 1 &&
+      PROXY_FRAMING_START_RE.test(cl) &&
+      !PROXY_MODAL_RE.test(cl) &&
+      !/(?<!\p{L})đương\s+số(?!\p{L})/iu.test(cl)
+    ) {
+      continue;
+    }
+    const found = findFirstVerbHeadInClause(cl);
+    if (found) {
+      firstAction = { clause: cl, verb: found.verb, after: found.after };
+      break;
+    }
+  }
+  if (!firstAction) {
+    for (const cl of rawClauses) {
+      const found = findFirstVerbHeadInClause(cl);
+      if (found) {
+        firstAction = { clause: cl, verb: found.verb, after: found.after };
+        break;
+      }
+    }
+  }
+  if (!firstAction) {
+    return { passed: false, reason: "no_action_verb", sentenceWords };
+  }
+
+  const clauseWords = countAuditWords(firstAction.clause);
+  const maxClauseWords = options?.isConclusionLine ? 20 : 25;
+  if (clauseWords > maxClauseWords) {
+    return {
+      passed: false,
+      reason: options?.isConclusionLine ? "khuyen_clause_over_20w" : "clause_over_25w",
+      firstActionClause: firstAction.clause,
+      verb: firstAction.verb,
+      clauseWords,
+      sentenceWords,
+    };
+  }
+
+  if (PROXY_ATTITUDE_SET.has(firstAction.verb) || !PROXY_ACTION_SET.has(firstAction.verb)) {
+    return {
+      passed: false,
+      reason: "non_action_verb_head:" + firstAction.verb,
+      firstActionClause: firstAction.clause,
+      verb: firstAction.verb,
+      clauseWords,
+      sentenceWords,
+    };
+  }
+
+  const obj = firstAction.after.replace(/[.!?…]+$/u, "").trim();
+  if (!obj) {
+    return {
+      passed: false,
+      reason: "empty_object",
+      firstActionClause: firstAction.clause,
+      verb: firstAction.verb,
+      clauseWords,
+      sentenceWords,
+    };
+  }
+
+  // B6-fix12h22: "Dành 20 phút mỗi tối kèm con học" — readers extract kèm/con,
+  // strict first-clause rejects dành+time object; proxy must fail it too.
+  if (firstAction.verb === "dành" && /^\d/iu.test(obj) && /(?<!\p{L})(?:kèm|ôn\s+bài)(?!\p{L})/iu.test(firstAction.clause)) {
+    return {
+      passed: false,
+      reason: "danh_time_object",
+      firstActionClause: firstAction.clause,
+      verb: firstAction.verb,
+      clauseWords,
+      sentenceWords,
+    };
+  }
+  // B6-fix12h22: "hẹn giờ trao đổi rõ ràng" (live21 horizon_10y) has no
+  // milestone; readers cannot state object/time. Require a digit.
+  if (firstAction.verb === "hẹn" && /^giờ(?!\p{L})/iu.test(obj) && !/\d/.test(firstAction.clause)) {
+    return {
+      passed: false,
+      reason: "hen_gio_missing_milestone",
+      firstActionClause: firstAction.clause,
+      verb: firstAction.verb,
+      clauseWords,
+      sentenceWords,
+    };
+  }
+  const hasLifeNoun = CL_LIFE_DOMAIN_NOUNS.some((n) => hasWordMatch(obj, n));
+  const hasDigitOrUnitOrAnchor =
+    /\d/.test(firstAction.clause) ||
+    PROXY_UNIT_RE.test(firstAction.clause) ||
+    PROXY_ANCHOR_RE.test(firstAction.clause);
+
+  if (!hasLifeNoun && !hasDigitOrUnitOrAnchor) {
+    return {
+      passed: false,
+      reason: "missing_concrete_object_or_anchor",
+      firstActionClause: firstAction.clause,
+      verb: firstAction.verb,
+      clauseWords,
+      sentenceWords,
+    };
+  }
+
+  return {
+    passed: true,
+    firstActionClause: firstAction.clause,
+    verb: firstAction.verb,
+    clauseWords,
+    sentenceWords,
+  };
+}
+
+// T7b: strict first-clause check (CL-06' reader criterion): the FIRST clause itself must
+// carry a concrete action verb plus object/anchor; later clauses cannot rescue it.
+export function strictFirstClauseOk(
+  sentence: string,
+  options?: { isConclusionLine?: boolean },
+): { ok: boolean; verb?: string; reason?: string } {
+  const cleanSent = (sentence || "")
+    .normalize("NFC")
+    .replace(/^(?:Khuyên|Tóm lại):\s*/iu, "")
+    .replace(/^Năm\s+\d{4}(?:\s*\([^)]+\))?\s*[:,]?\s*/iu, "")
+    .replace(/\[Nguồn:[^\]]*\]/giu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleanSent) return { ok: false, reason: "empty_sentence" };
+  const rawClauses = cleanSent
+    .split(/\s*;\s*|\s*,\s*|\s+(?:và|rồi)\s+/iu)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  for (let i = 0; i < rawClauses.length; i += 1) {
+    const cl = rawClauses[i];
+    if (
+      i < rawClauses.length - 1 &&
+      (PROXY_FRAMING_START_RE.test(cl) || /^Năm\s+\d{4}\b/iu.test(cl)) &&
+      !/(?<!\p{L})đương\s+số(?!\p{L})/iu.test(cl)
+    ) {
+      continue;
+    }
+    const found = findFirstVerbHeadInClause(cl);
+    if (!found) {
+      // Premise clauses without any verb head (star statements) are context, not the
+      // advisory head; abstract-verb clauses (theo sát, đòi hỏi...) still fail strict.
+      const abstractOnly = cl.match(/(?<!\p{L})(đòi\s+hỏi|theo\s+sát|duy\s+trì|hướng\s+tới|mong\s+muốn)(?!\p{L})/iu);
+      if (abstractOnly) {
+        return { ok: false, verb: abstractOnly[1].toLowerCase(), reason: "first_clause_abstract_verb:" + abstractOnly[1].toLowerCase() };
+      }
+      if (i < rawClauses.length - 1) continue;
+      return { ok: false, reason: "first_clause_no_verb" };
+    }
+    const abstractHead = cl
+      .slice(0, found.index + found.verb.length)
+      .match(/(?<!\p{L})(đòi\s+hỏi|theo\s+sát|duy\s+trì|hướng\s+tới|mong\s+muốn)(?!\p{L})/iu);
+    if (abstractHead) {
+      return { ok: false, verb: abstractHead[1].toLowerCase(), reason: "first_clause_abstract_verb:" + abstractHead[1].toLowerCase() };
+    }
+    if (PROXY_ATTITUDE_SET.has(found.verb) || !PROXY_ACTION_SET.has(found.verb)) {
+      return { ok: false, verb: found.verb, reason: "first_clause_abstract_verb:" + found.verb };
+    }
+    const obj = found.after.replace(/[.!?…]+$/u, "").trim();
+    if (!obj) return { ok: false, verb: found.verb, reason: "first_clause_empty_object" };
+    if (found.verb === "dành" && /^\d/iu.test(obj)) {
+      return { ok: false, verb: found.verb, reason: "first_clause_danh_time_object" };
+    }
+    const hasLifeNoun = CL_LIFE_DOMAIN_NOUNS.some((n) => hasWordMatch(obj, n));
+    const hasAnchor = /\d/.test(cl) || PROXY_UNIT_RE.test(cl) || PROXY_ANCHOR_RE.test(cl);
+    const objWords = obj.split(/\s+/).filter(Boolean).length;
+    if (!hasLifeNoun && !hasAnchor && objWords < 2) {
+      return { ok: false, verb: found.verb, reason: "first_clause_missing_object_or_anchor" };
+    }
+    return { ok: true, verb: found.verb };
+  }
+  return { ok: false, reason: "no_clause" };
+}
+
+export function auditProxyClarity(
+  text: string,
+  options?: { sectionId?: string; properNames?: readonly string[] },
+): {
+  totalAdvisory: number;
+  failedCount: number;
+  failedSentences: Array<{
+    sentence: string;
+    reason: string;
+    isConclusionLine: boolean;
+  }>;
+} {
+  const cl00 = applyCl00Normalize(text, {
+    properNames: options?.properNames ? [...options.properNames] : undefined,
+  });
+  const advisory = classifyAdvisorySentences(cl00.text, { sectionId: options?.sectionId });
+  const failedSentences: Array<{
+    sentence: string;
+    reason: string;
+    isConclusionLine: boolean;
+  }> = [];
+  for (const adv of advisory) {
+    const res = readerProxyPass(adv.text, { isConclusionLine: adv.isConclusionLine });
+    if (!res.passed) {
+      failedSentences.push({
+        sentence: adv.text,
+        reason: res.reason ?? "proxy_failed",
+        isConclusionLine: adv.isConclusionLine,
+      });
+    }
+  }
+  return {
+    totalAdvisory: advisory.length,
+    failedCount: failedSentences.length,
+    failedSentences,
   };
 }

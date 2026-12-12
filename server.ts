@@ -945,7 +945,7 @@ export function buildStrictDossierSectionPrompt(
     sectionRules = [
       "4. KHUNG V3 & ĐỘ DÀI NHÓM CUNG (" + sectionId + "):",
       "   - Độ dài mục tiêu toàn chương: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
-      "   - Mỗi mục theo đề mục đánh số dạng \"N. Cung <Tên Cung> (<Can Chi>): <Tóm ý đời sống>\" cho các cung: " + (sectionCtx.palaceNamesVi ?? []).join(", ") + "." + coreGroupingNote,
+      "   - Mỗi mục theo đề mục đánh số thứ tự tăng dần bắt đầu từ 1, dạng \"1. Cung <Tên Cung> (<Can Chi>): <Tóm ý đời sống>\", \"2. Cung <Tên Cung> (<Can Chi>): <Tóm ý đời sống>\" (không viết chữ N thay cho số thứ tự) cho các cung: " + (sectionCtx.palaceNamesVi ?? []).join(", ") + "." + coreGroupingNote,
       "   - Thân bài nói đời sống trước; tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn, các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình). KHÔNG tự viết dòng " + CAN_CU_PREFIX + " (hệ thống tự dựng). " + canCuRule,
       "   - Kết mỗi mục bằng đúng 1 dòng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ), nêu hành động cụ thể.",
       "   - Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ \"Lưu … (trùng …)\", không viết tắt thành \"cung Mệnh\".",
@@ -1792,13 +1792,38 @@ export function registerApiRoutes(
           }
         }
 
-        if (retryResult.retryCount > 0 || retryResult.deterministicRepairs.length > 0 || (retryResult.expansionRejections?.length ?? 0) > 0) {
+        const hasPostGateActivity =
+          (retryResult.phaseCallCounts?.ratio ?? 0) > 0 ||
+          (retryResult.phaseCallCounts?.proxy ?? 0) > 0 ||
+          (retryResult.ratioAppliedCount ?? 0) > 0 ||
+          (retryResult.ratioRejections?.length ?? 0) > 0 ||
+          (retryResult.ratioTargetCountsPerTurn?.length ?? 0) > 0 ||
+          (retryResult.proxyFailedBefore ?? 0) > 0 ||
+          (retryResult.proxyFailedAfter ?? 0) > 0 ||
+          (retryResult.bandUnderMinWords ?? 0) > 0;
+        if (
+          retryResult.retryCount > 0 ||
+          retryResult.deterministicRepairs.length > 0 ||
+          (retryResult.expansionRejections?.length ?? 0) > 0 ||
+          hasPostGateActivity
+        ) {
           console.log(
             `[interpret-period] Retry summary (${sectionLogLabel}):`,
             JSON.stringify({
               retryCount: retryResult.retryCount,
+              llmCallCount: retryResult.llmCallCount,
               retryReasons: retryResult.retryReasons,
               wordCounts: retryResult.wordCounts,
+              ...(retryResult.phaseCallCounts ? { phaseCallCounts: retryResult.phaseCallCounts } : {}),
+              ...(retryResult.ratioAppliedCount !== undefined ? { ratioAppliedCount: retryResult.ratioAppliedCount } : {}),
+              ...(retryResult.ratioRejections?.length ? { ratioRejections: retryResult.ratioRejections } : {}),
+              ...(retryResult.ratioTargetCountsPerTurn?.length ? { ratioTargetCountsPerTurn: retryResult.ratioTargetCountsPerTurn } : {}),
+              ...(retryResult.proxyFailedBefore !== undefined ? { proxyFailedBefore: retryResult.proxyFailedBefore } : {}),
+              ...(retryResult.proxyFailedAfter !== undefined ? { proxyFailedAfter: retryResult.proxyFailedAfter } : {}),
+              ...(retryResult.proxyRejections?.length ? { proxyRejections: retryResult.proxyRejections } : {}),
+              ...(retryResult.ratioFeasibleFloorWords !== undefined ? { ratioFeasibleFloorWords: retryResult.ratioFeasibleFloorWords } : {}),
+              ...(retryResult.bandUnderMinWords !== undefined ? { bandUnderMinWords: retryResult.bandUnderMinWords } : {}),
+              ...(retryResult.bandUnderMinReason !== undefined ? { bandUnderMinReason: retryResult.bandUnderMinReason } : {}),
               ...(retryResult.expansionRejections?.length ? { expansionRejections: retryResult.expansionRejections } : {}),
               deterministicRepairsCount: retryResult.deterministicRepairs.length,
             }),
@@ -2122,17 +2147,42 @@ export function registerApiRoutes(
           .map((f) => f.code);
         const finalCriticalCodes = criticalFlags.map((f) => f.code);
 
-        if (retryResult.retryCount > 0 || retryResult.deterministicRepairs.length > 0 || (retryResult.expansionRejections?.length ?? 0) > 0) {
+        const hasSectionPostGateActivity =
+          (retryResult.phaseCallCounts?.ratio ?? 0) > 0 ||
+          (retryResult.phaseCallCounts?.proxy ?? 0) > 0 ||
+          (retryResult.ratioAppliedCount ?? 0) > 0 ||
+          (retryResult.ratioRejections?.length ?? 0) > 0 ||
+          (retryResult.ratioTargetCountsPerTurn?.length ?? 0) > 0 ||
+          (retryResult.proxyFailedBefore ?? 0) > 0 ||
+          (retryResult.proxyFailedAfter ?? 0) > 0 ||
+          (retryResult.bandUnderMinWords ?? 0) > 0;
+        if (
+          retryResult.retryCount > 0 ||
+          retryResult.deterministicRepairs.length > 0 ||
+          (retryResult.expansionRejections?.length ?? 0) > 0 ||
+          hasSectionPostGateActivity
+        ) {
           console.log(
             `[interpret-dossier-section] Retry summary (${validated.sectionId}):`,
             JSON.stringify({
               sectionId: validated.sectionId,
               chapterMode,
               retryCount: retryResult.retryCount,
+              llmCallCount: retryResult.llmCallCount,
               retryReasons: retryResult.retryReasons,
               initialCriticalCodes,
               finalCriticalCodes,
               wordCounts: retryResult.wordCounts,
+              ...(retryResult.phaseCallCounts ? { phaseCallCounts: retryResult.phaseCallCounts } : {}),
+              ...(retryResult.ratioAppliedCount !== undefined ? { ratioAppliedCount: retryResult.ratioAppliedCount } : {}),
+              ...(retryResult.ratioRejections?.length ? { ratioRejections: retryResult.ratioRejections } : {}),
+              ...(retryResult.ratioTargetCountsPerTurn?.length ? { ratioTargetCountsPerTurn: retryResult.ratioTargetCountsPerTurn } : {}),
+              ...(retryResult.proxyFailedBefore !== undefined ? { proxyFailedBefore: retryResult.proxyFailedBefore } : {}),
+              ...(retryResult.proxyFailedAfter !== undefined ? { proxyFailedAfter: retryResult.proxyFailedAfter } : {}),
+              ...(retryResult.proxyRejections?.length ? { proxyRejections: retryResult.proxyRejections } : {}),
+              ...(retryResult.ratioFeasibleFloorWords !== undefined ? { ratioFeasibleFloorWords: retryResult.ratioFeasibleFloorWords } : {}),
+              ...(retryResult.bandUnderMinWords !== undefined ? { bandUnderMinWords: retryResult.bandUnderMinWords } : {}),
+              ...(retryResult.bandUnderMinReason !== undefined ? { bandUnderMinReason: retryResult.bandUnderMinReason } : {}),
               ...(retryResult.expansionRejections?.length ? { expansionRejections: retryResult.expansionRejections } : {}),
               deterministicRepairsCount: retryResult.deterministicRepairs.length,
               at: new Date().toISOString(),
@@ -2334,6 +2384,7 @@ export function registerApiRoutes(
       });
 
       logAuditSectionCriticalFlags(resolvedSectionId ?? pCtx.periodId ?? 'period', 'period', audit);
+
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         auditFlags: audit.auditFlags,
@@ -2366,6 +2417,7 @@ export function registerApiRoutes(
       });
 
       logAuditSectionCriticalFlags(body.sectionId, 'period', audit);
+
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         auditFlags: audit.auditFlags,
@@ -2484,7 +2536,7 @@ export function registerApiRoutes(
       }
 
       const sourceHash = computeDossierSourceHash(validated.chapters);
-      const { text: normalizedText, audit } = await convergeDossierSummaryBand({
+      const { text: normalizedText, audit, metrics: summaryMetrics } = await convergeDossierSummaryBand({
         initialText: accumulatedText,
         chapters: validated.chapters,
         kind: validated.kind,
@@ -2514,6 +2566,24 @@ export function registerApiRoutes(
           return rewriteAcc;
         },
       });
+
+      console.log(
+        `[interpret-dossier-summary] Summary (${validated.kind}):`,
+        JSON.stringify({
+          kind: validated.kind,
+          wordCount: audit.wordCount,
+          starPalaceSentenceWordRatio: audit.starPalaceSentenceWordRatio,
+          clarityIssueCount: audit.clarityIssueCount,
+          r03Violations: audit.r03Violations ?? 0,
+          kyViolations: audit.kyViolations,
+          ...(summaryMetrics ? {
+            proxyFailedBefore: summaryMetrics.proxyFailedBefore,
+            proxyFailedAfter: summaryMetrics.proxyFailedAfter,
+            phaseCallCounts: summaryMetrics.phaseCallCounts,
+          } : {}),
+          passed: audit.passed,
+        }),
+      );
 
       res.setHeader('Cache-Control', 'no-store');
       res.json({
@@ -2877,7 +2947,8 @@ export function registerApiRoutes(
             outputChars: accumulatedText.length,
           }),
         );
-        res.setHeader('Cache-Control', 'no-store');
+
+      res.setHeader('Cache-Control', 'no-store');
         res.status(200).json({
           suggestions: gated.suggestions,
           retryCount,

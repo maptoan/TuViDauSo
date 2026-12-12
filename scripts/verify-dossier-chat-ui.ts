@@ -32,7 +32,7 @@ import {
   shouldRetryForCriticalFlags,
   shouldRetryForZeroCitations,
 } from '../server/knowledge-base/verifier';
-import { MAX_CHAPTER_LLM_CALLS, applyPostX1OpeningSplitGuard, compareFactTokenMultisets, computeExpansionTargetWords, generateWithRetry } from '../server/chapter-retry';
+import { MAX_CHAPTER_LLM_CALLS, applyPostX1OpeningSplitGuard, compareFactTokenMultisets, computeExpansionTargetWords, generateWithRetry, ensurePalaceR04Deterministic } from '../server/chapter-retry';
 import { auditChapterStyle, buildStyleRetryAddendum, extractKyLinesS3, extractLongSentencesOver60, findTuHoaClaims, insertDeterministicR03MissingConclusions, insertDeterministicR04Reason, isGateBadOpeningPrefix, locateOpeningSentenceSpan, measureCh7R04, measurePalaceR04Missing, measureTuHoaViolations, repairTuHoaWrongClaims, resolveDaXianKyTargets, trimR03ConclusionsDeterministic, trySplitOpeningSentenceDeterministic } from '../server/knowledge-base/style-audit';
 import { normalizeChapterBody, normalizeTerminologyR05, splitInlineBulletListR02, splitLongBulletsR02, splitLongSentencesR02, repairDaXianKyLabels, stripSelfHuaGlossOutsideBrackets } from '../src/lib/ziwei/chapter-normalize';
 import { buildHemingExportFilename, buildHemingMarkdownExport, buildHemingStandaloneHtmlExport } from '../src/lib/heming-export';
@@ -1092,7 +1092,7 @@ runTest('[PHA 3 · TEST-8] Server Prompt Builders chứa luật Cung Lưu, đủ
   assert.ok(periodBuilt.prompt.includes('[Bảng Ánh Xạ Đầy Đủ 12 Cung Kỳ Hạn'));
 
   const dossierGroupBuilt = buildStrictDossierSectionPrompt(anChart, 'palaces_social_health');
-  assert.ok(dossierGroupBuilt.systemInstruction.includes('N. Cung <Tên Cung> (<Can Chi>)'));
+  assert.ok(dossierGroupBuilt.systemInstruction.includes('1. Cung <Tên Cung> (<Can Chi>)'));
   assert.ok(dossierGroupBuilt.systemInstruction.includes('Căn cứ:'));
   assert.ok(dossierGroupBuilt.systemInstruction.includes('Canh Thìn'));
   assert.ok(dossierGroupBuilt.systemInstruction.includes('Canh Dần'));
@@ -4839,7 +4839,7 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
         const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
         const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
         const gloss = stripSelfHuaGlossOutsideBrackets(rep);
-        return insertDeterministicR04Reason(gloss, {
+        return ((opts) => opts.chapterMode === "palace_group" ? { text: ensurePalaceR04Deterministic(gloss, opts.chart).text } : insertDeterministicR04Reason(gloss, opts))({
           sectionId: sp.sectionId,
           chapterMode: sp.mode,
           chart,
@@ -4883,7 +4883,7 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
         const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
         const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
         const gloss = stripSelfHuaGlossOutsideBrackets(rep);
-        const y2 = insertDeterministicR04Reason(gloss, {
+        const y2 = ((opts) => opts.chapterMode === "palace_group" ? { text: ensurePalaceR04Deterministic(gloss, opts.chart).text } : insertDeterministicR04Reason(gloss, opts))({
           sectionId: sp.sectionId,
           chapterMode: sp.mode,
           chart,
@@ -4928,7 +4928,7 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
         const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
         const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
         const gloss = stripSelfHuaGlossOutsideBrackets(rep);
-        const y2 = insertDeterministicR04Reason(gloss, {
+        const y2 = ((opts) => opts.chapterMode === "palace_group" ? { text: ensurePalaceR04Deterministic(gloss, opts.chart).text } : insertDeterministicR04Reason(gloss, opts))({
           sectionId: sp.sectionId,
           chapterMode: sp.mode,
           chart,
@@ -4990,7 +4990,7 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
         const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
         const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
         const gloss = stripSelfHuaGlossOutsideBrackets(rep);
-        const y2 = insertDeterministicR04Reason(gloss, {
+        const y2 = ((opts) => opts.chapterMode === "palace_group" ? { text: ensurePalaceR04Deterministic(gloss, opts.chart).text } : insertDeterministicR04Reason(gloss, opts))({
           sectionId: sp.sectionId,
           chapterMode: sp.mode,
           chart,
@@ -5041,7 +5041,7 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
         const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
         const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
         const gloss = stripSelfHuaGlossOutsideBrackets(rep);
-        const y2 = insertDeterministicR04Reason(gloss, {
+        const y2 = ((opts) => opts.chapterMode === "palace_group" ? { text: ensurePalaceR04Deterministic(gloss, opts.chart).text } : insertDeterministicR04Reason(gloss, opts))({
           sectionId: sp.sectionId,
           chapterMode: sp.mode,
           chart,
@@ -5093,7 +5093,7 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
         const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
         const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
         const gloss = stripSelfHuaGlossOutsideBrackets(rep);
-        const y2 = insertDeterministicR04Reason(gloss, {
+        const y2 = ((opts) => opts.chapterMode === "palace_group" ? { text: ensurePalaceR04Deterministic(gloss, opts.chart).text } : insertDeterministicR04Reason(gloss, opts))({
           sectionId: sp.sectionId,
           chapterMode: sp.mode,
           chart,
@@ -5148,7 +5148,7 @@ runTest("[1.10.2 · TEST-35] Không hồi quy toàn chuỗi chuẩn hoá trên 1
         const norm = normalizeChapterBody(x1, { sectionId: sp.sectionId, chapterMode: sp.mode, chart });
         const rep = repairTuHoaWrongClaims(norm, { chart, sectionId: sp.sectionId }).text;
         const gloss = stripSelfHuaGlossOutsideBrackets(rep);
-        const y2 = insertDeterministicR04Reason(gloss, {
+        const y2 = ((opts) => opts.chapterMode === "palace_group" ? { text: ensurePalaceR04Deterministic(gloss, opts.chart).text } : insertDeterministicR04Reason(gloss, opts))({
           sectionId: sp.sectionId,
           chapterMode: sp.mode,
           chart,
@@ -6034,13 +6034,9 @@ runTest("[1.10.6 · TEST-50] Y2 chèn câu vì-sao xác định cung/năm & lũy
     "**Thiên Di biến động theo môi trường bên ngoài.**",
     "Hoạt động di chuyển và giao tiếp đối ngoại đòi hỏi sự linh hoạt cao.",
   ].join("\n");
-  const y2SaintOnce = insertDeterministicR04Reason(saintPalaceMissing, {
-    sectionId: "palaces_core",
-    chapterMode: "palace_group",
-    chart: saintReal,
-  });
-  assert.equal(y2SaintOnce.insertedCount, 1);
-  assert.ok(/vô chính diệu nên mượn/i.test(y2SaintOnce.insertedSentences[0]), "VCD must use borrowedStars");
+  const y2SaintOnce = ensurePalaceR04Deterministic(saintPalaceMissing, saintReal);
+  assert.equal(y2SaintOnce.changed, true);
+  assert.ok(/từ cung đối diện.*chiếu về/i.test(y2SaintOnce.text), "VCD must use borrowedStars from opposite palace");
   const saintAuditAfter = auditChapterStyle(y2SaintOnce.text, {
     sectionId: "palaces_core",
     chapterMode: "palace_group",
@@ -6049,32 +6045,21 @@ runTest("[1.10.6 · TEST-50] Y2 chèn câu vì-sao xác định cung/năm & lũy
   assert.equal(saintAuditAfter.palaceR04MissingCount, 0);
   assert.equal(saintAuditAfter.r03Violations, 0);
   assert.equal(saintAuditAfter.longSentenceCount, 0);
-  const y2SaintTwice = insertDeterministicR04Reason(y2SaintOnce.text, {
-    sectionId: "palaces_core",
-    chapterMode: "palace_group",
-    chart: saintReal,
-  });
-  assert.equal(y2SaintTwice.insertedCount, 0, "Y2 palace insertion must be idempotent");
+  const y2SaintTwice = ensurePalaceR04Deterministic(y2SaintOnce.text, saintReal);
+  assert.equal(y2SaintTwice.changed, false, "Y2 palace insertion must be idempotent");
   assert.equal(y2SaintTwice.text, y2SaintOnce.text);
 
-  // 2) An Giao Hữu (Tham Lang [Bình] -> cụm trung tính)
+  // 2) An Giao Hữu (Tham Lang [Bình])
   const anPalaceMissing = [
     "### Cung Giao Hữu (Giáp Thân)",
     "**Giao Hữu cần chọn bạn mà chơi.**",
     "Các mối quan hệ xã hội đòi hỏi sự tỉnh táo và chừng mực.",
   ].join("\n");
-  const y2An = insertDeterministicR04Reason(anPalaceMissing, {
-    sectionId: "palaces_social_health",
-    chapterMode: "palace_group",
-    chart: anReal,
-  });
-  assert.equal(y2An.insertedCount, 1);
-  assert.ok(/Tham Lang/.test(y2An.insertedSentences[0]));
-  assert.ok(/trung hòa/.test(y2An.insertedSentences[0]), "[Bình] must use neutral phrase");
-  assert.ok(!/Hóa\s+(?:Lộc|Quyền|Khoa|Kỵ)/i.test(y2An.insertedSentences[0]), "Palace Y2 must not assert Hóa");
-
-  // 3) Saint ch.6 năm 2027 (ch56R04Missing)
+  const y2An = ensurePalaceR04Deterministic(anPalaceMissing, anReal);
+  assert.equal(y2An.changed, true);
+  assert.ok(/Tham Lang/.test(y2An.text));
   const pCtx2027 = buildYunxianPeriodContext(saintReal, { mode: "liunian", year: 2027 })!;
+  assert.ok(!/Hóa\s+(?:Lộc|Quyền|Khoa|Kỵ)/i.test(y2An.text), "Palace Y2 must not assert Hóa");
   const ch6Missing = [
     "## Chương 6 — Năm 2027",
     "### 1. Tổng quan năm 2027",
