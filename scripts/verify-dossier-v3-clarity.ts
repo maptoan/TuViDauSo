@@ -2552,17 +2552,17 @@ const runAsyncChecks = async () => {
       kind: "qc",
       systemInstruction: "",
       normalizeBody: (x) => x,
-      // Gói C: CL-03 sửa bằng rewrite LLM theo ID, không template đóng hộp.
+      // Structured-output Gói C: CL-03 sửa bằng item JSON theo ID.
       generateRewrite: async (prompt: string) => {
-        const out: string[] = [];
+        const advice: unknown[] = [];
         for (const line of prompt.split("\n")) {
           const m = line.match(/^\[(clt-[^\]]+)\] \(.*\) (.+)$/);
           if (!m) continue;
-          if (m[2].includes("giữ nhịp độ")) out.push("[" + m[1] + "] Mỗi tuần, đương số ghi 3 mục tiêu dài hạn vào sổ để giữ nhịp ổn định và đối chiếu vào thứ Sáu.");
-          else if (m[2].includes("lưu trữ hợp đồng")) out.push("[" + m[1] + "] Đương số lưu hợp đồng vào tủ hồ sơ và ghi hạn 5 năm vào sổ.");
-          else out.push("[" + m[1] + "] Mỗi tuần, đương số ghi 3 đầu việc ưu tiên vào sổ và đối chiếu vào thứ Sáu.");
+          if (m[2].includes("giữ nhịp độ")) advice.push({ id: m[1], verb: "ghi", object: "mục tiêu ổn định vào sổ sách", milestone: "1 lần mỗi tuần", anchor: "mục tiêu", polarity: "affirmative", condition: "", docItems: [] });
+          else if (m[2].includes("lưu trữ hợp đồng")) advice.push({ id: m[1], verb: "lưu", object: "hợp đồng rủi ro vào sổ sách", milestone: "trong 5 năm", anchor: "hợp đồng", polarity: "affirmative", condition: "", docItems: [] });
+          else advice.push({ id: m[1], verb: "ghi", object: "việc ưu tiên vào sổ sách", milestone: "1 lần mỗi tuần", anchor: m[2].replace(/^(?:Khuyên|Tóm lại):\s*/iu, "").split(/\s+/).slice(0, 2).join(" "), polarity: "affirmative", condition: "", docItems: [] });
         }
-        return out.join("\n");
+        return JSON.stringify({ advice, manifestations: [] });
       },
     });
     assert.ok(anQc12fRes.audit.wordCount <= 450, "An QC wordCount must be <= 450, got " + anQc12fRes.audit.wordCount);
@@ -2700,17 +2700,16 @@ const runAsyncChecks = async () => {
       systemInstruction: "",
       normalizeBody: (x) => x,
       generateRewrite: async (prompt: string) => {
-        const out: string[] = [];
+        const advice: unknown[] = [];
         for (const line of prompt.split("\n")) {
           const m = line.match(/^\[(clt-[^\]]+)\] \(.*\) (.+)$/);
           if (!m) continue;
-          const tag = (m[2].match(/\[Nguồn:[^\]]+\]/) ?? [""])[0];
-          if (m[2].includes("giấc ngủ")) out.push("[" + m[1] + "] Ghi giờ ngủ vào sổ mỗi tối trước 23 giờ " + tag + ".");
-          else if (m[2].includes("ký kết hợp đồng")) out.push("[" + m[1] + "] Kiểm tra số tiền, hạn chót và điều kiện trước khi ký hợp đồng " + tag + ".");
-          else if (m[2].includes("công tác")) out.push("[" + m[1] + "] Ghi lịch trình và kiểm tra giấy tờ trước chuyến công tác 2 ngày " + tag + ".");
-          else out.push("[" + m[1] + "] Mỗi tuần, đương số ghi 3 đầu việc ưu tiên vào sổ và đối chiếu vào thứ Sáu " + tag + ".");
+          if (m[2].includes("giấc ngủ")) advice.push({ id: m[1], verb: "ghi", object: "giờ giấc ngủ vào sổ sách", milestone: "trước 23 giờ mỗi tối", anchor: "giấc ngủ", polarity: "affirmative", condition: "", docItems: [] });
+          else if (m[2].includes("ký kết hợp đồng")) advice.push({ id: m[1], verb: "kiểm tra", object: "số tiền và hạn chót hợp đồng", milestone: "trước 3 ngày", anchor: "hợp đồng", polarity: "affirmative", condition: "trước khi ký kết hợp đồng", docItems: ["số tiền", "hạn chót"] });
+          else if (m[2].includes("công tác")) advice.push({ id: m[1], verb: "ghi", object: "lịch trình và giấy tờ công việc", milestone: "trước 2 ngày", anchor: "công tác", polarity: "affirmative", condition: "trước khi đi công tác xa", docItems: [] });
+          else advice.push({ id: m[1], verb: "ghi", object: "việc ưu tiên vào sổ sách", milestone: "1 lần mỗi tuần", anchor: m[2].replace(/^(?:Khuyên|Tóm lại):\s*/iu, "").split(/\s+/).slice(0, 2).join(" "), polarity: "affirmative", condition: "", docItems: [] });
         }
-        return out.join("\n");
+        return JSON.stringify({ advice, manifestations: [] });
       },
     });
     assert.equal(auditProxyClarity(h10yRes.text, { sectionId: "horizon_10y" }).failedCount, 0, "S11 checklist proxy must converge to 0");

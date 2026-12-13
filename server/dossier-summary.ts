@@ -1490,6 +1490,7 @@ export async function convergeDossierSummaryBand(params: {
   const summarySectionOpts = { sectionId: params.kind === "qc" ? "quick_conclusion" : "horizon_10y" };
   // Đột biến sau structured (trim/hội tụ dải từ/fallback): chỉ nhận khi đa
   // tập vi phạm CL không xấu đi sau lint toàn văn (đăng ký mục 1.5).
+  const initialProxyFailedCount = auditProxyClarity(currentText, summarySectionOpts).failedCount;
   const clMultisetOk = (beforeText: string, afterText: string): boolean =>
     violationMultisetNonRegressing(
       lintClarity(beforeText, summarySectionOpts).violations,
@@ -2335,7 +2336,7 @@ export async function convergeDossierSummaryBand(params: {
   }
   const qcRatioCap = STAR_PALACE_RATIO_THRESHOLDS.quick_conclusion;
   const qcPhaseCallCounts = { ratio: 0, proxy: 0 };
-  let qcProxyFailedBefore = 0;
+  let qcProxyFailedBefore = initialProxyFailedCount;
   let qcProxyFailedAfter = 0;
   if (params.kind === "qc") {
     // 1. Normalize broken Can Cu lines in QC before split/ratio target collection
@@ -2551,6 +2552,8 @@ export async function convergeDossierSummaryBand(params: {
         const reasons: string[] = [];
         if (!s6RatioOk) reasons.push("ratio_not_reduced");
         if (candAudit.clarityIssueCount > currentAudit.clarityIssueCount) reasons.push("clarity");
+        // Đột biến tỉ lệ sau structured: đa tập CL không xấu đi (mục 1.5).
+        if (!clMultisetOk(currentText, candText)) reasons.push("cl_multiset");
         if (candAudit.unmatchedSourceTokens.length > currentAudit.unmatchedSourceTokens.length) reasons.push("unmatched_source");
         if (candAudit.kyViolations > currentAudit.kyViolations) reasons.push("ky");
         if ((candAudit.r03Violations ?? 0) > (currentAudit.r03Violations ?? 0)) reasons.push("r03");
@@ -2594,7 +2597,6 @@ export async function convergeDossierSummaryBand(params: {
     // 5. Proxy clarity repair for QC (per-sentence deterministic + up to 2 LLM turns + post-LLM fallback)
     const qcSectionOpts = { sectionId: "quick_conclusion" };
     const qcProxyInit = auditProxyClarity(currentText, qcSectionOpts);
-    qcProxyFailedBefore = qcProxyInit.failedCount;
     const usedQcProxyTemplates = new Set<string>();
     const runQcProxyDetPass = () => {
       const curP = auditProxyClarity(currentText, qcSectionOpts);
@@ -2650,27 +2652,53 @@ export async function convergeDossierSummaryBand(params: {
       if (proxyEligible.length > 12) clOverflowTargetCount += proxyEligible.length - 12;
       const targets = proxyEligible.slice(0, 12);
       if (targets.length === 0) break;
-      const proxyPrompt = [
-        "[SỬA CÂU HÀNH ĐỘNG ĐỜI SỐNG QC]:",
-        "Viết lại CHỈ các câu dưới đây theo khuôn một mệnh đề: động từ hành vi cụ thể (ghi, hỏi, kiểm tra, đọc lại, ký, đặt, dành, hẹn, chốt, lập, ngủ, tập, đi bộ, đo) + tân ngữ đời sống + mốc số/đơn vị (<=25 từ, câu <=35 từ), giữ nguyên [Nguồn: ...]. Dòng Khuyên/Tóm lại chỉ một hành động chính + một mốc cụ thể, không hai hành động ngăn chấm phẩy, không \"định kỳ/đều đặn/thường xuyên\" thay mốc:",
-        "",
-        ...targets.map((t, idx) => "[" + (idx + 1) + "] " + t.sentence),
-      ].join("\n");
+      // Proxy QC cũng đi structured-output slot Khuyên như Pha 5/CL loop:
+      // item JSON theo ID, render xác định, không văn tự do.
+      const proxyBuilt = buildClRewriteTargets(
+        currentText,
+        targets.map((t) => ({
+          rule: 'PROXY' as never,
+          sentence: t.sentence,
+          reason: t.reason,
+          severity: 'error' as const,
+        })),
+        { maxTargets: 12 },
+      );
+      const proxyStructuredTargets = proxyBuilt.targets.map((t) =>
+        structuredTargetFromClTarget(t, '', 'quick_conclusion'),
+      );
+      const proxyPrompt = buildStructuredClPrompt({
+        sectionLabel: 'Kết Luận Nhanh (QC) — câu hành động đời sống',
+        sectionId: 'quick_conclusion',
+        targets: proxyStructuredTargets,
+      });
       qcPhaseCallCounts.proxy += 1;
-      const rawProxy = (await callGenerateRewrite(proxyPrompt)).text;
+      const rawProxy = (
+        await callGenerateRewrite(proxyPrompt, {
+          structured: {
+            responseSchema: buildStructuredClSchema(),
+            responseMimeType: 'application/json',
+            temperature: STRUCTURED_CL_TEMPERATURE,
+            maxContinuations: 0,
+          },
+        })
+      ).text;
       if (!rawProxy || !rawProxy.trim()) break;
-      const cleanedP = rawProxy.replace(/^```[a-zA-Z]*\s*|```$/g, "").trim();
-      const lineItems = new Map<number, string>();
-      const itemRe = /^\[(\d+)\]\s*(.+)$/gm;
-      let m: RegExpExecArray | null;
-      while ((m = itemRe.exec(cleanedP)) !== null) {
-        const idxNum = Number(m[1]);
-        const body = m[2].trim();
-        if (idxNum >= 1 && idxNum <= targets.length && body) lineItems.set(idxNum, body);
+      const parsedProxy = parseStructuredClPayload(rawProxy);
+      if (!parsedProxy.ok) break;
+      const lineItems = new Map<string, string>();
+      for (const resolution of resolveStructuredPayload(
+        parsedProxy.payload,
+        proxyStructuredTargets,
+      )) {
+        const builtTarget = proxyBuilt.targets.find((t) => t.id === resolution.id);
+        if (builtTarget && resolution.ok && resolution.rendered) {
+          lineItems.set(normalizeClSentenceKey(builtTarget.sentence), resolution.rendered);
+        }
       }
       let appliedAny = false;
       for (let i = 0; i < targets.length; i += 1) {
-        const rep = lineItems.get(i + 1);
+        const rep = lineItems.get(normalizeClSentenceKey(targets[i].sentence));
         const orig = targets[i].sentence;
         if (!rep || !currentText.includes(orig)) continue;
         if (!readerProxyPass(rep, { isConclusionLine: targets[i].isConclusionLine }).passed) continue;
@@ -2692,7 +2720,8 @@ export async function convergeDossierSummaryBand(params: {
           (candAudit.r03Violations ?? 0) <= (currentAudit.r03Violations ?? 0) &&
           ratioCapOk &&
           bandOk &&
-          clarityErrorsNonRegressing(currentText, candText, params.kind)
+          clarityErrorsNonRegressing(currentText, candText, params.kind) &&
+          clMultisetOk(currentText, candText)
         ) {
           currentText = candText;
           currentAudit = candAudit;
@@ -2754,7 +2783,6 @@ export async function convergeDossierSummaryBand(params: {
     const chkSectionOpts = { sectionId: 'horizon_10y' };
     const chkRatioCap = STAR_PALACE_RATIO_THRESHOLDS.horizon_10y;
     const chkProxyInit = auditProxyClarity(currentText, chkSectionOpts);
-    qcProxyFailedBefore = chkProxyInit.failedCount;
     let curChkProxyCount = chkProxyInit.failedCount;
     const usedChkProxyTemplates = new Set<string>();
     if (chkProxyInit.failedCount > 0) {
