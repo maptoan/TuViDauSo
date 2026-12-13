@@ -3589,6 +3589,80 @@ export interface DossierExportOptions {
   appendixPayload?: DossierAppendixPayload | null;
 }
 
+export type DossierExportBlockReason =
+  | 'non_v3'
+  | 'qc_missing_or_stale'
+  | 'appendix_missing';
+
+/**
+ * Gói C mục 6.7: tắt xuất non-v3 fail-closed mọi định dạng (HTML/MD/TXT/
+ * copy/print) tại builder. v3 chỉ xuất khi có QC tươi (khớp sourceHash của
+ * chương hiện tại) + appendix payload thật (B1 12 cung, B2 có dòng, B3/B4 đủ cấu trúc).
+ */
+export function checkDossierExportAllowed(
+  states: Record<DossierChapterId, DossierChapterState>,
+  options?: DossierExportOptions,
+): { ok: true } | { ok: false; reason: DossierExportBlockReason; messageVi: string } {
+  const isV3 =
+    options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 ||
+    options?.recordKind === 'v3-2tier';
+  if (!isV3 || options?.recordKind === 'legacy' || options?.recordKind === 'mixed') {
+    return {
+      ok: false,
+      reason: 'non_v3',
+      messageVi:
+        'Hồ sơ này không phải mẫu v3 (2 tầng) nên tạm tắt xuất mọi định dạng (HTML/MD/TXT/sao chép/in). Hãy sinh lại hồ sơ theo mẫu v3 để xuất bản đầy đủ kèm Kết Luận Nhanh và Phụ lục B1–B4.',
+    };
+  }
+  const qc = options?.quickConclusion;
+  const qcChapters = QC_SOURCE_CHAPTER_IDS.map((id) => ({
+    id,
+    text: states[id as DossierChapterId]?.text ?? '',
+  }));
+  if (
+    !qc?.text?.trim() ||
+    qc.templateVersion !== DOSSIER_TEMPLATE_VERSION_V3 ||
+    qc.sourceHash !== computeDossierSourceHash(qcChapters)
+  ) {
+    return {
+      ok: false,
+      reason: 'qc_missing_or_stale',
+      messageVi:
+        'Chưa xuất được: Kết Luận Nhanh (QC) chưa có hoặc đã cũ so với nội dung chương hiện tại. Hãy sinh lại Kết Luận Nhanh rồi xuất.',
+    };
+  }
+  const appendix = options?.appendixPayload;
+  const appendixOk =
+    Boolean(appendix) &&
+    Array.isArray(appendix!.b1?.rows) &&
+    appendix!.b1.rows.length >= 12 &&
+    Array.isArray(appendix!.b2?.rows) &&
+    appendix!.b2.rows.length > 0 &&
+    Boolean(appendix!.b3?.template) &&
+    Array.isArray(appendix!.b3?.examples) &&
+    Array.isArray(appendix!.b4?.ids) &&
+    Array.isArray(appendix!.b4?.items) &&
+    Array.isArray(appendix!.b4?.missingIds) &&
+    renderAppendixMarkdown(appendix!).trim().length > 0;
+  if (!appendixOk) {
+    return {
+      ok: false,
+      reason: 'appendix_missing',
+      messageVi:
+        'Chưa xuất được: Phụ lục B1–B4 chưa tải đủ dữ liệu thật. Hãy tải Phụ lục B1–B4 rồi xuất lại.',
+    };
+  }
+  return { ok: true };
+}
+
+export function assertDossierExportAllowed(
+  states: Record<DossierChapterId, DossierChapterState>,
+  options?: DossierExportOptions,
+): void {
+  const check = checkDossierExportAllowed(states, options);
+  if (!check.ok) throw new Error(check.messageVi);
+}
+
 export function collectCriticalChaptersForExport(
   states: Record<DossierChapterId, DossierChapterState>,
 ): CriticalExportChapterInfo[] {
@@ -3792,6 +3866,7 @@ export function buildDossierMarkdownExport(
   exportedAt = new Date(),
   options?: DossierExportOptions,
 ): string {
+  assertDossierExportAllowed(states, options);
   const info = buildDossierHeaderMetadata(chart);
   const quickHeader = buildDossierQuickHeaderLines(chart);
   const summaryLines = buildDeterministicExecutiveSummaryVi(chart);
@@ -3861,8 +3936,9 @@ export function buildDossierPlainTextExport(
   chart: ZiweiChart,
   states: Record<DossierChapterId, DossierChapterState>,
   exportedAt = new Date(),
+  options?: DossierExportOptions,
 ): string {
-  return buildDossierMarkdownExport(chart, states, exportedAt)
+  return buildDossierMarkdownExport(chart, states, exportedAt, options)
     .replace(/^#{1,4}\s+/gm, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1');
 }
@@ -3877,6 +3953,7 @@ export function buildDossierStandaloneHtmlExport(
   exportedAt = new Date(),
   options?: DossierExportOptions,
 ): string {
+  assertDossierExportAllowed(states, options);
   const info = buildDossierHeaderMetadata(chart);
   const { items, allRefs } = prepareAllChaptersForExport(chart, states, options);
   const completedCount = items.filter((item) => item.isDone).length;

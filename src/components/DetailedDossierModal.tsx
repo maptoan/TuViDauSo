@@ -37,6 +37,7 @@ import {
   buildMultiYearMatrixTableHtml,
   buildPeriodCacheKeyForYear,
   classifyDossierFailure,
+  checkDossierExportAllowed,
   collectCriticalChaptersForExport,
   createBestPartialSnapshot,
   formatDossierSourceBadge,
@@ -181,6 +182,7 @@ export default function DetailedDossierModal({
   const [retryingNoticeVi, setRetryingNoticeVi] = useState<string | null>(null);
   const [reauditingChapterId, setReauditingChapterId] =
     useState<DossierChapterId | null>(null);
+  const [exportErrorVi, setExportErrorVi] = useState<string | null>(null);
   const [exportBlockPrompt, setExportBlockPrompt] = useState<{
     format: 'md' | 'html';
     blockedChapters: CriticalExportChapterInfo[];
@@ -1555,15 +1557,29 @@ export default function DetailedDossierModal({
 
   const fileSlug = slugifyName(chart.birthInfo.name || 'duong-so');
 
+  const resolveExportOptions = async (confirmedChapterIds: DossierChapterId[] = []) => {
+    const resolvedAppendix = recordKind === "v3-2tier" ? (appendixPayload ?? (await handleFetchAppendix())) : null;
+    return {
+      ...(confirmedChapterIds.length > 0 ? { includeManualFlagWarningsForChapters: confirmedChapterIds } : {}),
+      templateVersion: recordKind === "v3-2tier" ? DOSSIER_TEMPLATE_VERSION_V3 : storedTemplateVersion,
+      recordKind,
+      quickConclusion,
+      appendixPayload: resolvedAppendix,
+    };
+  };
+
   const executeDossierFileExport = async (
     format: "md" | "html",
     confirmedChapterIds: DossierChapterId[],
   ) => {
-    const resolvedAppendix = recordKind === "v3-2tier" ? (appendixPayload ?? (await handleFetchAppendix())) : null;
-    const options = {
-      ...(confirmedChapterIds.length > 0 ? { includeManualFlagWarningsForChapters: confirmedChapterIds } : {}),
-      ...(recordKind === "v3-2tier" ? { templateVersion: DOSSIER_TEMPLATE_VERSION_V3, recordKind, quickConclusion, appendixPayload: resolvedAppendix } : {}),
-    };
+    setExportErrorVi(null);
+    const options = await resolveExportOptions(confirmedChapterIds);
+    const exportCheck = checkDossierExportAllowed(resolvedStatesMap, options);
+    if (!exportCheck.ok) {
+      setExportErrorVi(exportCheck.messageVi);
+      return;
+    }
+    try {
     if (format === "html") {
       const html = buildDossierStandaloneHtmlExport(
         chart,
@@ -1589,6 +1605,9 @@ export default function DetailedDossierModal({
       md,
       'text/markdown;charset=utf-8',
     );
+    } catch (err) {
+      setExportErrorVi(err instanceof Error ? err.message : 'Chưa xuất được hồ sơ.');
+    }
   };
 
   const requestGuardedFileExport = (format: 'md' | 'html') => {
@@ -1649,17 +1668,33 @@ export default function DetailedDossierModal({
   };
 
   const handleCopyAll = async () => {
+    setExportErrorVi(null);
     try {
-      const plain = buildDossierPlainTextExport(chart, resolvedStatesMap);
+      const options = await resolveExportOptions();
+      const exportCheck = checkDossierExportAllowed(resolvedStatesMap, options);
+      if (!exportCheck.ok) {
+        setExportErrorVi(exportCheck.messageVi);
+        return;
+      }
+      const plain = buildDossierPlainTextExport(chart, resolvedStatesMap, new Date(), options);
       await navigator.clipboard.writeText(plain);
       setCopiedAll(true);
       window.setTimeout(() => setCopiedAll(false), 2200);
-    } catch {
-      // ignore clipboard errors
+    } catch (err) {
+      setExportErrorVi(
+        err instanceof Error ? err.message : 'Chưa sao chép được hồ sơ.',
+      );
     }
   };
 
-  const handlePrintDirect = () => {
+  const handlePrintDirect = async () => {
+    setExportErrorVi(null);
+    const options = await resolveExportOptions();
+    const exportCheck = checkDossierExportAllowed(resolvedStatesMap, options);
+    if (!exportCheck.ok) {
+      setExportErrorVi(exportCheck.messageVi);
+      return;
+    }
     window.print();
   };
 
@@ -1917,8 +1952,14 @@ export default function DetailedDossierModal({
         )
       : [];
 
+  const printExportAllowed = checkDossierExportAllowed(resolvedStatesMap, {
+    templateVersion: recordKind === "v3-2tier" ? DOSSIER_TEMPLATE_VERSION_V3 : storedTemplateVersion,
+    recordKind,
+    quickConclusion,
+    appendixPayload,
+  }).ok;
   const printSheetPortal =
-    typeof document !== 'undefined'
+    typeof document !== 'undefined' && printExportAllowed
       ? createPortal(
           <div className="ziwei-print-dossier-sheet ziwei-editorial-root p-6 space-y-6 text-[#181A20] bg-white">
             <style>{DOSSIER_EDITORIAL_PRINT_CSS}</style>
@@ -2181,6 +2222,12 @@ export default function DetailedDossierModal({
                 </button>
               </div>
             </div>
+
+            {exportErrorVi && (
+              <div className="rounded-lg border border-rose-500/45 bg-rose-950/35 text-rose-200 px-3 py-2 text-xs">
+                {exportErrorVi}
+              </div>
+            )}
 
             {autoRunSummary &&
               !autoRunning &&

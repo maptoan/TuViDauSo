@@ -41,16 +41,52 @@ import {
 import {
   APP_VERSION,
   DOSSIER_CHAPTER_SPECS,
+  DOSSIER_TEMPLATE_VERSION_V3,
+  computeDossierSourceHash,
   buildChartIdentityKey,
   buildDossierChapterCacheKey,
-  buildDossierMarkdownExport,
-  buildDossierPlainTextExport,
-  buildDossierStandaloneHtmlExport,
+  buildDossierMarkdownExport as buildDossierMarkdownExportRaw,
+  buildDossierPlainTextExport as buildDossierPlainTextExportRaw,
+  buildDossierStandaloneHtmlExport as buildDossierStandaloneHtmlExportRaw,
   normalizeKnownBareCitationTags,
   sanitizeDossierChapterText,
   type DossierChapterId,
   type DossierChapterState,
 } from '../src/lib/dossier-chat-ui.ts';
+import { buildAppendixB1, buildAppendixB2, buildAppendixB3Examples } from '../src/lib/dossier-v3/appendix-builders.ts';
+import { B3_TERMINOLOGY_TEMPLATE } from '../src/lib/dossier-v3/b3-terminology-template.ts';
+
+// Gói C mục 6.7: xuất fail-closed non-v3; fixture cũ dựng options v3 hợp lệ
+// (QC tươi theo sourceHash + appendix payload thật) để giữ coverage định dạng.
+function v3ExportOptions(chart: any, states: any) {
+  const chapters = DOSSIER_CHAPTER_SPECS.map((s: any) => ({ id: s.id, text: states[s.id]?.text ?? '' }));
+  return {
+    templateVersion: DOSSIER_TEMPLATE_VERSION_V3,
+    recordKind: 'v3-2tier' as const,
+    quickConclusion: {
+      text: 'Kết Luận Nhanh mẫu kiểm chứng xuất bản.',
+      sourceHash: computeDossierSourceHash(chapters),
+      updatedAt: Date.now(),
+      templateVersion: DOSSIER_TEMPLATE_VERSION_V3,
+    },
+    appendixPayload: {
+      b1: buildAppendixB1(chart),
+      b2: buildAppendixB2(chart, 2026),
+      b3: { template: B3_TERMINOLOGY_TEMPLATE, examples: buildAppendixB3Examples(chart) },
+      b4: { ids: [], items: [], missingIds: [] },
+    },
+  };
+}
+function buildDossierMarkdownExport(chart: any, states: any, exportedAt?: Date, options?: any) {
+  return buildDossierMarkdownExportRaw(chart, states, exportedAt, { ...v3ExportOptions(chart, states), ...options });
+}
+function buildDossierStandaloneHtmlExport(chart: any, states: any, exportedAt?: Date, options?: any) {
+  return buildDossierStandaloneHtmlExportRaw(chart, states, exportedAt, { ...v3ExportOptions(chart, states), ...options });
+}
+function buildDossierPlainTextExport(chart: any, states: any, exportedAt?: Date, options?: any) {
+  return buildDossierPlainTextExportRaw(chart, states, exportedAt, { ...v3ExportOptions(chart, states), ...options });
+}
+
 import { generateChart } from '../src/lib/ziwei/algorithm.ts';
 import { scrubInvalidCitationTags } from '../src/lib/ziwei/text-sanitizer.ts';
 import { formToBirthInfo } from '../src/lib/ziwei/share.ts';
@@ -2577,3 +2613,4 @@ runVerification().catch((err) => {
   console.error(err);
   process.exit(1);
 });
+
