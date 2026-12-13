@@ -1,5 +1,6 @@
 import { countAuditWords } from "../../../server/knowledge-base/verifier.ts";
-import { lintClarity, readerProxyPass, strictFirstClauseOk, type ClarityLintOptions } from "../../../server/knowledge-base/clarity-gate.ts";
+import { lintClarity, readerProxyPass, strictFirstClauseOk, type ClarityLintOptions, type ClarityViolation } from "../../../server/knowledge-base/clarity-gate.ts";
+import { STAR_PALACE_TOKENS_VI } from "./measure-spec.ts";
 
 export const DOMAIN_SAMPLE_SENTENCES: Record<string, readonly string[]> = {
   chapter_overview: [
@@ -109,6 +110,316 @@ export function replaceSentencePreservingPunct(
     text: text.slice(0, loc.start) + rep + after,
     replaced: true,
   };
+}
+
+// ─── Gói C B hẹp nâng cấp (đăng ký bổ sung mục 6) ─────────────────────────
+// Helper dùng chung cho Pha 5 chương 1–7 và QC/ch.8: target theo
+// (offset, occurrence) + ID ổn định, nhận theo đa tập vi phạm + diff
+// whitelist, bảo toàn token dự kiện, tách vế chấm phẩy an toàn.
+
+export function normalizeClSentenceKey(sentence: string): string {
+  return sentence.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function fnv1aHex(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
+export interface ClRewriteTarget {
+  id: string;
+  sentence: string;
+  rules: string[];
+  reasons: string[];
+  occurrenceIndex: number;
+  offset: number;
+  isConclusionLine: boolean;
+}
+
+export function locateSentenceOccurrence(
+  text: string,
+  sentence: string,
+  occurrenceIndex: number,
+): { start: number; length: number } | null {
+  const needle = sentence.trim();
+  if (!needle) return null;
+  let from = 0;
+  for (let occ = 0; occ <= occurrenceIndex; occ += 1) {
+    const idx = text.indexOf(needle, from);
+    if (idx < 0) {
+      // Chỉ occurrence đầu được phép khớp linh hoạt khoảng trắng; occurrence
+      // sau phải khớp nguyên văn để không sửa nhầm câu trùng đầu tiên.
+      return occ === 0 && occurrenceIndex === 0 ? locateSentenceFlex(text, needle) : null;
+    }
+    if (occ === occurrenceIndex) return { start: idx, length: needle.length };
+    from = idx + needle.length;
+  }
+  return null;
+}
+
+export function replaceSentenceAtOccurrence(
+  text: string,
+  sentence: string,
+  occurrenceIndex: number,
+  replacement: string,
+): { text: string; replaced: boolean; start: number; length: number } {
+  const loc = locateSentenceOccurrence(text, sentence, occurrenceIndex);
+  if (!loc) return { text, replaced: false, start: -1, length: 0 };
+  const after = text.slice(loc.start + loc.length);
+  let rep = replacement.trim();
+  if (/^\.(?!\.)/.test(after)) rep = rep.replace(/\.+$/u, "");
+  return {
+    text: text.slice(0, loc.start) + rep + after,
+    replaced: true,
+    start: loc.start,
+    length: loc.length,
+  };
+}
+
+/** Diff whitelist: ngoài span câu đích phải byte-identical. */
+export function diffWhitelistOk(
+  beforeText: string,
+  afterText: string,
+  spanStart: number,
+  spanLength: number,
+  replacement: string,
+): boolean {
+  if (spanStart < 0) return false;
+  const after = beforeText.slice(spanStart + spanLength);
+  let rep = replacement.trim();
+  if (/^\.(?!\.)/.test(after)) rep = rep.replace(/\.+$/u, "");
+  return afterText === beforeText.slice(0, spanStart) + rep + after;
+}
+
+export function buildClRewriteTargets(
+  text: string,
+  violations: ReadonlyArray<ClarityViolation>,
+  options?: { maxTargets?: number },
+): { targets: ClRewriteTarget[]; overflow: ClRewriteTarget[] } {
+  const maxTargets = options?.maxTargets ?? 12;
+  const byKey = new Map<string, ClRewriteTarget>();
+  const ruleOccCount = new Map<string, number>();
+  for (const v of violations) {
+    const sentence = v.sentence.trim();
+    if (!sentence) continue;
+    const ruleKey = v.rule + "||" + normalizeClSentenceKey(sentence);
+    const occ = ruleOccCount.get(ruleKey) ?? 0;
+    ruleOccCount.set(ruleKey, occ + 1);
+    const key = normalizeClSentenceKey(sentence) + "#" + occ;
+    const existing = byKey.get(key);
+    if (existing) {
+      if (!existing.rules.includes(v.rule)) existing.rules.push(v.rule);
+      if (!existing.reasons.includes(v.reason)) existing.reasons.push(v.reason);
+      continue;
+    }
+    const loc = locateSentenceOccurrence(text, sentence, occ);
+    byKey.set(key, {
+      id: "clt-" + fnv1aHex(normalizeClSentenceKey(sentence)) + "-" + occ,
+      sentence,
+      rules: [v.rule],
+      reasons: [v.reason],
+      occurrenceIndex: occ,
+      offset: loc ? loc.start : -1,
+      isConclusionLine: /^(?:Khuyên|Tóm lại):/iu.test(sentence),
+    });
+  }
+  const all = Array.from(byKey.values()).sort((a, b) => a.offset - b.offset);
+  return { targets: all.slice(0, maxTargets), overflow: all.slice(maxTargets) };
+}
+
+export function violationMultiset(
+  violations: ReadonlyArray<ClarityViolation>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const v of violations) {
+    const key = v.rule + "||" + normalizeClSentenceKey(v.sentence);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** Nhận bản sửa chỉ khi đa tập vi phạm sau là đa tập con của trước (không lỗi mới). */
+export function violationMultisetNonRegressing(
+  before: ReadonlyArray<ClarityViolation>,
+  after: ReadonlyArray<ClarityViolation>,
+): { ok: boolean; newViolations: string[]; removedCount: number } {
+  const beforeCounts = violationMultiset(before);
+  const afterCounts = violationMultiset(after);
+  const newViolations: string[] = [];
+  for (const [key, count] of afterCounts.entries()) {
+    if (count > (beforeCounts.get(key) ?? 0)) newViolations.push(key);
+  }
+  return {
+    ok: newViolations.length === 0,
+    newViolations,
+    removedCount: before.length - after.length,
+  };
+}
+
+const CL_DIRECTION_TOKENS = [
+  "tăng", "giảm", "mở ra", "mở", "thu hẹp", "cải thiện", "xấu đi", "thuận lợi",
+  "bất lợi", "rủi ro", "cơ hội", "áp lực", "biến động", "ổn định", "suy yếu",
+  "phát triển", "chậm lại", "nhanh hơn", "cao hơn", "thấp hơn",
+] as const;
+
+export function extractClFactTokens(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  const nfc = text.normalize("NFC");
+  for (const m of nfc.matchAll(/\[(?:Nguồn|KB):[^\]]+\]/giu)) {
+    add("TAG:" + m[0].replace(/\s+/g, " ").trim().toLowerCase());
+  }
+  const noTags = nfc.replace(/\[(?:Nguồn|KB):[^\]]+\]/giu, " ");
+  for (const m of noTags.matchAll(/\d+(?:[.,]\d+)?/g)) add("NUM:" + m[0]);
+  for (const m of noTags.matchAll(/Hóa\s+(Lộc|Quyền|Khoa|Kỵ)(?!\p{L})/giu)) {
+    add("HUA:" + m[1].toLowerCase());
+  }
+  const lower = " " + noTags.toLowerCase().replace(/\s+/g, " ") + " ";
+  for (const token of STAR_PALACE_TOKENS_VI) {
+    const needle = token.toLowerCase();
+    let from = 0;
+    for (;;) {
+      const idx = lower.indexOf(needle, from);
+      if (idx < 0) break;
+      add("STAR_PALACE:" + needle);
+      from = idx + needle.length;
+    }
+  }
+  for (const token of CL_DIRECTION_TOKENS) {
+    const re = new RegExp("(?<!\\p{L})" + token.replace(/\s+/g, "\\s+") + "(?!\\p{L})", "giu");
+    for (const _m of noTags.matchAll(re)) add("DIR:" + token);
+  }
+  return counts;
+}
+
+/**
+ * Bảo toàn token dự kiện của câu đích. strict (CL-08): đa tập bằng nhau
+ * toàn bộ. Không strict (CL-03): token gốc không mất; số mới chỉ được thêm
+ * (mốc bổ sung) nhưng thẻ nguồn/sao/cung/Hóa/hướng không được thêm/bớt.
+ */
+export function clFactTokensPreserved(
+  beforeSentence: string,
+  afterSentence: string,
+  options?: { strict?: boolean },
+): { ok: boolean; missing: string[]; extra: string[] } {
+  const before = extractClFactTokens(beforeSentence);
+  const after = extractClFactTokens(afterSentence);
+  const missing: string[] = [];
+  const extra: string[] = [];
+  for (const [key, count] of before.entries()) {
+    if ((after.get(key) ?? 0) < count) missing.push(key);
+  }
+  for (const [key, count] of after.entries()) {
+    if (count > (before.get(key) ?? 0)) {
+      if (options?.strict || !key.startsWith("NUM:")) extra.push(key);
+    }
+  }
+  return { ok: missing.length === 0 && extra.length === 0, missing, extra };
+}
+
+const CL_CONDITION_NEGATION_RE =
+  /(?<!\p{L})(?:nếu|trừ khi|không|chưa|đừng|tránh|khi chưa|miễn là)(?!\p{L})/iu;
+const CL_MILESTONE_RE =
+  /\d|(?<!\p{L})(?:mỗi|hàng|trước|sau|thứ hai|thứ ba|thứ tư|thứ năm|thứ sáu|thứ bảy|chủ nhật)(?!\p{L})/iu;
+
+/**
+ * Tách vế chấm phẩy an toàn (mục 6.4): chỉ khi mỗi vế tự đủ hành
+ * động/đối tượng/mốc (lint sạch + proxy + strict trên từng vế), không điều
+ * kiện/phủ định treo, không thẻ nguồn treo một phía. Vế phụ xuống thân
+ * chương, dòng Khuyên/Tóm lại chỉ giữ một hành động; cấm gộp lại ";".
+ * Câu sạch (không CL-03, proxy đạt, <=40 từ) giữ nguyên byte-identical.
+ */
+export function splitConclusionSemicolonSafe(
+  sentence: string,
+  options?: ClarityLintOptions,
+): { conclusionLine: string; bodySentences: string[] } | null {
+  const nfc = sentence.normalize("NFC").trim();
+  const prefixMatch = nfc.match(/^(Khuyên|Tóm lại):\s*/iu);
+  if (!prefixMatch) return null;
+  const prefix = prefixMatch[0];
+  const body = nfc.slice(prefix.length).replace(/[.!?…]+$/u, "").trim();
+  if (!body.includes(";")) return null;
+  if (/\[(?:Nguồn|KB):/iu.test(body)) return null;
+  const origViolations = lintClarity(nfc, options).violations;
+  const origProxy = readerProxyPass(nfc, { isConclusionLine: true });
+  const needsSplit =
+    origViolations.some((v) => v.rule === "CL-03") ||
+    !origProxy.passed ||
+    countAuditWords(body) > 40;
+  if (!needsSplit) return null;
+  const clauses = body.split(/\s*;\s*/u).map((c) => c.trim()).filter(Boolean);
+  if (clauses.length < 2) return null;
+  for (const clause of clauses) {
+    if (CL_CONDITION_NEGATION_RE.test(clause)) return null;
+    if (!CL_MILESTONE_RE.test(clause)) return null;
+    const clauseLine = prefix + clause.charAt(0).toUpperCase() + clause.slice(1) + ".";
+    if (lintClarity(clauseLine, options).violations.length > 0) return null;
+    if (!readerProxyPass(clauseLine, { isConclusionLine: true }).passed) return null;
+    if (!strictFirstClauseOk(clauseLine, { isConclusionLine: true }).ok) return null;
+  }
+  const main = clauses[0].charAt(0).toUpperCase() + clauses[0].slice(1);
+  if (countAuditWords(main) > 40) return null;
+  return {
+    conclusionLine: prefix + main + ".",
+    bodySentences: clauses
+      .slice(1)
+      .map((c) => c.charAt(0).toUpperCase() + c.slice(1) + "."),
+  };
+}
+
+/**
+ * Cấm gộp lại ";" trên dòng Khuyên/Tóm lại (mục 6.4): ứng viên xác định còn
+ * chứa ";" thì vế phụ xuống thân chương ngay trước dòng kết luận, giữ đủ
+ * nội dung; không đạt lint toàn khối thì trả null để giữ nguyên cho rewrite.
+ */
+export function demoteConclusionSemicolonClauses(
+  line: string,
+  options?: ClarityLintOptions,
+): string | null {
+  const nfc = line.normalize("NFC").trim();
+  const prefixMatch = nfc.match(/^(Khuyên|Tóm lại):\s*/iu);
+  if (!prefixMatch || !nfc.includes(";")) return null;
+  const prefix = prefixMatch[0];
+  const body = nfc.slice(prefix.length).replace(/[.!?…]+$/u, "").trim();
+  const clauses = body.split(/\s*;\s*/u).map((c) => c.trim()).filter(Boolean);
+  if (clauses.length < 2) return null;
+  const main = clauses[0].charAt(0).toUpperCase() + clauses[0].slice(1);
+  const bodySentences = clauses
+    .slice(1)
+    .map((c) => c.charAt(0).toUpperCase() + c.slice(1) + ".");
+  const candidate = [...bodySentences, prefix + main + "."].join("\n");
+  if (lintClarity(candidate, options).violations.length > 0) return null;
+  if (!readerProxyPass(prefix + main + ".", { isConclusionLine: true }).passed) return null;
+  return candidate;
+}
+
+/** Áp tách vế an toàn trên toàn văn: vế phụ thành dòng thân ngay trước dòng kết luận. */
+export function applyConclusionSemicolonSafeSplit(
+  text: string,
+  options?: ClarityLintOptions,
+): { text: string; changed: boolean } {
+  const lines = text.split("\n");
+  let changed = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!/^(?:Khuyên|Tóm lại):/iu.test(trimmed) || !trimmed.includes(";")) continue;
+    const split = splitConclusionSemicolonSafe(trimmed, options);
+    if (!split) continue;
+    const indent = lines[i].slice(0, lines[i].length - lines[i].trimStart().length);
+    lines.splice(
+      i,
+      1,
+      ...split.bodySentences.map((s) => indent + s),
+      indent + split.conclusionLine,
+    );
+    i += split.bodySentences.length;
+    changed = true;
+  }
+  return { text: lines.join("\n"), changed };
 }
 
 function splitSentenceOnceCl05(sent: string): string | null {
@@ -254,12 +565,16 @@ function tryTargetedClarityRewrite(sText: string, sectionId?: string): string | 
   // B6-fix12h23: "Ghi rõ danh tính người liên lạc và hạn hoàn thành" (live22 Saint period_next CL-03)
   if (/danh\s+tính\s+người\s+liên\s+lạc/iu.test(core)) {
     const daysM = core.match(/trong\s+(\d+)\s+ngày/iu);
-    return "Ghi rõ 2 người liên quan và 1 hạn chót vào sổ tay; việc đến hạn trong " + (daysM ? daysM[1] : "7") + " ngày thì xử lý ngay.";
+    return "Xử lý ngay việc đến hạn trong " + (daysM ? daysM[1] : "7") + " ngày; ghi rõ 2 người liên quan và 1 hạn chót vào sổ tay.";
   }
   // B6-fix12h22: "Dành N phút mỗi tối kèm con học" -> verb-first reorder
   const danhKemM = core.match(/^Dành\s+(\d+)\s*phút\s+mỗi\s+tối\s+kèm\s+con\s+học\s*;\s*(.+)$/iu);
   if (danhKemM) {
-    const tail = danhKemM[2].replace(/[.!?…]+$/u, "").trim();
+    const tail = danhKemM[2]
+      .replace(/[.!?…]+$/u, "")
+      .trim()
+      .replace(/^thực\s+hiện\s+nghiêm\s+/iu, "ghi rõ ")
+      .replace(/\s+bằng\s+văn\s+bản$/iu, " vào văn bản mỗi tuần");
     return "Mỗi tối, đương số kèm con học " + danhKemM[1] + " phút; " + tail + ".";
   }
   // B6-fix12h22: "hẹn giờ trao đổi rõ ràng" without a milestone (live21 CL-06')
@@ -278,7 +593,7 @@ function tryTargetedClarityRewrite(sText: string, sectionId?: string): string | 
     const people = peopleM ? (writtenNum[peopleM[1].toLowerCase()] ?? peopleM[1]) : "2";
     const deadline = deadlineM ? (writtenNum[deadlineM[1].toLowerCase()] ?? deadlineM[1]) : "1";
     const headClause = "Ghi rõ " + people + " người liên quan và " + deadline + " hạn chót cho mỗi việc lớn";
-    return /việc\s+đến\s+hạn/iu.test(core) ? headClause + "; việc đến hạn trong tuần thì xử lý ngay." : headClause + ".";
+    return /việc\s+đến\s+hạn/iu.test(core) ? "Xử lý ngay việc đến hạn trong tuần; " + headClause.charAt(0).toLowerCase() + headClause.slice(1) + "." : headClause + ".";
   }
   // B6-fix12h19: "giữ tối thiểu N tháng tiền sinh hoạt" abstract verb head
   // B6-fix12h25: only return when the replace actually changed the string;
@@ -513,9 +828,11 @@ export function repairClarityDeterministicFallback(
   options?: ClarityLintOptions,
 ): { text: string; changed: boolean; poolSubstitutions: number } {
   const kyPre = stripCl07KyDeltaPrePass(text, options);
-  const splitRes = splitCl05Deterministic(kyPre.text, options);
+  // Gói C mục 6.4/6.6: sửa xác định mới chỉ là tách vế chấm phẩy an toàn.
+  const semiSplit = applyConclusionSemicolonSafeSplit(kyPre.text, options);
+  const splitRes = splitCl05Deterministic(semiSplit.text, options);
   let current = splitRes.text;
-  let changed = kyPre.changed || splitRes.changed;
+  let changed = kyPre.changed || semiSplit.changed || splitRes.changed;
   let poolSubstitutions = 0;
   const pool = getSamplePool(options?.sectionId);
   const usedPool = new Set<string>();
@@ -532,6 +849,10 @@ export function repairClarityDeterministicFallback(
     // kèm CL-08 cũng không bị sửa theo CL-03).
     const cl08Sents = new Set(
       res.violations.filter((x) => x.rule === "CL-08").map((x) => x.sentence.trim()),
+    );
+    // Gói C mục 6.6: pool đóng hộp tắt cho mọi câu CL-03 (CL-08 đã tắt ở trên).
+    const cl03Sents = new Set(
+      res.violations.filter((x) => x.rule === "CL-03").map((x) => x.sentence.trim()),
     );
 
     for (const v of res.violations) {
@@ -573,6 +894,7 @@ export function repairClarityDeterministicFallback(
           /(?:ký|ký kết|soạn|kiểm tra|đọc lại|rà soát|soát|đối chiếu)(?!\p{L})/iu.test(coreNoPrefix) &&
           /(?:văn bản|hợp đồng|hợp tác|giấy tờ|biên bản|điều khoản)(?!\p{L})/iu.test(coreNoPrefix);
         if (isDocLike && countDocItems25(coreNoPrefix) >= 2) continue;
+        if (cl03Sents.has(sText)) continue;
         const unused = pool.find((p) => !usedPool.has(p) && !current.includes(p));
         if (!unused) continue;
         chosenRewrite = unused;
@@ -600,7 +922,12 @@ export function repairClarityDeterministicFallback(
       if (tagSuffix) {
         chosenRewrite = chosenRewrite.replace(/[.!?…]$/, "") + tagSuffix + ".";
       }
-      const replacement = prefix + chosenRewrite;
+      let replacement = prefix + chosenRewrite;
+      if (prefix && replacement.includes(";")) {
+        const demoted = demoteConclusionSemicolonClauses(replacement, options);
+        if (!demoted) continue;
+        replacement = demoted;
+      }
 
       const repRes = replaceSentencePreservingPunct(current, sText, replacement);
       if (repRes.replaced) {
@@ -795,6 +1122,15 @@ export function repairProxySentenceDeterministic(
     options?.onReject?.("cl08_no_deterministic_repair");
     return null;
   }
+  // Gói C mục 6.4: tách vế chấm phẩy an toàn trước mọi sửa xác định khác;
+  // vế phụ xuống thân chương, không xóa lặng, không gộp lại ";".
+  const safeSplit = splitConclusionSemicolonSafe(nfc, { sectionId: options?.sectionId });
+  if (safeSplit) {
+    return [...safeSplit.bodySentences, safeSplit.conclusionLine].join("\n");
+  }
+  const origClRules = new Set(
+    lintClarity(nfc, { sectionId: options?.sectionId }).violations.map((v) => v.rule),
+  );
 
   const yearPrefixMatch = core.match(/^(Năm\s+\d{4}(?:\s*\([^)]+\))?\s*[:,]?\s*)/iu);
   const origAllNums = core.match(/\d+(?:[.,]\d+)?/g) ?? [];
@@ -819,12 +1155,26 @@ export function repairProxySentenceDeterministic(
       clean = clean.charAt(0).toUpperCase() + clean.slice(1);
     }
     const withTag = tagSuffix ? clean + tagSuffix + "." : clean + ".";
-    const full = prefix + withTag;
-    if (!validateProxyAndClarity(full, options)) return null;
+    let full = prefix + withTag;
+    // Gói C mục 6.4: cấm gộp lại ";" trên dòng Khuyên/Tóm lại.
+    if (prefix && full.includes(";")) {
+      const demoted = demoteConclusionSemicolonClauses(full, { sectionId: options?.sectionId });
+      if (!demoted) return null;
+      full = demoted;
+    }
+    if (full.includes("\n")) {
+      // Khối vế thân + dòng kết luận: phán từng dòng, không phán cả khối như một câu.
+      if (lintClarity(full, { sectionId: options?.sectionId, disabledRules: new Set(["CL-08"]) }).violations.length > 0) return null;
+      const conclusionPart = full.split("\n").find((l) => /^(?:Khuyên|Tóm lại):/iu.test(l.trim()));
+      if (!conclusionPart || !readerProxyPass(conclusionPart, { isConclusionLine: true }).passed) return null;
+    } else if (!validateProxyAndClarity(full, options)) return null;
     // T7b: repaired advisory sentences must also satisfy the strict first-clause criterion
     const strictParts = full.split(/(?<=[.!?…])\s+/u).map((x) => x.trim()).filter(Boolean);
     for (const part of strictParts) {
-      if (!strictFirstClauseOk(part, { isConclusionLine: Boolean(prefix) || Boolean(options?.isConclusionLine) }).ok) return null;
+      const partIsConclusion =
+        /^(?:Khuyên|Tóm lại):/iu.test(part) ||
+        (Boolean(options?.isConclusionLine) && !full.includes("\n"));
+      if (!strictFirstClauseOk(part, { isConclusionLine: partIsConclusion }).ok) return null;
     }
     return full;
   };
@@ -979,10 +1329,11 @@ export function repairProxySentenceDeterministic(
         }
         repairedParts.push(pFixed);
       }
-      // Group adjacent passing pieces with "; " when sentence <= 35w and first clause <= 20w
+      // Group adjacent passing pieces with "; " when sentence <= 35w and first clause <= 20w.
+      // Gói C mục 6.4: cấm gộp lại ";" trên dòng Khuyên/Tóm lại.
       let grouped: string[] = [];
       for (const part of repairedParts) {
-        if (grouped.length > 0) {
+        if (grouped.length > 0 && !isConc) {
           const prev = grouped[grouped.length - 1];
           const prevClean = prev.replace(/[.!?…]+$/u, "").trim();
           const partLower = part.charAt(0).toLowerCase() + part.slice(1);
@@ -1032,6 +1383,14 @@ export function repairProxySentenceDeterministic(
         ) &&
         (!prefix || countAuditWords(bodyCandidate) <= 40);
       if (allPartsValid) {
+        if (prefix && grouped.length >= 2) {
+          // Vế phụ xuống thân chương, dòng kết luận chỉ giữ hành động chính.
+          const mainPart = grouped[0].replace(/[.!?…]+$/u, "").trim();
+          const bodyParts = grouped
+            .slice(1)
+            .map((g) => g.charAt(0).toUpperCase() + g.replace(/[.!?…]+$/u, "").trim().slice(1) + ".");
+          return [...bodyParts, prefix + mainPart + tagSuffix + "."].join("\n");
+        }
         const cleanBody = bodyCandidate.replace(/[.!?…]+$/u, "").trim();
         const capBody = prefix ? cleanBody.charAt(0).toUpperCase() + cleanBody.slice(1) : cleanBody;
         return prefix + capBody + tagSuffix + ".";
@@ -1055,9 +1414,11 @@ export function repairProxySentenceDeterministic(
             .trim(),
         )
         .filter(Boolean);
-      const permutedSemi = [front, ...rest].join("; ");
-      const permOk = finalize(permutedSemi);
-      if (permOk) return permOk;
+      if (!prefix && !options?.isConclusionLine) {
+        const permutedSemi = [front, ...rest].join("; ");
+        const permOk = finalize(permutedSemi);
+        if (permOk) return permOk;
+      }
       const permParts = [front, ...rest].map((x, idx) => (idx > 0 ? x.charAt(0).toUpperCase() + x.slice(1) : x));
       const joinedDot = permParts.join(". ");
       if (
@@ -1078,6 +1439,13 @@ export function repairProxySentenceDeterministic(
   if (targeted) {
     const targetedOk = finalize(targeted);
     if (targetedOk) return targetedOk;
+  }
+
+  // Gói C mục 6.6: pool/template đóng hộp tắt cho mọi câu CL-03/CL-08;
+  // giữ nguyên cho rewrite LLM theo câu bảo toàn dự kiện.
+  if (origClRules.has("CL-03") || origClRules.has("CL-08")) {
+    options?.onReject?.("cl03_cl08_no_template_repair");
+    return null;
   }
 
   // T7: Minimal domain-based rewrite preserving year+age prefix when sentence starts with "Năm ..."
