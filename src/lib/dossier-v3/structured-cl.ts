@@ -383,8 +383,14 @@ export function renderStructuredAdvice(
       : capitalizeFirst(verb);
   const prefix = target.isConclusionLine ? conclusionPrefixOf(target.sentence) : "";
   const tags = sourceTagsOf(target.sentence).filter((t) => !object.includes(t));
+  const docItems = [...new Set(item.docItems.map((d) => norm(d).toLowerCase()))]
+    .filter((d) => CL_DOC_CHECK_ITEMS.some((c) => c.toLowerCase() === d));
+  const docPart =
+    docItems.length >= 2 && !docItems.every((d) => hasPhrase(object, d))
+      ? " gồm " + docItems.slice(0, 3).join(" và ")
+      : "";
   const body =
-    head + " " + object + " " + milestone +
+    head + " " + object + docPart + " " + milestone +
     (condition ? ", " + condition.charAt(0).toLowerCase() + condition.slice(1) : "") +
     (tags.length > 0 ? " " + tags.join(" ") : "");
   return prefix + body + ".";
@@ -401,7 +407,7 @@ export function renderStructuredManifestation(
   const orig = norm(target.sentence);
   const origWithPeriod = /[.!?…]$/u.test(orig) ? orig : orig + ".";
   const manifestation = capitalizeFirst(norm(item.manifestation).replace(/[.!?…]+$/u, ""));
-  return origWithPeriod + " " + manifestation + ".";
+  return origWithPeriod + " Biểu hiện dễ thấy là " + manifestation.charAt(0).toLowerCase() + manifestation.slice(1) + ".";
 }
 
 // ─── Validate trường ───────────────────────────────────────────────────────
@@ -645,11 +651,14 @@ export function buildStructuredClPrompt(params: {
 }): string {
   const adviceTargets = params.targets.filter((t) => !isManifestationTarget(t.rules));
   const manifestationTargets = params.targets.filter((t) => isManifestationTarget(t.rules));
-  const targetLine = (t: StructuredTargetContext & { reasons?: readonly string[] }): string =>
-    "[" + t.id + "] (" + t.rules.join("+") +
+  const targetLine = (t: StructuredTargetContext & { reasons?: readonly string[] }): string => {
+    const nums = [...new Set(t.sentence.match(/\d+(?:[.,]\d+)?/g) ?? [])];
+    return "[" + t.id + "] (" + t.rules.join("+") +
     (t.reasons && t.reasons.length > 0 ? ": " + t.reasons.join(" | ") : "") +
     (t.isConclusionLine ? "; dòng kết luận" : "") + ") " + t.sentence +
+    (nums.length > 0 ? "\n    Số phải giữ nguyên trong object/milestone/condition: " + nums.join(", ") : "") +
     (t.context ? "\n    Ngữ cảnh đoạn kề: " + t.context : "");
+  };
   const samples = samplePoolForSection(params.sectionId);
   return [
     "[SỬA CÂU KHUYÊN STRUCTURED — " + params.sectionLabel + "]:",
@@ -673,7 +682,7 @@ export function buildStructuredClPrompt(params: {
           "",
           "[MANIFESTATION CL-08 — mỗi câu đích một item {id, manifestation, anchor}]:",
           "- Hệ thống giữ nguyên 100% câu gốc và chèn câu biểu hiện của bạn ngay sau. manifestation là một câu declarative quan sát được: chứa danh từ miền đời sống (công việc, tài chính, gia đình, quan hệ, sức khỏe, chi tiêu, thu nhập, dòng tiền, hợp đồng, giấy tờ, nhà cửa, đất đai, giấc ngủ, quỹ, nợ, lương, thuế, bảo hiểm...) và biểu hiện cụ thể (khoản chi, dòng tiền, quỹ dự phòng, bất đồng, gắn kết, hiểu lầm, mất ngủ, khám sức khỏe, giấy tờ, hợp đồng, sổ sách, hóa đơn, tài khoản, biên bản, chữ ký, bệnh viện, bác sĩ, giấc ngủ, chuyển việc, mâu thuẫn, tranh chấp, tiền vào, tiền ra...) hoặc động từ hành vi kèm đối tượng miền.",
-          "- Cấm modal tư vấn (nên/cần/hãy/đừng/tránh/phải/khuyến nghị), TUYỆT ĐỐI không dùng chữ số nào trong manifestation, cấm sao/cung/năm/tuổi/dự kiện mới không có trong câu gốc, cấm dấu chấm phẩy/hai chấm. Gắn rõ với câu gốc bằng chung miền đời sống hoặc «đương số/điều này/năm này/giai đoạn này». Tối đa 35 từ.",
+          "- manifestation PHẢI chứa một cụm biểu hiện trong thực đơn: " + CL08_MANIFESTATION_MARKERS.slice(0, 24).join(", ") + ". Cấm modal tư vấn (nên/cần/hãy/đừng/tránh/phải/khuyến nghị), TUYỆT ĐỐI không dùng chữ số nào trong manifestation, cấm sao/cung/năm/tuổi/dự kiện mới không có trong câu gốc, cấm dấu chấm phẩy/hai chấm. Gắn rõ với câu gốc bằng chung miền đời sống hoặc «đương số/điều này/năm này/giai đoạn này». Tối đa 35 từ.",
           "- anchor: ĐÚNG 2 từ liên tiếp sao chép nguyên văn từ câu đích (tối đa 3 từ, không chép cả câu).",
           "",
           "[CÂU ĐÍCH MANIFESTATION]:",

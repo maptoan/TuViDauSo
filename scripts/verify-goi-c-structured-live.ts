@@ -105,9 +105,8 @@ async function replaySection(
   // R-01 tách mở đầu xác định như Pha 5/guard sản xuất
   try {
     const guarded = applyPostX1OpeningSplitGuard(text, { sectionId } as never);
-    if (typeof guarded === 'string' && guarded !== text) text = guarded;
-    else if (guarded && typeof guarded === 'object' && typeof (guarded as { text?: string }).text === 'string') {
-      text = (guarded as { text: string }).text;
+    if (guarded && typeof guarded.bodyText === 'string' && guarded.bodyText !== text) {
+      text = guarded.bodyText;
     }
   } catch {
     /* guard signature khác: auditChapterStyle tự r01Fixed khi chấm */
