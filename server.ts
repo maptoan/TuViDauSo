@@ -2549,8 +2549,9 @@ export function registerApiRoutes(
           if (abortController.signal.aborted) return null;
           let rewriteAcc = '';
           let rewriteInterrupted = false;
+          let rewriteModelUsed: string | null = null;
           try {
-            await keyPoolManager.executeStream({
+            const rewriteMeta = await keyPoolManager.executeStream({
               prompt: rewritePrompt,
               systemInstruction: sysInst,
               signal: abortController.signal,
@@ -2562,11 +2563,12 @@ export function registerApiRoutes(
                 rewriteInterrupted = true;
               },
             });
+            rewriteModelUsed = rewriteMeta?.modelUsed ?? null;
           } catch {
             return null;
           }
           if (rewriteInterrupted || !rewriteAcc.trim()) return null;
-          return rewriteAcc;
+          return { text: rewriteAcc, modelUsed: rewriteModelUsed };
         },
       });
 
@@ -2587,6 +2589,8 @@ export function registerApiRoutes(
             conclusionReuse: (summaryMetrics.conclusionReuse ?? []).map(
               (t) => t.sourceChapterId + '->' + t.kind,
             ),
+            clRewriteAudit: summaryMetrics.clRewriteAudit ?? [],
+            clOverflowTargetCount: summaryMetrics.clOverflowTargetCount ?? 0,
           } : {}),
           passed: audit.passed,
         }),
