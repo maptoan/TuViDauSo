@@ -170,7 +170,7 @@ async function runChart(key: string): Promise<void> {
   const doneIds: string[] = [];
   let doneWords = 0;
   const ckptPath = `${OUT_DIR}/${key}-goic-checkpoint.json`;
-  const runId = process.env.GOI_C_RUN_ID ?? ''; if (!runId || runId === 'goic-run1') throw new Error('GOI_C_RUN_ID bat buoc va khac goic-run1');
+  const runId = process.env.GOI_C_RUN_ID ?? ''; if (!runId || ['goic-run1', 'goic-run2-saint'].includes(runId)) throw new Error('GOI_C_RUN_ID bat buoc va khac cac luot cu');
   const commit = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
   const resumeMap = new Map<string, ChapterResult>();
   if (process.env.GOI_C_RESUME === '1' && existsSync(ckptPath)) {
@@ -321,25 +321,25 @@ async function runChart(key: string): Promise<void> {
 async function main() {
   const which = process.argv[2] ?? 'all';
   const commit = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
-  // Phuong an A (Saint ratify 01:33 13/12/2026): code san xuat van khoa 7 hash C-2
-  // duoi day; HEAD duoc phep la harness commit eeec30b (chi glue) hoac 2364b26.
+  // B hep nang cap (Saint ratify 08:27 13/12/2026): code san xuat khoa 7 hash
+  // tai bb5c64d duoi day; HEAD la harness commit rieng sau bb5c64d (chi glue).
   const harnessDirty = execSync('git status --porcelain -- scripts/goi-c-live.ts', { encoding: 'utf8' }).trim();
   if (harnessDirty) throw new Error('HARNESS_DIRTY harness chua commit, dung truoc khi sinh');
-  console.log(`HEAD ${commit} (code san xuat khoa 7 hash C-2 duoi day)`);
+  console.log(`HEAD ${commit} (code san xuat khoa 7 hash B hep bb5c64d duoi day)`);
   const lockedHashes: Record<string, string> = {
     'src/lib/dossier-v3/cl-dictionaries.ts': '190c6a297138abbcdc0c302052e2276190d1f31fe9a74d1d6167922805e6772e',
     'server/knowledge-base/clarity-gate.ts': '21954eb8ccd23f9656462ff7c643d24393473d9fd5f2a55eb9e5bc1724f81a97',
-    'src/lib/dossier-v3/cl-repair.ts': '6339a75ed7b9f53cc02d7b1ac4a564c19aadff8a0d3e132b1e671de385ed2796',
-    'server/dossier-summary.ts': '4e6e46d067cac648a8ad277770ffbcb603201cd7aa27872dbe96007b06ac6fea',
-    'server/chapter-retry.ts': '395728d8b7d143ff314cdaa415d96c6ab072dd030d4dc600776d24fce77f2051',
+    'src/lib/dossier-v3/cl-repair.ts': '5cc3fd3c8df824fbf26997f6910f653fb4c8691c96d77c2cfc7cc62503404d38',
+    'server/dossier-summary.ts': 'deb1b87febce2bc5593dcf2660ef95ec070889b3d7a4ea56db7fedfd09568113',
+    'server/chapter-retry.ts': '21f0d96aafd48e831d8abe6deacb1c963dbe58c686f591a3a12352621e70217f',
     'server/knowledge-base/style-audit.ts': 'a0e4f68704c8f531f7d6007d168031b61ca496d4d47d6e9e4de68e47c0985e9a',
-    'server.ts': '476c6555086204cc8847531cb857afd2e9de4c6b7eab49a1146235a2778e3094',
+    'server.ts': '89194d065d223d15dfd896c901aa0e8f33f74ddf34916a2c0c38ba21ded1fcf8',
   };
   for (const [f, h] of Object.entries(lockedHashes)) {
     const got = createHash('sha256').update(readFileSync(f)).digest('hex');
     if (got !== h) throw new Error(`HASH_MISMATCH ${f}, dung truoc khi sinh`);
   }
-  console.log('preflight commit + 7 hash C-2 khop');
+  console.log('preflight commit + 7 hash B hep bb5c64d khop');
   if (existsSync('.data')) renameSync('.data', `.data.bak-goic-${Date.now()}`);
   const server: ChildProcess = spawn('node_modules/.bin/tsx', ['server.ts'], {
     env: { ...process.env, NODE_ENV: 'production' }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -357,14 +357,14 @@ async function main() {
       });
       console.log('model config status', r.status, (await r.text()).slice(0, 200));
     }
-    if (which === 'all') throw new Error('argv all bi cam phuong an A: chay tung la, Saint truoc An sau khi co LOCK');
+    if (which === 'all') throw new Error('argv all bi cam B hep: chay tung la, Saint truoc An sau khi co LOCK');
     if (which === 'an') {
-      const lockPath = `${OUT_BASE}/run2-saint/saint-goic-LOCK.json`;
-      if (!existsSync(lockPath)) throw new Error('ORDER_GUARD chua co LOCK Saint luot 2, khong sinh An');
+      const lockPath = `${OUT_BASE}/run3-bhep-saint/saint-goic-LOCK.json`;
+      if (!existsSync(lockPath)) throw new Error('ORDER_GUARD chua co LOCK Saint B hep, khong sinh An');
       const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
-      const mdHash = createHash('sha256').update(readFileSync(`${OUT_BASE}/run2-saint/saint-goic.md`)).digest('hex');
+      const mdHash = createHash('sha256').update(readFileSync(`${OUT_BASE}/run3-bhep-saint/saint-goic.md`)).digest('hex');
       if (mdHash !== lock.sha256) throw new Error('ORDER_GUARD hash van Saint khong khop LOCK, dung');
-      console.log('order guard: LOCK Saint luot 2 hop le');
+      console.log('order guard: LOCK Saint B hep hop le');
     }
     if (which === 'saint' || which === 'an') await runChart(which);
   } finally {
