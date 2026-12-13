@@ -29,6 +29,8 @@ import {
 import {
   buildClRewriteTargets,
   clFactTokensPreserved,
+  clViolationsHaveNew,
+  normalizeClSentenceKey,
   diffWhitelistOk,
   locateSentenceOccurrence,
   repairClarityDeterministicFallback,
@@ -38,6 +40,16 @@ import {
   violationMultisetNonRegressing,
 } from '../src/lib/dossier-v3/cl-repair.ts';
 import { compactHorizon10yCanCuLines, compactQcCanCuBrightness } from '../src/lib/dossier-v3/can-cu-builder.ts';
+import {
+  STRUCTURED_CL_TEMPERATURE,
+  buildStructuredClPrompt,
+  buildStructuredClSchema,
+  parseStructuredClPayload,
+  resolveStructuredPayload,
+  structuredFactTokensPreserved,
+  structuredFeedbackLine,
+  structuredTargetFromClTarget,
+} from '../src/lib/dossier-v3/structured-cl.ts';
 import {
   LIFE_FILLER_POOL,
   normalizePalaceConclusionMarkers,
@@ -876,13 +888,10 @@ export function clarityErrorsNonRegressing(
   kind: DossierSummaryKind,
 ): boolean {
   const sectionId = kind === 'qc' ? 'quick_conclusion' : 'horizon_10y';
-  const cur = new Set(
-    lintClarity(currentText, { sectionId }).violations.map(
-      (v) => v.rule + ':' + c1Norm(v.sentence),
-    ),
-  );
-  return lintClarity(candText, { sectionId }).violations.every((v) =>
-    cur.has(v.rule + ':' + c1Norm(v.sentence)),
+  // Mảnh câu sau tách xác định còn trượt cùng mã không tính lỗi mới (1.6).
+  return !clViolationsHaveNew(
+    lintClarity(currentText, { sectionId }).violations,
+    lintClarity(candText, { sectionId }).violations,
   );
 }
 
@@ -1424,6 +1433,15 @@ export async function convergeDossierSummaryBand(params: {
   generateRewrite: (
     prompt: string,
     systemInstruction: string,
+    opts?: {
+      /** Lượt structured-output QC/ch.8: schema/mime/temperature/maxContinuations=0. */
+      structured?: {
+        responseSchema: Record<string, unknown>;
+        responseMimeType: string;
+        temperature: number;
+        maxContinuations: number;
+      };
+    },
   ) => Promise<string | { text: string | null; modelUsed?: string | null } | null>;
 }): Promise<{
   text: string;
@@ -1460,8 +1478,9 @@ export async function convergeDossierSummaryBand(params: {
   let clOverflowTargetCount = 0;
   const callGenerateRewrite = async (
     prompt: string,
+    opts?: Parameters<typeof params.generateRewrite>[2],
   ): Promise<{ text: string | null; modelUsed: string | null }> => {
-    const raw = await params.generateRewrite(prompt, params.systemInstruction);
+    const raw = await params.generateRewrite(prompt, params.systemInstruction, opts);
     if (raw && typeof raw === 'object') {
       return { text: raw.text ?? null, modelUsed: raw.modelUsed ?? null };
     }
@@ -1469,6 +1488,13 @@ export async function convergeDossierSummaryBand(params: {
   };
 
   const summarySectionOpts = { sectionId: params.kind === "qc" ? "quick_conclusion" : "horizon_10y" };
+  // Đột biến sau structured (trim/hội tụ dải từ/fallback): chỉ nhận khi đa
+  // tập vi phạm CL không xấu đi sau lint toàn văn (đăng ký mục 1.5).
+  const clMultisetOk = (beforeText: string, afterText: string): boolean =>
+    violationMultisetNonRegressing(
+      lintClarity(beforeText, summarySectionOpts).violations,
+      lintClarity(afterText, summarySectionOpts).violations,
+    ).ok;
   const bandDist = (wc: number) => (wc < band.min ? band.min - wc : wc > band.max ? wc - band.max : 0);
   const markerNorm = normalizePalaceConclusionMarkers(currentText);
   if (markerNorm.changed) {
@@ -1654,42 +1680,35 @@ export async function convergeDossierSummaryBand(params: {
         .trim();
       return para.length > 360 ? para.slice(0, 360) + '…' : para;
     };
-    const targetLine = (t: (typeof targets)[number]): string =>
-      '[' + t.id + '] (' + t.rules.join('+') + ': ' + t.reasons.join(' | ') + ') ' + t.sentence +
-      '\n    Ngữ cảnh đoạn kề: ' + contextFor(t);
-    const cl03Targets = targets.filter((t) => t.rules.includes('CL-03'));
-    const cl08Targets = targets.filter((t) => t.rules.includes('CL-08') && !t.rules.includes('CL-03'));
-    const otherTargets = targets.filter((t) => !t.rules.includes('CL-03') && !t.rules.includes('CL-08'));
-    const clPrompt = [
-      '[SỬA CÂU RÕ NGHĨA (CL) — ' + (params.kind === 'qc' ? 'Kết Luận Nhanh (QC)' : 'Chương 8 (Checklist)') + ']:',
-      'Hãy viết lại CHỈ các câu trượt cổng rõ nghĩa dưới đây, giữ nguyên mọi câu đạt. Trả về đúng ID theo định dạng [clt-...] ... cho từng câu:',
-      '- Giữ nguyên 100% token dữ kiện: số, ngày, tên sao/cung, độ sáng, Tứ Hóa, hướng biến chuyển và thẻ [Nguồn: ...] / [KB:...].',
-      '- Dòng Khuyên/Tóm lại khóa mẫu: đúng một hành động + một đối tượng cụ thể + một mốc số/đơn vị, tối đa 20 từ; cấm dấu chấm phẩy nối hai hành động (hành động phụ viết ở thân mục); cấm động từ chung chung gắn mốc bề mặt, không dùng "định kỳ/đều đặn/thường xuyên" thay mốc.',
-      '- Cấm mở đầu câu văn xuôi bằng "Điểm cần lưu ý là": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.',
-      '- Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).',
-      ...(cl03Targets.length > 0
-        ? [
-            '',
-            '[KHUÔN CL-03 — hành động/đối tượng/mốc]: động từ hành vi cụ thể kèm đối tượng đời sống và mốc số/đơn vị cụ thể; mỗi câu tư vấn <= 35 từ.',
-            ...cl03Targets.map(targetLine),
-          ]
-        : []),
-      ...(cl08Targets.length > 0
-        ? [
-            '',
-            '[KHUÔN CL-08 — hướng/miền/biểu hiện quan sát được]: giữ nguyên hướng + miền đời sống của câu gốc, bổ sung biểu hiện quan sát được (sự kiện/đối tượng cụ thể) ngay trong câu hoặc câu kề sau; ẩn dụ giải thích bằng biểu hiện; không bịa biểu hiện/dự báo mới, không đổi hướng.',
-            ...cl08Targets.map(targetLine),
-          ]
-        : []),
-      ...(otherTargets.length > 0
-        ? ['', '[KHUÔN CÂU TƯ VẤN KHÁC]: động từ hành vi cụ thể + tân ngữ đời sống + mốc số/đơn vị, câu <= 35 từ.', ...otherTargets.map(targetLine)]
-        : []),
-      ...(prevClFeedback.length > 0
-        ? ['', '[PHẢN HỒI LỖI LƯỢT TRƯỚC THEO ID — HÃY SỬA ĐÚNG CÁC LỖI NÀY]:', ...prevClFeedback]
-        : []),
-    ].join('\n');
+    // Dedupe trong từng mục theo khóa chuẩn hóa (bảng phủ cổng QC+ch.8):
+    // câu trùng nhiều occurrence chỉ hỏi model một item, bản render áp cho
+    // từng occurrence qua pipeline nhận; phơi nhiễm vẫn đếm đủ target.
+    const uniqueTargets: typeof targets = [];
+    const seenSentenceKeys = new Set<string>();
+    for (const t of targets) {
+      const key = normalizeClSentenceKey(t.sentence);
+      if (seenSentenceKeys.has(key)) continue;
+      seenSentenceKeys.add(key);
+      uniqueTargets.push(t);
+    }
+    const structuredTargets = uniqueTargets.map((t) =>
+      structuredTargetFromClTarget(t, contextFor(t), sectionId),
+    );
+    const clPrompt = buildStructuredClPrompt({
+      sectionLabel: params.kind === 'qc' ? 'Kết Luận Nhanh (QC)' : 'Chương 8 (Checklist)',
+      sectionId,
+      targets: structuredTargets,
+      feedback: prevClFeedback,
+    });
 
-    const rewriteResult = await callGenerateRewrite(clPrompt);
+    const rewriteResult = await callGenerateRewrite(clPrompt, {
+      structured: {
+        responseSchema: buildStructuredClSchema(),
+        responseMimeType: 'application/json',
+        temperature: STRUCTURED_CL_TEMPERATURE,
+        maxContinuations: 0,
+      },
+    });
     const rawClRewrite = rewriteResult.text;
     if (!rawClRewrite || !rawClRewrite.trim()) {
       clRewriteAudit.push({
@@ -1699,65 +1718,91 @@ export async function convergeDossierSummaryBand(params: {
         modelUsed: rewriteResult.modelUsed,
         outcome: 'empty_or_error',
       });
-      prevClFeedback = targets.map(
-        (t) => '[' + t.id + '] Lượt trước rỗng/lỗi — hãy viết lại theo khuôn của mã luật.',
+      prevClFeedback = uniqueTargets.map((t) => structuredFeedbackLine(t.id, ['json_parse']));
+      continue;
+    }
+    const parsedStructured = parseStructuredClPayload(rawClRewrite);
+    if (!parsedStructured.ok) {
+      clRewriteAudit.push({
+        round: clRound,
+        targetIds: targets.map((t) => t.id),
+        overflowTargetIds: built.overflow.map((t) => t.id),
+        modelUsed: rewriteResult.modelUsed,
+        outcome: parsedStructured.code,
+      });
+      prevClFeedback = uniqueTargets.map((t) =>
+        structuredFeedbackLine(t.id, [parsedStructured.code]),
       );
       continue;
     }
-
-    const cleanedCl = rawClRewrite.replace(/^```[a-zA-Z]*\s*|```$/g, '').trim();
-    const replacementsById = new Map<string, string>();
-    {
-      const blockRe = /\[(clt-[^\]]+|\d+)\]\s*([\s\S]*?)(?=\[(?:clt-[^\]]+|\d+)\]|$)/g;
-      let bm: RegExpExecArray | null;
-      while ((bm = blockRe.exec(cleanedCl)) !== null) {
-        const key = bm[1];
-        const body = bm[2].trim();
-        if (!body) continue;
-        if (key.startsWith('clt-')) replacementsById.set(key, body);
-        else {
-          const idx = Number(key) - 1;
-          if (idx >= 0 && idx < targets.length) replacementsById.set(targets[idx].id, body);
-        }
-      }
-      if (replacementsById.size === 0 && targets.length === 1 && cleanedCl.trim()) {
-        replacementsById.set(targets[0].id, cleanedCl.trim());
-      }
+    const resolutionBySentenceKey = new Map<
+      string,
+      { rendered: string | null; codes: string[]; kind: 'advice' | 'manifestation'; milestone: string }
+    >();
+    for (const resolution of resolveStructuredPayload(parsedStructured.payload, structuredTargets)) {
+      const uniqueTarget = uniqueTargets.find((t) => t.id === resolution.id);
+      if (!uniqueTarget) continue;
+      resolutionBySentenceKey.set(normalizeClSentenceKey(uniqueTarget.sentence), {
+        rendered: resolution.ok ? resolution.rendered : null,
+        codes: resolution.codes,
+        kind: resolution.kind,
+        milestone:
+          resolution.kind === 'advice' && resolution.item && 'milestone' in resolution.item
+            ? resolution.item.milestone
+            : '',
+      });
     }
-
     let appliedInRound = 0;
+    const appliedBySentenceKey = new Map<string, number>();
     const nextClFeedback: string[] = [];
     for (const target of targets) {
-      const rep = replacementsById.get(target.id)?.trim();
+      const resolution = resolutionBySentenceKey.get(normalizeClSentenceKey(target.sentence));
+      const rep = resolution?.rendered?.trim();
       const reject = (feedback: string) => nextClFeedback.push('[' + target.id + '] ' + feedback);
       if (!rep) {
-        reject('Bỏ trống — hãy viết lại theo khuôn của mã luật.');
+        nextClFeedback.push(
+          structuredFeedbackLine(target.id, resolution?.codes ?? ['item_missing']),
+        );
         continue;
       }
       if (rep === target.sentence) {
-        reject('Không đổi — hãy viết lại theo khuôn của mã luật.');
+        reject('Không đổi — hãy điền trường structured theo schema.');
+        continue;
+      }
+      if (
+        resolution?.kind === 'manifestation' &&
+        !rep.startsWith(target.sentence.replace(/[.!?…]+$/u, ''))
+      ) {
+        reject('Bị loại (manifestation không giữ nguyên câu gốc) — chỉ chèn câu biểu hiện sau câu gốc.');
         continue;
       }
       if (target.isConclusionLine && rep.includes(';')) {
         reject('Bị loại (dấu chấm phẩy trong dòng Khuyên/Tóm lại) — chỉ một hành động, một đối tượng, một mốc.');
         continue;
       }
-      const factCheck = clFactTokensPreserved(target.sentence, rep, {
-        strict: target.rules.includes('CL-08'),
-      });
+      const factCheck = structuredFactTokensPreserved(
+        target.sentence,
+        rep,
+        resolution?.milestone ?? '',
+      );
       if (!factCheck.ok) {
         reject('Bị loại (lệch token dự kiện: ' + [...factCheck.missing, ...factCheck.extra].join(', ') + ') — giữ nguyên năm/số/thẻ nguồn/sao/cung/Hóa/hướng.');
         continue;
       }
-      // Mục 6.3: cấm readerProxyPass làm cổng nhận CL-08.
-      if (!target.rules.includes('CL-08') && target.rules.includes('CL-03')) {
+      // Mục 6.3: cấm readerProxyPass làm cổng nhận manifestation CL-08;
+      // advice vẫn qua proxy.
+      if (resolution?.kind !== 'manifestation') {
         const proxyChk = readerProxyPass(rep, { isConclusionLine: target.isConclusionLine });
         if (!proxyChk.passed) {
           reject('Bị loại (' + (proxyChk.reason ?? 'proxy_failed') + ') — động từ hành vi cụ thể + tân ngữ đời sống + mốc số/đơn vị.');
           continue;
         }
       }
-      const splice = replaceSentenceAtOccurrence(currentText, target.sentence, target.occurrenceIndex, rep);
+      // Câu trùng đã áp occurrence trước thì occurrence còn lại dịch xuống.
+      const sentenceKey = normalizeClSentenceKey(target.sentence);
+      const effectiveOccurrence =
+        target.occurrenceIndex - (appliedBySentenceKey.get(sentenceKey) ?? 0);
+      const splice = replaceSentenceAtOccurrence(currentText, target.sentence, effectiveOccurrence, rep);
       if (!splice.replaced || !diffWhitelistOk(currentText, splice.text, splice.start, splice.length, rep)) {
         reject('Bị loại (diff ngoài span câu đích hoặc không định vị được occurrence) — chỉ sửa đúng câu đích.');
         continue;
@@ -1782,6 +1827,7 @@ export async function convergeDossierSummaryBand(params: {
         currentText = candText;
         currentAudit = candAudit;
         appliedInRound += 1;
+        appliedBySentenceKey.set(sentenceKey, (appliedBySentenceKey.get(sentenceKey) ?? 0) + 1);
       } else {
         reject(
           'Bị loại sau cổng (' +
@@ -1811,7 +1857,8 @@ export async function convergeDossierSummaryBand(params: {
         fbAudit.clarityIssueCount < currentAudit.clarityIssueCount &&
         fbAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
         fbAudit.kyViolations <= currentAudit.kyViolations &&
-        clarityErrorsNonRegressing(currentText, fbText, params.kind)
+        clarityErrorsNonRegressing(currentText, fbText, params.kind) &&
+        clMultisetOk(currentText, fbText)
       ) {
         currentText = fbText;
         currentAudit = fbAudit;
@@ -1866,6 +1913,8 @@ export async function convergeDossierSummaryBand(params: {
 
     if (
       nextDist < currentDist &&
+      // Hội tụ dải từ sau structured: đa tập CL không xấu đi (mục 1.5).
+      clMultisetOk(currentText, candText) &&
       candAudit.clarityIssueCount <= currentAudit.clarityIssueCount &&
       candAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
       candAudit.kyViolations <= currentAudit.kyViolations &&
@@ -2234,6 +2283,11 @@ export async function convergeDossierSummaryBand(params: {
             : candRatio <= kindRatioCap
           : candRatio <= kindRatioCap || candRatio <= trimRatio;
       if (
+        // Trim sau structured: đa tập CL không xấu đi (mục 1.5).
+        violationMultisetNonRegressing(
+          lintClarity(trimText, proxyOpts).violations,
+          lintClarity(candText, proxyOpts).violations,
+        ).ok &&
         candAudit.clarityIssueCount <= trimAudit.clarityIssueCount &&
         candAudit.unmatchedSourceTokens.length <= trimAudit.unmatchedSourceTokens.length &&
         candAudit.kyViolations <= trimAudit.kyViolations &&
