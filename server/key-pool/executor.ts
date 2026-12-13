@@ -72,6 +72,9 @@ export interface AiClientLike {
         thinkingConfig?: {
           thinkingLevel?: ModelThinkingLevel;
         };
+        responseSchema?: unknown;
+        responseMimeType?: string;
+        temperature?: number;
         abortSignal?: AbortSignal;
       };
     }): Promise<AsyncIterable<AiStreamChunk>>;
@@ -83,6 +86,9 @@ export interface AiClientLike {
         thinkingConfig?: {
           thinkingLevel?: ModelThinkingLevel;
         };
+        responseSchema?: unknown;
+        responseMimeType?: string;
+        temperature?: number;
         abortSignal?: AbortSignal;
       };
     }): Promise<{ text?: string }>;
@@ -145,6 +151,10 @@ export interface ExecuteStreamOptions {
   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
   disableJitter?: boolean;
   maxContinuations?: number;
+  /** Structured-output (Gói C): passthrough nguyên trạng vào config SDK. */
+  responseSchema?: unknown;
+  responseMimeType?: string;
+  temperature?: number;
 }
 
 export type PoolFailureCategory =
@@ -312,7 +322,10 @@ export class GeminiStreamExecutor {
     let firstChunkEverSent = false;
     let streamedTextSoFar = '';
     let continuationCount = 0;
-    const maxContinuations = options.maxContinuations ?? 2;
+    // Lượt structured cấm continuation văn xuôi nối JSON (đăng ký C-3 mục
+    // 1.4): có responseSchema thì ép maxContinuations=0 kể cả khi caller
+    // quên truyền; lượt thường giữ nguyên mặc định 2.
+    const maxContinuations = options.responseSchema ? 0 : options.maxContinuations ?? 2;
     let lastClassifiedError: ClassifiedGeminiError | null = null;
     let lastMeta: StreamExecutionMeta | null = null;
     let earlyKeepAliveFired = false;
@@ -672,6 +685,9 @@ export class GeminiStreamExecutor {
               thinkingConfig?: {
                 thinkingLevel?: ModelThinkingLevel;
               };
+              responseSchema?: unknown;
+              responseMimeType?: string;
+              temperature?: number;
               abortSignal: AbortSignal;
             } = {
               abortSignal: attemptAbort.signal,
@@ -684,6 +700,15 @@ export class GeminiStreamExecutor {
             }
             if (resolvedThinkingConfig !== undefined) {
               streamConfig.thinkingConfig = resolvedThinkingConfig;
+            }
+            if (options.responseSchema !== undefined) {
+              streamConfig.responseSchema = options.responseSchema;
+            }
+            if (options.responseMimeType !== undefined) {
+              streamConfig.responseMimeType = options.responseMimeType;
+            }
+            if (options.temperature !== undefined) {
+              streamConfig.temperature = options.temperature;
             }
 
             try {
