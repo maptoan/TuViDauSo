@@ -17,6 +17,8 @@ import {
   CL01_OPENING_FRAMES,
   CL02_DEFINITION_EXCLUSIONS,
   CL00_REPLACEMENTS,
+  CL_DOC_CHECK_ITEMS,
+  CL_HEALTH_DURATION_RE,
   type Cl00ReplacementEntry,
 } from "../../src/lib/dossier-v3/cl-dictionaries.ts";
 import { countAuditWords } from "./verifier.ts";
@@ -782,31 +784,9 @@ function hasConcreteAction(text: string): boolean {
   return hasAttitudeVerbWithConcreteComplement(text);
 }
 
-const DOC_CHECK_ITEMS: readonly string[] = [
-  "số tiền",
-  "tiền",
-  "hạn chót",
-  "hạn",
-  "ngày",
-  "điều kiện rút lui",
-  "điều kiện",
-  "người ký",
-  "chữ ký",
-  "trách nhiệm",
-  "mốc",
-  "số lượng",
-  "giá",
-  "người liên quan",
-];
-
-const HEALTH_DURATION_RE = new RegExp(
-  "(?:" +
-    NUM_OR_VI_WORD_SRC +
-    "\\s*" +
-    DURATION_UNIT_SRC +
-    "|mỗi\\s+(?:ngày|tuần|tháng|năm|sáng|tối)|hàng\\s+(?:ngày|tuần|tháng|năm)|thứ\\s+(?:Hai|Ba|Tư|Năm|Sáu|Bảy)|Chủ\\s+Nhật|tùy sức khỏe|theo hướng dẫn bác sĩ)",
-  "iu",
-);
+// Một nguồn từ điển: cl-dictionaries.ts (dùng chung lint + structured).
+const DOC_CHECK_ITEMS: readonly string[] = CL_DOC_CHECK_ITEMS;
+const HEALTH_DURATION_RE: RegExp = CL_HEALTH_DURATION_RE;
 
 const CL04_CRITERION_RE = new RegExp(
   "(?:" +

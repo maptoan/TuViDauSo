@@ -260,6 +260,28 @@ export function violationMultisetNonRegressing(
   };
 }
 
+/**
+ * Vi phạm "mới" theo danh tính, có ngoại lệ tách câu xác định (R-01):
+ * mảnh câu sau tách vẫn trượt cùng mã luật và là chuỗi con nguyên văn của
+ * câu vi phạm gốc thì không tính lỗi mới (đăng ký structured mục 1.6:
+ * nhận tách mở đầu khi R-01 về 0, không sinh vi phạm mới). Mã luật khác
+ * hoặc câu không nằm trong câu gốc vẫn là lỗi mới.
+ */
+export function clViolationsHaveNew(
+  before: ReadonlyArray<ClarityViolation>,
+  after: ReadonlyArray<ClarityViolation>,
+): boolean {
+  const norm = (s: string): string =>
+    normalizeClSentenceKey(s).replace(/[.!?…]+$/u, "").trim();
+  const beforeNorm = before.map((v) => ({ rule: v.rule, sentence: norm(v.sentence) }));
+  return after.some((v) => {
+    const sentence = norm(v.sentence);
+    return !beforeNorm.some(
+      (b) => b.rule === v.rule && (b.sentence === sentence || b.sentence.includes(sentence)),
+    );
+  });
+}
+
 const CL_DIRECTION_TOKENS = [
   "tăng", "giảm", "mở ra", "mở", "thu hẹp", "cải thiện", "xấu đi", "thuận lợi",
   "bất lợi", "rủi ro", "cơ hội", "áp lực", "biến động", "ổn định", "suy yếu",

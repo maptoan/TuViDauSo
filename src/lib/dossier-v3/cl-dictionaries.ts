@@ -183,6 +183,31 @@ export const CL_LIFE_DOMAIN_NOUNS: readonly string[] = [
   "dự án",
 ] as const;
 
+// Một nguồn từ điển cho lint CL-03 và validate structured-output Gói C:
+// mục kiểm tra văn bản/hợp đồng + thời lượng sức khỏe. clarity-gate và
+// structured-cl cùng đọc hai hằng này, không nhân bản danh sách.
+export const CL_DOC_CHECK_ITEMS: readonly string[] = [
+  "số tiền",
+  "tiền",
+  "hạn chót",
+  "hạn",
+  "ngày",
+  "điều kiện rút lui",
+  "điều kiện",
+  "người ký",
+  "chữ ký",
+  "trách nhiệm",
+  "mốc",
+  "số lượng",
+  "giá",
+  "người liên quan",
+] as const;
+
+export const CL_HEALTH_DURATION_RE: RegExp = new RegExp(
+  "(?:(?:\\d+|(?<!\\p{L})(?:một trăm|hai trăm|năm trăm|mười lăm|hai mươi|ba mươi|bốn mươi|năm mươi|sáu mươi|bảy mươi|tám mươi|chín mươi|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)(?!\\p{L}))\\s*(?:phút|giờ|ngày|tuần|tháng|năm|lần)|mỗi\\s+(?:ngày|tuần|tháng|năm|sáng|tối)|hàng\\s+(?:ngày|tuần|tháng|năm)|thứ\\s+(?:Hai|Ba|Tư|Năm|Sáu|Bảy)|Chủ\\s+Nhật|tùy sức khỏe|theo hướng dẫn bác sĩ)",
+  "iu",
+);
+
 export const CL_OPPOSITION_PAIRS: readonly string[] = [
   "việc cần quyết ngay/việc có thể chờ",
   "việc lớn/việc nhỏ",
