@@ -62,9 +62,20 @@ const SECTIONS: Array<{ id: string; label: string; bandKey: keyof typeof DOSSIER
 const FICTITIOUS = [
   { name: 'Hư Cấu Một', year: 1990, month: 1, day: 15, hour: 5, gender: 'female' },
   { name: 'Hư Cấu Hai', year: 1985, month: 6, day: 20, hour: 9, gender: 'male' },
-  { name: 'Hư Cấu Ba', year: 2000, month: 3, day: 8, hour: 13, gender: 'female' },
-  { name: 'Hư Cấu Bốn', year: 1978, month: 11, day: 30, hour: 21, gender: 'male' },
+  { name: 'Hư Cấu Ba', year: 2000, month: 3, day: 8, hour: 6, gender: 'female' },
+  { name: 'Hư Cấu Bốn', year: 1978, month: 11, day: 30, hour: 10, gender: 'male' },
 ] as const;
+// Mở rộng cơ học khi 4 lá đầu thiếu item (chỉ xem số đếm, chưa xem câu):
+// tổ hợp ngày sinh xác định, tối đa 24 lá hư cấu.
+const FICTITIOUS_EXPANSION = Array.from({ length: 20 }, (_, i) => ({
+  name: 'Hư Cấu Mở Rộng ' + (i + 1),
+  year: 1975 + ((i * 7) % 30),
+  month: 1 + ((i * 5) % 12),
+  day: 1 + ((i * 11) % 28),
+  hour: (i * 5) % 12,
+  gender: i % 2 === 0 ? 'male' as const : 'female' as const,
+}));
+const ALL_FICTITIOUS = [...FICTITIOUS, ...FICTITIOUS_EXPANSION];
 const TRIAL_SECTIONS = ['chapter_overview', 'palaces_core', 'palaces_social_health', 'horizon_5y'] as const;
 
 // ─── Model ─────────────────────────────────────────────────────────────────
@@ -211,8 +222,8 @@ async function doExtract(): Promise<void> {
     extracted.items.length >= 20 &&
     extracted.items.some((i) => i.sectionId === 'horizon_5y') &&
     extracted.items.some((i) => i.sectionId === 'horizon_10y');
-  for (let c = 0; c < FICTITIOUS.length && !sufficient(); c += 1) {
-    const chart = generateChart({ ...FICTITIOUS[c], city: 'Hà Nội', longitude: 105.85 } as never);
+  for (let c = 0; c < ALL_FICTITIOUS.length && !sufficient(); c += 1) {
+    const chart = generateChart({ ...ALL_FICTITIOUS[c], city: 'Hà Nội', longitude: 105.85 } as never);
     for (const sec of SECTIONS) {
       const built = buildStrictDossierSectionPrompt(chart, sec.id as never);
       const gen = await callModel(built.prompt, 'generation', built.systemInstruction);
