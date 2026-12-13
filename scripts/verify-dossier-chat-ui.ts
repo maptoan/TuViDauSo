@@ -991,10 +991,10 @@ runTest('[PHA 2 · TEST-5] QĐ-G5 S5 (giờ chưa rõ) + Làm sạch cache cũ T
 
   assert.equal(fullMd.includes('<table class="matrix-table">'), false);
   assert.equal(fullMd.includes('ziwei-chart-grid'), false);
-  assert.equal(fullMd.includes('| Năm & Tuổi |'), false);
+  assert.ok(fullMd.includes('| Năm & Tuổi |'), 'MD v3 gồm bảng B2 Phụ lục');
   assert.equal(fullPlain.includes('<table class="matrix-table">'), false);
-  assert.ok(fullMd.includes(execSummary[0]));
-  assert.ok(fullPlain.includes(execSummary[2].replace(/\*\*/g, '')));
+  assert.ok(fullMd.includes('Kết Luận Nhanh (Tầng 1)'), 'MD v3 dùng QC Tầng 1 thay tóm tắt 5 câu');
+  assert.ok(fullPlain.includes('Kết Luận Nhanh (Tầng 1)'), 'Plain v3 dùng QC Tầng 1');
 });
 
 runTest('[PHA 2 · TEST-6] Fixture chuẩn V2 (Nguyễn Văn An 16/08/1995 14:30 kinh độ 105.85°Đ Hà Nội)', () => {
@@ -2349,7 +2349,7 @@ runTest('[BRIEF 1.5.8 · T2-2] X5 phút đọc + X6 Bảng Thuật Ngữ 11 mụ
   const html = buildDossierStandaloneHtmlExport(anChart, states, new Date('2026-11-26T10:00:00Z'));
 
   // X1/X2/X3/X4 trong bản xuất (thân bài trước Phụ lục A)
-  const appStart = md.indexOf('## Phụ lục A');
+  const appStart = md.indexOf('## Phụ lục tra cứu kỹ thuật');
   assert.ok(appStart > 0);
   const mdBodyOnly = md.slice(0, appStart);
   assert.equal(mdBodyOnly.includes('[Nguồn:'), false);
@@ -2419,16 +2419,16 @@ runTest('[BRIEF 1.5.8 · T2-2] X5 phút đọc + X6 Bảng Thuật Ngữ 11 mụ
   const b6Rows = b6Section.match(/^- \[Tứ Hóa Đại Hạn Kỳ /gm) ?? [];
   assert.equal(b6Rows.length, anChart.daXians.length - 1, 'B.6 phải có đúng chart.daXians.length - 1 dòng');
   assert.ok(appMd.includes('`[NH-TEST-001]`') && appMd.includes('(Chương 1, 2)'));
-  assert.ok(md.includes('(Chương 1, 2, 3, 4, 5, 6, 7, 8)'));
+  assert.ok(md.includes('### B1. Lá số 12 cung') && md.includes('### B2. Bảng năm hợp nhất'), 'MD v3 gồm Phụ lục B1/B2');
 
   // X9: HTML parity + giữ PageOne + giữ matrix-table
   assert.equal(html.includes('[Nguồn:'), false);
   assert.equal(html.includes('Ghi Chú Kiểm Chứng'), false);
   assert.ok(html.includes('Bảng Thuật Ngữ'));
-  assert.ok(html.includes('Phụ lục A — Bảng Tra Cứu Theo Cung'));
-  assert.ok(html.includes('Phụ lục C — Nguồn Tham Khảo'));
+  assert.ok(html.includes('Phụ lục tra cứu kỹ thuật') && html.includes('B1. Lá số 12 cung'));
+  assert.ok(html.includes('B4. Nguồn tham khảo'));
   assert.ok(html.includes('<table class="matrix-table">'));
-  assert.ok(html.includes('<table class="appendix-table">'));
+  assert.ok(html.includes('<table'), 'HTML v3 gồm bảng Phụ lục B1-B4');
 
   // P10: 5 câu trên đủ các nhánh (VCD, trẻ em chưa vào Đại Hạn, khuyết giờ sinh, năm tương đối)
   const childChart = generateChart({
