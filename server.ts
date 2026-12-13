@@ -1720,7 +1720,7 @@ export function registerApiRoutes(
               });
             }
           },
-          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex }) => {
+          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured }) => {
             let attemptText = '';
             let attemptInterrupted = false;
             let attemptMeta = finalMeta;
@@ -1729,6 +1729,14 @@ export function registerApiRoutes(
                 prompt: attemptPrompt,
                 systemInstruction,
                 signal: abortController.signal,
+                ...(structured
+                  ? {
+                      responseSchema: structured.responseSchema,
+                      responseMimeType: structured.responseMimeType,
+                      temperature: structured.temperature,
+                      maxContinuations: structured.maxContinuations,
+                    }
+                  : {}),
                 onMeta: (m) => {
                   attemptMeta = m;
                 },
@@ -2071,7 +2079,7 @@ export function registerApiRoutes(
               });
             }
           },
-          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex }) => {
+          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured }) => {
             let attemptText = '';
             let attemptInterrupted = false;
             let attemptMeta = finalMeta;
@@ -2080,6 +2088,14 @@ export function registerApiRoutes(
                 prompt: attemptPrompt,
                 systemInstruction,
                 signal: abortController.signal,
+                ...(structured
+                  ? {
+                      responseSchema: structured.responseSchema,
+                      responseMimeType: structured.responseMimeType,
+                      temperature: structured.temperature,
+                      maxContinuations: structured.maxContinuations,
+                    }
+                  : {}),
                 onMeta: (m) => {
                   attemptMeta = m;
                 },
@@ -2545,7 +2561,7 @@ export function registerApiRoutes(
         kind: validated.kind,
         systemInstruction,
         normalizeBody: normalizeChapterBody,
-        generateRewrite: async (rewritePrompt, sysInst) => {
+        generateRewrite: async (rewritePrompt, sysInst, opts) => {
           if (abortController.signal.aborted) return null;
           let rewriteAcc = '';
           let rewriteInterrupted = false;
@@ -2555,6 +2571,14 @@ export function registerApiRoutes(
               prompt: rewritePrompt,
               systemInstruction: sysInst,
               signal: abortController.signal,
+              ...(opts?.structured
+                ? {
+                    responseSchema: opts.structured.responseSchema,
+                    responseMimeType: opts.structured.responseMimeType,
+                    temperature: opts.structured.temperature,
+                    maxContinuations: opts.structured.maxContinuations,
+                  }
+                : {}),
               onChunk: (chunkText) => {
                 const safe = sanitizeLayer3AOnly(chunkText);
                 if (safe) rewriteAcc += safe;
