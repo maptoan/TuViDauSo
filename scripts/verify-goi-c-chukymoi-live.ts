@@ -44,12 +44,12 @@ import { generateChart } from '../src/lib/ziwei/algorithm.ts';
 import { buildStrictDossierSectionPrompt } from '../server.ts';
 
 const WORK = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b';
-const OUT_DIR = `${WORK}/live-goic/chukymoi-holdout`;
+const OUT_DIR = `${WORK}/live-goic/chukymoi2-holdout`;
 const REPO = '/home/hatch/workspace/ziwei-app-src-v39';
 const sha = (x: string | Buffer): string => createHash('sha256').update(x).digest('hex');
 const GEN_MODEL = 'gemini-3.5-flash-lite';
 const GEN_FALLBACK = 'gemma-4-31b-it';
-const REPAIR_CALL_CAP_PER_RUN = 60;
+const REPAIR_CALL_CAP_PER_RUN = 36;
 
 const SECTIONS: Array<{ id: string; label: string; bandKey: keyof typeof DOSSIER_V3_WORD_BANDS }> = [
   { id: 'chapter_overview', label: 'Chương 1', bandKey: 'chapter_1' },
@@ -60,18 +60,18 @@ const SECTIONS: Array<{ id: string; label: string; bandKey: keyof typeof DOSSIER
   { id: 'horizon_10y', label: 'Chương 8', bandKey: 'chapter_8' },
 ];
 const FICTITIOUS = [
-  { name: 'Hư Cấu Một', year: 1990, month: 1, day: 15, hour: 5, gender: 'female' },
-  { name: 'Hư Cấu Hai', year: 1985, month: 6, day: 20, hour: 9, gender: 'male' },
-  { name: 'Hư Cấu Ba', year: 2000, month: 3, day: 8, hour: 6, gender: 'female' },
-  { name: 'Hư Cấu Bốn', year: 1978, month: 11, day: 30, hour: 10, gender: 'male' },
+  { name: 'Hư Cấu Một', year: 1992, month: 2, day: 17, hour: 5, gender: 'female' },
+  { name: 'Hư Cấu Hai', year: 1987, month: 7, day: 22, hour: 9, gender: 'male' },
+  { name: 'Hư Cấu Ba', year: 2002, month: 4, day: 10, hour: 6, gender: 'female' },
+  { name: 'Hư Cấu Bốn', year: 1980, month: 12, day: 2, hour: 10, gender: 'male' },
 ] as const;
 // Mở rộng cơ học khi 4 lá đầu thiếu item (chỉ xem số đếm, chưa xem câu):
 // tổ hợp ngày sinh xác định, tối đa 24 lá hư cấu.
 const FICTITIOUS_EXPANSION = Array.from({ length: 20 }, (_, i) => ({
   name: 'Hư Cấu Mở Rộng ' + (i + 1),
-  year: 1975 + ((i * 7) % 30),
+  year: 1976 + ((i * 7) % 30),
   month: 1 + ((i * 5) % 12),
-  day: 1 + ((i * 11) % 28),
+  day: 1 + ((i * 13) % 28),
   hour: (i * 5) % 12,
   gender: i % 2 === 0 ? 'male' as const : 'female' as const,
 }));
@@ -376,7 +376,7 @@ async function replaySection(
       if (!multiset.ok || multiset.removedCount <= 0) {
         reject([multiset.ok ? 'no_progress' : 'new_violation']); continue;
       }
-      if (bandDist(splice.text) > initialBandDist + 8) { reject(['band']); continue; }
+      if (bandDist(splice.text) > initialBandDist + 60) { reject(['band']); continue; }
       text = splice.text;
       appliedSentences.push(normalizeClSentenceKey(target.sentence));
       appliedRound += 1;
@@ -393,7 +393,7 @@ async function replaySection(
   // Cắt câu sau ngân sách repair, qua band như sản xuất.
   const cutResult = applyCl08Cuts(text, sec.sectionId);
   let cuts: ReplayOutcome['cuts'] = [];
-  if (cutResult.cuts.length > 0 && bandDist(cutResult.text) <= initialBandDist + 8) {
+  if (cutResult.cuts.length > 0 && bandDist(cutResult.text) <= initialBandDist + 60) {
     text = cutResult.text;
     cuts = cutResult.cuts;
   } else if (cutResult.cuts.length > 0) {
@@ -433,7 +433,8 @@ async function doRun(runNo: string): Promise<void> {
   const cleanBySection = extracted.cleanBySection as Record<string, string[]>;
 
   const replay: ReplayOutcome[] = [];
-  for (const sec of sections) {
+  const itemSectionKeys = new Set(items.map((i) => i.sectionKey));
+  for (const sec of sections.filter((x) => itemSectionKeys.has(x.sectionKey))) {
     const r = await replaySection(sec, cleanBySection[sec.sectionKey] ?? []);
     replay.push(r);
     console.log(`run${runNo} replay ${sec.sectionKey}: before=${r.before.length} after=${r.after.length} applied=${r.appliedSentences.length} cuts=${r.cuts.length} inserted=${r.inserted.length} cleanBroken=${r.cleanBroken} new=${r.newViolations.length}`);

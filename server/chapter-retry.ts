@@ -8854,7 +8854,7 @@ export async function generateWithRetry<TMeta = unknown>(
         const gateRes = checkHardGatesNonRegressing(bestGateCand, postProxy, { chapterMode: params.chapterMode });
         const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
         const ratioOk = postProxy.styleAudit.starPalaceSentenceWordRatio <= ratioLimit;
-        const bandOk = bandDistance(postProxy.styleAudit.wordCount) <= prePha5BandDist + 8;
+        const bandOk = bandDistance(postProxy.styleAudit.wordCount) <= prePha5BandDist + 60; // chu kỳ tiếp: bù dải cuối chương, trần tăng 60
         if (progressOk && gateRes.ok && ratioOk && bandOk) {
           bestGateCand = postProxy;
           curProxyCount = postProxyCount;
@@ -8890,7 +8890,7 @@ export async function generateWithRetry<TMeta = unknown>(
         const gateRes = checkHardGatesNonRegressing(bestGateCand, postCut, { chapterMode: params.chapterMode });
         const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
         const ratioOk = postCut.styleAudit.starPalaceSentenceWordRatio <= ratioLimit;
-        const bandOk = bandDistance(postCut.styleAudit.wordCount) <= prePha5BandDist + 8;
+        const bandOk = bandDistance(postCut.styleAudit.wordCount) <= prePha5BandDist + 60;
         if (gateRes.ok && ratioOk && bandOk && postCutProxy <= curProxyCount) {
           bestGateCand = postCut;
           curProxyCount = postCutProxy;

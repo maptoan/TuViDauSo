@@ -917,6 +917,10 @@ async function main(): Promise<void> {
       cutsInChapter: 0,
     });
     assert.equal(sole.code, 'cut_sole_fact');
+    // Câu đứng một mình trong đoạn, không dự kiện cứng: cắt được (chu kỳ tiếp).
+    const solePara = applyCl08Cuts(neighbor + '\n\n' + bad + '.\n\n' + neighbor, 'horizon_5y');
+    assert.equal(solePara.cuts.length, 1, 'sole paragraph phải cắt được: ' + JSON.stringify(solePara));
+    assert.ok(!solePara.text.includes(bad) && solePara.text.includes(neighbor));
     // Trần 3/chương + không phải CL-08.
     assert.equal(cl08CutEligibility({
       sentence: bad, rules: ['CL-08'], isConclusionLine: false,

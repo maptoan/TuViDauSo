@@ -1037,7 +1037,6 @@ export function cl08CutEligibility(params: {
   // Dự kiện duy nhất: token cứng (số/năm/thẻ/Hóa/sao-cung đa từ) của câu
   // phải còn xuất hiện trong phần còn lại của đoạn sau khi bỏ câu đích.
   const rest = norm(params.paragraph).replace(sentence, " ");
-  if (wordCount(rest) < 5) return { eligible: false, code: "cut_sole_paragraph" };
   const restTokens = extractClFactTokens(rest);
   for (const [key, count] of extractClFactTokens(sentence).entries()) {
     if (!isHardFactKey(key)) continue;
@@ -1170,6 +1169,8 @@ function applyCl08CutsSingle(
   if (cand[start - 1] === " " && cand[start] === " ") {
     cand = cand.slice(0, start) + cand.slice(start + 1);
   }
+  // Câu đứng một mình trong đoạn bị cắt: dọn đoạn rỗng còn lại.
+  cand = cand.replace(/\n{3,}/g, "\n\n");
   const before = lintClarity(text, { sectionId }).violations;
   const after = lintClarity(cand, { sectionId }).violations;
   const multiset = violationMultisetNonRegressing(before, after);

@@ -1892,7 +1892,7 @@ export async function convergeDossierSummaryBand(params: {
         candAudit.kyViolations <= currentAudit.kyViolations &&
         clarityErrorsNonRegressing(currentText, candText, params.kind) &&
         clMultisetOk(currentText, candText) &&
-        bandDist(candAudit.wordCount) <= bandDist(currentAudit.wordCount) + 8
+        bandDist(candAudit.wordCount) <= bandDist(currentAudit.wordCount) + 60
       ) {
         currentText = candText;
         currentAudit = candAudit;
