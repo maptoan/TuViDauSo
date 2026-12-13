@@ -41,7 +41,9 @@ import {
 } from '../src/lib/dossier-v3/cl-repair.ts';
 import { compactHorizon10yCanCuLines, compactQcCanCuBrightness } from '../src/lib/dossier-v3/can-cu-builder.ts';
 import {
+  STRUCTURED_CL_REPAIR_MODEL,
   STRUCTURED_CL_TEMPERATURE,
+  applyCl08Cuts,
   buildStructuredClPrompt,
   buildStructuredClSchema,
   parseStructuredClPayload,
@@ -1443,6 +1445,7 @@ export async function convergeDossierSummaryBand(params: {
         responseMimeType: string;
         temperature: number;
         maxContinuations: number;
+        model: string;
       };
     },
   ) => Promise<string | { text: string | null; modelUsed?: string | null } | null>;
@@ -1463,6 +1466,7 @@ export async function convergeDossierSummaryBand(params: {
       outcome: string;
       insertions?: Array<{ targetId: string; domainId?: string; variantId?: string }>;
       warnings?: string[];
+      cuts?: Array<{ targetId: string; rules: string[] }>;
     }>;
     clOverflowTargetCount?: number;
   };
@@ -1481,6 +1485,7 @@ export async function convergeDossierSummaryBand(params: {
     outcome: string;
     insertions?: Array<{ targetId: string; domainId?: string; variantId?: string }>;
     warnings?: string[];
+    cuts?: Array<{ targetId: string; rules: string[] }>;
   }> = [];
   let clOverflowTargetCount = 0;
   const callGenerateRewrite = async (
@@ -1726,6 +1731,7 @@ export async function convergeDossierSummaryBand(params: {
           responseMimeType: 'application/json',
           temperature: STRUCTURED_CL_TEMPERATURE,
           maxContinuations: 0,
+          model: STRUCTURED_CL_REPAIR_MODEL,
         },
       });
       modelUsed = rewriteResult.modelUsed;
@@ -1870,6 +1876,36 @@ export async function convergeDossierSummaryBand(params: {
     });
     prevClFeedback = nextClFeedback;
     if (appliedInRound === 0 && clRound >= 2) break;
+  }
+  // Chu kỳ mới panel mục 1: cắt câu CL-08 QC/ch.8 sau 2 vòng structured,
+  // rào Khuyên/Tóm lại/Căn cứ/bullet/dự kiện duy nhất trong applyCl08Cuts;
+  // nhận khi audit không xấu đi + band khoảng cách không tăng quá 8 từ.
+  if (currentAudit.clarityIssueCount > 0) {
+    const sectionId = params.kind === 'qc' ? 'quick_conclusion' : 'horizon_10y';
+    const cutResult = applyCl08Cuts(currentText, sectionId);
+    if (cutResult.cuts.length > 0 && cutResult.text !== currentText) {
+      const candText = applyCl00Normalize(params.normalizeBody(cutResult.text)).text;
+      const candAudit = auditDossierSummaryText(candText, params.chapters, params.kind);
+      if (
+        candAudit.clarityIssueCount < currentAudit.clarityIssueCount &&
+        candAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
+        candAudit.kyViolations <= currentAudit.kyViolations &&
+        clarityErrorsNonRegressing(currentText, candText, params.kind) &&
+        clMultisetOk(currentText, candText) &&
+        bandDist(candAudit.wordCount) <= bandDist(currentAudit.wordCount) + 8
+      ) {
+        currentText = candText;
+        currentAudit = candAudit;
+        clRewriteAudit.push({
+          round: 2,
+          targetIds: cutResult.cuts.map((c) => c.targetId),
+          overflowTargetIds: [],
+          modelUsed: null,
+          outcome: 'cl08_cut_' + cutResult.cuts.length,
+          cuts: cutResult.cuts.map((c) => ({ targetId: c.targetId, rules: c.rules })),
+        });
+      }
+    }
   }
   if (currentAudit.clarityIssueCount > 0) {
     const clFallback = repairClarityDeterministicFallback(currentText, {
@@ -2704,6 +2740,7 @@ export async function convergeDossierSummaryBand(params: {
             responseMimeType: 'application/json',
             temperature: STRUCTURED_CL_TEMPERATURE,
             maxContinuations: 0,
+            model: STRUCTURED_CL_REPAIR_MODEL,
           },
         })
       ).text;

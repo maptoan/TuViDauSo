@@ -45,7 +45,9 @@ import {
   type ClRewriteTarget,
 } from "../src/lib/dossier-v3/cl-repair.ts";
 import {
+  STRUCTURED_CL_REPAIR_MODEL,
   STRUCTURED_CL_TEMPERATURE,
+  applyCl08Cuts,
   buildStructuredClPrompt,
   buildStructuredClSchema,
   parseStructuredClPayload,
@@ -180,6 +182,8 @@ export interface GenerateWithRetryParams<TMeta = unknown> {
       responseMimeType: string;
       temperature: number;
       maxContinuations: number;
+      /** Model repair chu kỳ mới; caller truyền preferredModel + cấm fallback. */
+      model: string;
     };
   }) => Promise<ChapterAttemptResult<TMeta>>;
   transformTextBeforeAudit?: (rawText: string) => TransformedChapterAttempt;
@@ -233,6 +237,7 @@ export interface GenerateWithRetryResult<TMeta = unknown> {
     outcome: string;
     insertions?: Array<{ targetId: string; domainId?: string; variantId?: string }>;
     warnings?: string[];
+    cuts?: Array<{ targetId: string; rules: string[] }>;
   }>;
   pha5OverflowTargetCount?: number;
   ratioFeasibleFloorWords?: number;
@@ -8647,6 +8652,7 @@ export async function generateWithRetry<TMeta = unknown>(
               responseMimeType: "application/json",
               temperature: STRUCTURED_CL_TEMPERATURE,
               maxContinuations: 0,
+              model: STRUCTURED_CL_REPAIR_MODEL,
             },
           });
         } catch (err) {
@@ -8866,6 +8872,45 @@ export async function generateWithRetry<TMeta = unknown>(
       auditTurn("applied_" + proxyAppliedInTurn);
       prevProxyFeedback = nextProxyFeedback;
       if (proxyAppliedInTurn === 0 && proxyTry >= PHA5_REWRITE_MAX_TURNS) break;
+    }
+    // Chu kỳ mới panel mục 1: ngân sách structured ≤2 vòng đã cạn mà còn
+    // CL-08 thì cắt câu chung chung xác định (trần 3/chương, rào Khuyên/
+    // Tóm lại/Căn cứ/bullet/dự kiện duy nhất trong applyCl08Cuts), qua
+    // re-lint toàn văn + band + hard gate + ratio + proxy không xấu đi.
+    {
+      const cutResult = applyCl08Cuts(bestGateCand.text, params.verifyOptions.sectionId);
+      for (const r of cutResult.rejections) proxyRejections.push("cut:" + r);
+      if (cutResult.cuts.length > 0 && cutResult.text !== bestGateCand.text) {
+        const postCut: GateCandidateSnapshot = {
+          text: cutResult.text,
+          audit: verifyAcademicCitationsAndClaims(cutResult.text, params.allowedEntries, params.verifyOptions),
+          styleAudit: auditChapterStyle(cutResult.text, styleAuditOptions),
+        };
+        const postCutProxy = auditProxyClarity(postCut.text, clarityOpts).failedCount;
+        const gateRes = checkHardGatesNonRegressing(bestGateCand, postCut, { chapterMode: params.chapterMode });
+        const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
+        const ratioOk = postCut.styleAudit.starPalaceSentenceWordRatio <= ratioLimit;
+        const bandOk = bandDistance(postCut.styleAudit.wordCount) <= prePha5BandDist + 8;
+        if (gateRes.ok && ratioOk && bandOk && postCutProxy <= curProxyCount) {
+          bestGateCand = postCut;
+          curProxyCount = postCutProxy;
+          pha5RewriteAudit.push({
+            turn: PHA5_REWRITE_MAX_TURNS,
+            targetIds: cutResult.cuts.map((c) => c.targetId),
+            overflowTargetIds: [],
+            modelUsed: null,
+            outcome: "cl08_cut_" + cutResult.cuts.length,
+            cuts: cutResult.cuts.map((c) => ({ targetId: c.targetId, rules: c.rules })),
+          });
+        } else {
+          proxyRejections.push(
+            "cut:gate_rejected:" +
+              [!gateRes.ok ? "hard_gate" : "", !ratioOk ? "ratio" : "", !bandOk ? "band" : "", postCutProxy > curProxyCount ? "proxy" : ""]
+                .filter(Boolean)
+                .join("+"),
+          );
+        }
+      }
     }
     // Post-LLM deterministic fallback for remaining proxy/CL failures (per-sentence)
     {

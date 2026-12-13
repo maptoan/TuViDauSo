@@ -30,10 +30,15 @@ import {
   CL08_MANIFESTATION_MARKERS,
   CL08_MANIFESTATION_VERBS,
   CL08_METAPHORS,
+  CL08_CUT_MAX_PER_CHAPTER,
+  CL08_INDICATOR_IDS,
 } from "./cl-dictionaries.ts";
 import {
   DOMAIN_SAMPLE_SENTENCES,
+  buildClRewriteTargets,
   extractClFactTokens,
+  locateSentenceOccurrence,
+  violationMultisetNonRegressing,
   type ClRewriteTarget,
 } from "./cl-repair.ts";
 import { STAR_PALACE_TOKENS_VI } from "./measure-spec.ts";
@@ -44,6 +49,14 @@ import {
 
 /** Temperature thấp cho lượt structured (đăng ký mục 1.4). */
 export const STRUCTURED_CL_TEMPERATURE = 0.2;
+
+/**
+ * Model repair domain_enum/advice chu kỳ mới (panel 5 biểu quyết mục 2,
+ * khóa + smoke tại DANG-KY-KHOA-MODEL-REPAIR-CHU-KY-MOI.md): bậc mạnh
+ * hơn model sinh gemini-3.5-flash-lite, thinking LOW, không fallback
+ * lặng xuống model yếu hơn. Bank giữ 0 LLM.
+ */
+export const STRUCTURED_CL_REPAIR_MODEL = "gemini-4-hydrogen";
 
 export interface StructuredAdviceItem {
   id: string;
@@ -61,6 +74,9 @@ export interface StructuredManifestationItem {
   id: string;
   domainId: string;
   anchor: string;
+  /** Biến thể ngân hàng model chọn (enum CL08_INDICATOR_IDS); sai/thiếu
+   * thì fallback hash xác định, ghi warning indicator_fallback. */
+  indicatorId?: string;
 }
 
 export interface StructuredClPayload {
@@ -156,8 +172,9 @@ export function buildStructuredClSchema(): Record<string, unknown> {
             id: { type: "STRING" },
             domainId: { type: "STRING", enum: [...CL08_BANK_DOMAIN_IDS] },
             anchor: { type: "STRING" },
+            indicatorId: { type: "STRING", enum: [...CL08_INDICATOR_IDS] },
           },
-          required: ["id", "domainId", "anchor"],
+          required: ["id", "domainId", "anchor", "indicatorId"],
         },
       },
     },
@@ -232,7 +249,12 @@ export function parseStructuredClPayload(raw: string): StructuredParseResult {
     ) {
       return { ok: false, code: "schema_shape", message: "manifestation item thiếu/sai kiểu trường" };
     }
-    manifestations.push({ id: item.id, domainId: item.domainId, anchor: item.anchor });
+    manifestations.push({
+      id: item.id,
+      domainId: item.domainId,
+      anchor: item.anchor,
+      ...(typeof item.indicatorId === "string" ? { indicatorId: item.indicatorId } : {}),
+    });
   }
   return { ok: true, payload: { advice, manifestations } };
 }
@@ -852,6 +874,7 @@ function bankRenderResult(
   route: Cl08Route,
   domainId: string,
   options?: ManifestationValidateOptions,
+  preferredIndicatorId?: string,
 ): StructuredValidationResult {
   const count =
     options?.bankInsertionsInChapter ?? target.bankInsertionsInChapter ?? 0;
@@ -866,7 +889,29 @@ function bankRenderResult(
     };
   }
   const used = options?.usedBankVariantIds ?? target.usedBankVariantIds ?? [];
-  const chosen = chooseCl08BankVariant(domainId, target.sentence, used, target.sectionId);
+  // indicatorId chu kỳ mới: nhận biến thể model chọn khi thuộc đúng miền,
+  // chưa dùng, QC không «đương số»; sai/thiếu fallback hash + warning.
+  const warnings: string[] = [];
+  let chosen: { variantId: string; insertedSentence: string } | null = null;
+  if (preferredIndicatorId) {
+    const domain = CL08_BANK_DOMAINS.find((d) => d.domainId === domainId);
+    const idx = Number(preferredIndicatorId.split("#")[1]);
+    const valid =
+      domain !== undefined &&
+      preferredIndicatorId.startsWith(domainId + "#") &&
+      Number.isInteger(idx) &&
+      idx >= 0 &&
+      idx < domain.variants.length &&
+      !used.includes(preferredIndicatorId) &&
+      (target.sectionId !== "quick_conclusion" ||
+        !hasPhrase(domain.variants[idx], "đương số"));
+    if (valid && domain) {
+      chosen = { variantId: preferredIndicatorId, insertedSentence: domain.variants[idx] };
+    } else {
+      warnings.push("indicator_fallback");
+    }
+  }
+  chosen ??= chooseCl08BankVariant(domainId, target.sentence, used, target.sectionId);
   if (!chosen) {
     return {
       ok: false,
@@ -886,7 +931,7 @@ function bankRenderResult(
   return {
     ok: codes.length === 0,
     codes: [...new Set(codes)],
-    warnings: [],
+    warnings,
     rendered: codes.length === 0 ? rendered : null,
     route,
     domainId,
@@ -946,7 +991,193 @@ export function validateStructuredManifestationItem(
       domainId: item.domainId,
     };
   }
-  return bankRenderResult(target, route, item.domainId, options);
+  return bankRenderResult(target, route, item.domainId, options, item.indicatorId);
+}
+
+
+// ─── Cắt câu CL-08 chu kỳ mới (panel mục 1) ────────────────────────────────
+
+export interface Cl08CutEligibility {
+  eligible: boolean;
+  /** Mã rào khi không được cắt (ổn định cho audit/test/mutation). */
+  code: string | null;
+}
+
+/**
+ * Rào cắt câu CL-08 chung chung khi repair structured thất bại sau ngân
+ * sách ≤2 vòng: không cắt dòng Khuyên/Tóm lại/Căn cứ/tiêu đề/bullet,
+ * không cắt câu là dự kiện duy nhất của đoạn (mọi token dự kiện cứng
+ * của câu phải còn ở phần còn lại của đoạn), trần 3/chương. Cắt xong
+ * caller re-lint toàn văn + band + đa tập vi phạm mới nhận.
+ */
+export function cl08CutEligibility(params: {
+  sentence: string;
+  rules: readonly string[];
+  isConclusionLine: boolean;
+  isBulletLine?: boolean;
+  /** Toàn đoạn chứa câu (kiểm dự kiện duy nhất). */
+  paragraph: string;
+  cutsInChapter: number;
+}): Cl08CutEligibility {
+  const sentence = norm(params.sentence);
+  if (!params.rules.includes("CL-08")) return { eligible: false, code: "cut_not_cl08" };
+  if (params.cutsInChapter >= CL08_CUT_MAX_PER_CHAPTER) {
+    return { eligible: false, code: "cut_cap_exceeded" };
+  }
+  if (
+    params.isConclusionLine ||
+    /^(?:Khuyên|Tóm lại|Căn cứ|Căn cứ ngắn):/iu.test(sentence)
+  ) {
+    return { eligible: false, code: "cut_conclusion_line" };
+  }
+  if (params.isBulletLine || /^\s*(?:[-*•]|\d+[.)])\s/u.test(params.sentence)) {
+    return { eligible: false, code: "cut_bullet_line" };
+  }
+  if (/^#{1,6}\s/u.test(sentence)) return { eligible: false, code: "cut_heading" };
+  // Dự kiện duy nhất: token cứng (số/năm/thẻ/Hóa/sao-cung đa từ) của câu
+  // phải còn xuất hiện trong phần còn lại của đoạn sau khi bỏ câu đích.
+  const rest = norm(params.paragraph).replace(sentence, " ");
+  if (wordCount(rest) < 5) return { eligible: false, code: "cut_sole_paragraph" };
+  const restTokens = extractClFactTokens(rest);
+  for (const [key, count] of extractClFactTokens(sentence).entries()) {
+    if (!isHardFactKey(key)) continue;
+    if ((restTokens.get(key) ?? 0) < count) {
+      return { eligible: false, code: "cut_sole_fact" };
+    }
+  }
+  return { eligible: true, code: null };
+}
+
+
+export interface Cl08CutRecord {
+  targetId: string;
+  sentence: string;
+  rules: string[];
+}
+export interface Cl08CutResult {
+  text: string;
+  cuts: Cl08CutRecord[];
+  rejections: string[];
+}
+
+/**
+ * Cắt xác định các câu CL-08 còn vi phạm sau ngân sách repair, tối đa
+ * trần/chương: mỗi lần cắt re-lint toàn văn, chỉ nhận khi đa tập vi
+ * phạm không xấu đi và giảm ít nhất một vi phạm. Caller kiểm thêm
+ * band/hard-gate/ratio trên văn kết quả trước khi nhận vào chương.
+ */
+export function applyCl08Cuts(
+  inputText: string,
+  sectionId?: string,
+  cutsAlreadyInChapter = 0,
+): Cl08CutResult {
+  let text = inputText;
+  const cuts: Cl08CutRecord[] = [];
+  const rejections: string[] = [];
+  for (;;) {
+    if (cutsAlreadyInChapter + cuts.length >= CL08_CUT_MAX_PER_CHAPTER) break;
+    const violations = lintClarity(text, { sectionId }).violations;
+    const built = buildClRewriteTargets(text, violations, { maxTargets: 12 });
+    const target = built.targets.find((t) => t.rules.includes("CL-08"));
+    if (!target) break;
+    const loc = locateSentenceOccurrence(text, target.sentence, target.occurrenceIndex);
+    if (!loc) {
+      rejections.push(target.id + ":cut_sentence_not_found");
+      break;
+    }
+    const paraStart = text.lastIndexOf("\n\n", loc.start);
+    const paraEnd = text.indexOf("\n\n", loc.start + loc.length);
+    const paragraph = text.slice(
+      paraStart < 0 ? 0 : paraStart + 2,
+      paraEnd < 0 ? text.length : paraEnd,
+    );
+    const lineStart = text.lastIndexOf("\n", loc.start) + 1;
+    const linePrefix = text.slice(lineStart, loc.start);
+    const eligibility = cl08CutEligibility({
+      sentence: target.sentence,
+      rules: target.rules,
+      isConclusionLine: target.isConclusionLine,
+      isBulletLine: /^\s*(?:[-*•]|\d+[.)])\s/u.test(linePrefix + target.sentence),
+      paragraph,
+      cutsInChapter: cutsAlreadyInChapter + cuts.length,
+    });
+    if (!eligibility.eligible) {
+      rejections.push(target.id + ":" + eligibility.code);
+      // Không cắt được câu này thì thử câu CL-08 kế tiếp bằng cách tạm
+      // loại nó khỏi danh sách xét trong lượt này: dừng nếu chỉ còn nó.
+      const others = built.targets.filter(
+        (t) => t.id !== target.id && t.rules.includes("CL-08"),
+      );
+      if (others.length === 0) break;
+      // Đánh dấu đã xét bằng cách cắt thử tuần tự các target còn lại.
+      let progressed = false;
+      for (const other of others) {
+        const sub = applyCl08CutsSingle(text, other, sectionId, cutsAlreadyInChapter + cuts.length);
+        if (sub) {
+          text = sub.text;
+          cuts.push(sub.cut);
+          progressed = true;
+          break;
+        }
+      }
+      if (!progressed) break;
+      continue;
+    }
+    const sub = applyCl08CutsSingle(text, target, sectionId, cutsAlreadyInChapter + cuts.length);
+    if (!sub) {
+      rejections.push(target.id + ":cut_no_progress");
+      break;
+    }
+    text = sub.text;
+    cuts.push(sub.cut);
+  }
+  return { text, cuts, rejections };
+}
+
+function applyCl08CutsSingle(
+  text: string,
+  target: ClRewriteTarget,
+  sectionId: string | undefined,
+  cutsInChapter: number,
+): { text: string; cut: Cl08CutRecord } | null {
+  const loc = locateSentenceOccurrence(text, target.sentence, target.occurrenceIndex);
+  if (!loc) return null;
+  const paraStart = text.lastIndexOf("\n\n", loc.start);
+  const paraEnd = text.indexOf("\n\n", loc.start + loc.length);
+  const paragraph = text.slice(
+    paraStart < 0 ? 0 : paraStart + 2,
+    paraEnd < 0 ? text.length : paraEnd,
+  );
+  const lineStart = text.lastIndexOf("\n", loc.start) + 1;
+  const eligibility = cl08CutEligibility({
+    sentence: target.sentence,
+    rules: target.rules,
+    isConclusionLine: target.isConclusionLine,
+    isBulletLine: /^\s*(?:[-*•]|\d+[.)])\s/u.test(
+      text.slice(lineStart, loc.start) + target.sentence,
+    ),
+    paragraph,
+    cutsInChapter,
+  });
+  if (!eligibility.eligible) return null;
+  let end = loc.start + loc.length;
+  // Nuốt dấu kết câu + khoảng trắng kề để không để lại " ." hay hai dấu cách.
+  while (end < text.length && /[.!?…]/u.test(text[end])) end += 1;
+  let start = loc.start;
+  if (end < text.length && text[end] === " ") end += 1;
+  else if (start > 0 && text[start - 1] === " ") start -= 1;
+  let cand = text.slice(0, start) + text.slice(end);
+  if (cand[start - 1] === " " && cand[start] === " ") {
+    cand = cand.slice(0, start) + cand.slice(start + 1);
+  }
+  const before = lintClarity(text, { sectionId }).violations;
+  const after = lintClarity(cand, { sectionId }).violations;
+  const multiset = violationMultisetNonRegressing(before, after);
+  if (!multiset.ok || multiset.removedCount <= 0) return null;
+  return {
+    text: cand,
+    cut: { targetId: target.id, sentence: target.sentence, rules: [...target.rules] },
+  };
 }
 
 // ─── Prompt ────────────────────────────────────────────────────────────────
@@ -988,7 +1219,18 @@ export function buildStructuredClPrompt(params: {
     (t.reasons && t.reasons.length > 0 ? ": " + t.reasons.join(" | ") : "") +
     (t.isConclusionLine ? "; dòng kết luận" : "") + ") " + t.sentence +
     (nums.length > 0 ? "\n    Số phải giữ nguyên trong object/milestone/condition: " + nums.join(", ") : "") +
-    (t.context ? "\n    Ngữ cảnh đoạn kề: " + t.context : "");
+    (t.context ? "\n    Ngữ cảnh đoạn kề: " + t.context : "") +
+    (classifyCl08Route(t) === "domain_enum" && t.context
+      ? (() => {
+          const ctxDomains = cl08DomainsInSentence(
+            t.context.replace(t.sentence, " "),
+          ).domainIds;
+          return ctxDomains.length > 0
+            ? "\n    Miền phát hiện trong ngữ cảnh (domainId phải chọn trong các miền này): " +
+                ctxDomains.join(", ")
+            : "";
+        })()
+      : "");
   };
   const samples = samplePoolForSection(params.sectionId);
   return [
@@ -1011,11 +1253,16 @@ export function buildStructuredClPrompt(params: {
     ...(manifestationTargets.length > 0
       ? [
           "",
-          "[THIẾU MIỀN CL-08-B — mỗi câu đích một item {id, domainId, anchor}]:",
+          "[THIẾU MIỀN CL-08-B — mỗi câu đích một item {id, domainId, anchor, indicatorId}]:",
           "- Câu đích có hướng biến chuyển nhưng thiếu miền đời sống. Bạn KHÔNG viết câu biểu hiện: hệ thống giữ nguyên 100% câu gốc và tự chèn câu biểu hiện xác định theo miền bạn chọn. Chỉ chọn domainId đúng một miền khớp ngữ cảnh đoạn kề trong enum: " +
             CL08_BANK_DOMAINS.map((d) => d.domainId + " (" + d.label + ")").join(", ") +
             ". Miền mơ hồ/không khớp ngữ cảnh thì vẫn chọn miền gần nhất theo ngữ cảnh, tuyệt đối không bịa miền ngoài enum.",
           "- anchor: 1–3 từ liên tiếp sao chép nguyên văn từ câu đích, chỉ xuất hiện ở đúng câu đích đó trong danh sách (không chép cả câu, không thêm từ ngoài câu đích).",
+          "- indicatorId: chọn đúng một biến thể biểu hiện thuộc domainId đã chọn, khớp ngữ cảnh nhất, trong enum: " +
+            CL08_BANK_DOMAINS.map(
+              (d) => d.variants.map((v, i) => d.domainId + "#" + i + " «" + v + "»").join("; "),
+            ).join(" | ") +
+            ".", 
           "",
           "[CÂU ĐÍCH THIẾU MIỀN]:",
           ...manifestationTargets.map(targetLine),

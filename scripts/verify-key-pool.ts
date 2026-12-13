@@ -2439,7 +2439,7 @@ async function runTests() {
       assert.strictEqual(FIRST_CHUNK_TIMEOUT_MS, 12_000);
       assert.strictEqual(DEFAULT_MODEL_PROFILES['gemma-4-31b-it']?.firstChunkTimeoutMs, 60_000);
       assert.strictEqual(DEFAULT_MODEL_PROFILES['gemma-4-26b-a4b-it']?.firstChunkTimeoutMs, 60_000);
-      assert.strictEqual(DEFAULT_MODEL_PROFILES['gemini-4-hydrogen']?.firstChunkTimeoutMs, 30_000);
+      assert.strictEqual(DEFAULT_MODEL_PROFILES['gemini-4-hydrogen']?.firstChunkTimeoutMs, 90_000); // chu kỳ mới: repair hydrogen smoke tới 56s
       assert.strictEqual(LEASE_MAX_TTL_MS, 65_000);
       assert.strictEqual(LEASE_ABSOLUTE_MAX_TTL_MS, 210_000);
 
@@ -2494,7 +2494,7 @@ async function runTests() {
           },
         });
         assert.strictEqual(outOfRange.profiles?.['gemma-4-31b-it']?.firstChunkTimeoutMs, 60_000);
-        assert.strictEqual(outOfRange.profiles?.['gemini-4-hydrogen']?.firstChunkTimeoutMs, 30_000);
+        assert.strictEqual(outOfRange.profiles?.['gemini-4-hydrogen']?.firstChunkTimeoutMs, 90_000);
         assert.strictEqual(outOfRange.profiles?.['gemma-4-26b-a4b-it']?.firstChunkTimeoutMs, 45_000);
         assert.ok(profileWarnings.length >= 2, 'Phải log cảnh báo khi firstChunkTimeoutMs ngoài [5_000, 120_000]');
       } finally {

@@ -538,6 +538,19 @@ export const CL08_BANK_DOMAIN_IDS: readonly string[] = CL08_BANK_DOMAINS.map(
 export const CL08_BANK_MAX_PER_CHAPTER = 3;
 export const CL08_BANK_MAX_PER_DOSSIER = 9;
 
+/**
+ * indicatorId enum chu kỳ mới Gói C (panel 5 biểu quyết mục 4): toàn bộ
+ * biến thể ngân hàng dạng `domainId#idx`, model chọn cho domain_enum,
+ * validator kiểm thuộc miền + chưa dùng, sai thì fallback hash xác định.
+ */
+export const CL08_INDICATOR_IDS: readonly string[] = CL08_BANK_DOMAINS.flatMap(
+  (d) => d.variants.map((_, idx) => d.domainId + "#" + idx),
+);
+
+/** Trần cứng cắt câu CL-08 chu kỳ mới (panel mục 1): 3/chương, 9/lá. */
+export const CL08_CUT_MAX_PER_CHAPTER = 3;
+export const CL08_CUT_MAX_PER_DOSSIER = 9;
+
 // Tiền tố tiêu đề mục thuần cấu trúc dính đầu câu (L3): cắt đúng cụm tiêu
 // đề, phần nhận định còn lại vẫn kiểm.
 export const CL08_HEADING_PREFIXES: readonly string[] = [

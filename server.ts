@@ -1735,6 +1735,9 @@ export function registerApiRoutes(
                       responseMimeType: structured.responseMimeType,
                       temperature: structured.temperature,
                       maxContinuations: structured.maxContinuations,
+                      preferredModel: structured.model,
+                      disableFallback: true,
+                      primaryBudgetMs: 120_000,
                     }
                   : {}),
                 onMeta: (m) => {
@@ -2094,6 +2097,9 @@ export function registerApiRoutes(
                       responseMimeType: structured.responseMimeType,
                       temperature: structured.temperature,
                       maxContinuations: structured.maxContinuations,
+                      preferredModel: structured.model,
+                      disableFallback: true,
+                      primaryBudgetMs: 120_000,
                     }
                   : {}),
                 onMeta: (m) => {
@@ -2577,6 +2583,9 @@ export function registerApiRoutes(
                     responseMimeType: opts.structured.responseMimeType,
                     temperature: opts.structured.temperature,
                     maxContinuations: opts.structured.maxContinuations,
+                    preferredModel: opts.structured.model,
+                    disableFallback: true,
+                    primaryBudgetMs: 120_000,
                   }
                 : {}),
               onChunk: (chunkText) => {

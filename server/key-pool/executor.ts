@@ -151,6 +151,10 @@ export interface ExecuteStreamOptions {
   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
   disableJitter?: boolean;
   maxContinuations?: number;
+  /** Repair chu kỳ mới: cấm fallback lặng xuống model yếu hơn. */
+  disableFallback?: boolean;
+  /** Ngân sách primary riêng (repair model mạnh chậm hơn lượt sinh). */
+  primaryBudgetMs?: number;
   /** Structured-output (Gói C): passthrough nguyên trạng vào config SDK. */
   responseSchema?: unknown;
   responseMimeType?: string;
@@ -293,11 +297,13 @@ export class GeminiStreamExecutor {
     const configuredFallbackModel = state.modelConfig.fallbackModel;
     // ĐK-152-10: Vô hiệu hóa H2/H3 khi không có chân dự phòng tách biệt
     const hasDistinctFallback = Boolean(
-      configuredFallbackModel &&
+      !options.disableFallback &&
+        configuredFallbackModel &&
         configuredFallbackModel.trim().length > 0 &&
         configuredFallbackModel !== defaultModel &&
         options.preferredModel !== configuredFallbackModel,
     );
+    const primaryBudgetMs = options.primaryBudgetMs ?? TOTAL_FAILOVER_TIME_BUDGET_MS;
     const effectiveFallbackModel = hasDistinctFallback ? configuredFallbackModel : undefined;
 
     const excludedKeyIds = new Set<string>();
@@ -351,7 +357,7 @@ export class GeminiStreamExecutor {
       !fallbackWaitUsed &&
       !tpmSkippedModels.has(defaultModel) &&
       primaryKeyAttemptsUsed < MAX_KEY_ATTEMPTS &&
-      primaryBudgetUsedMs < TOTAL_FAILOVER_TIME_BUDGET_MS &&
+      primaryBudgetUsedMs < primaryBudgetMs &&
       getAbsRemainingMs(now) > 0;
 
     const isFallbackLegAvailable = (now: number) =>
@@ -661,7 +667,7 @@ export class GeminiStreamExecutor {
             const profileFirstChunkTimeout = profile?.firstChunkTimeoutMs ?? FIRST_CHUNK_TIMEOUT_MS;
             const legRemainingRaw = isFallbackAttempt
               ? getFallbackRemainingMs(timeoutBaseNow)
-              : TOTAL_FAILOVER_TIME_BUDGET_MS - primaryBudgetUsedMs;
+              : primaryBudgetMs - primaryBudgetUsedMs;
             const absRemainingRaw = getAbsRemainingMs(timeoutBaseNow);
             const remainingLegBudgetMs = Math.max(
               1000,
@@ -992,7 +998,7 @@ export class GeminiStreamExecutor {
 
     const absExhausted = finalNowMs - requestStartMs >= ABSOLUTE_REQUEST_BUDGET_MS;
     const primaryExhausted =
-      primaryBudgetUsedMs >= TOTAL_FAILOVER_TIME_BUDGET_MS ||
+      primaryBudgetUsedMs >= primaryBudgetMs ||
       primaryKeyAttemptsUsed >= MAX_KEY_ATTEMPTS;
     const fallbackExhausted =
       !hasDistinctFallback ||

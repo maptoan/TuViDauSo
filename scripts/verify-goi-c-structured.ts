@@ -34,7 +34,10 @@ import {
   CL08_DOMAIN_NOUNS,
 } from '../src/lib/dossier-v3/cl-dictionaries.ts';
 import {
+  STRUCTURED_CL_REPAIR_MODEL,
   STRUCTURED_CL_TEMPERATURE,
+  applyCl08Cuts,
+  cl08CutEligibility,
   buildStructuredClPrompt,
   buildStructuredClSchema,
   isValidMilestone,
@@ -668,13 +671,14 @@ async function main(): Promise<void> {
       initialAttempt: { rawText: chapterText, meta: {}, wasInterrupted: false },
       executeAttempt: async (attempt: {
         prompt: string;
-        structured?: { responseMimeType: string; temperature: number; maxContinuations: number; responseSchema: unknown };
+        structured?: { responseMimeType: string; temperature: number; maxContinuations: number; responseSchema: unknown; model: string };
       }) => {
         if (attempt.structured) {
           structuredCalls += 1;
           assert.equal(attempt.structured.responseMimeType, 'application/json');
           assert.equal(attempt.structured.temperature, STRUCTURED_CL_TEMPERATURE);
           assert.equal(attempt.structured.maxContinuations, 0);
+          assert.equal(attempt.structured.model, 'gemini-4-hydrogen', 'repair phải dùng model mạnh đã khóa');
           assert.ok(attempt.structured.responseSchema, 'thiếu responseSchema');
           const advice: StructuredAdviceItem[] = [];
           for (const line of attempt.prompt.split('\n')) {
@@ -875,6 +879,113 @@ async function main(): Promise<void> {
     assert.equal(calls, 1, 'structured đứt giữa JSON không được continuation');
     assert.ok(meta.interrupted, 'lượt structured đứt phải interrupted để tính vòng rewrite');
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+
+  await check('Chu kỳ mới cắt câu CL-08: 4 vị trí + rào dự kiện duy nhất/trần/câu sạch', () => {
+    const bad = 'Giai đoạn này xu hướng biến chuyển rõ rệt';
+    const neighbor = 'Phần mở đầu nêu mạch luận giải chung của chương này theo trình tự đã định sẵn.';
+    // Giữa đoạn + cuối đoạn: cắt được, câu sạch byte-identical còn nguyên.
+    for (const text of [
+      neighbor + ' ' + bad + '. ' + neighbor,
+      neighbor + ' ' + bad + '.',
+    ]) {
+      const before = lintClarity(text, { sectionId: 'horizon_5y' }).violations;
+      assert.ok(before.some((v) => v.rule === 'CL-08'), 'câu mẫu phải trượt CL-08: ' + JSON.stringify(before));
+      const res = applyCl08Cuts(text, 'horizon_5y');
+      assert.equal(res.cuts.length, 1, 'phải cắt đúng 1: ' + JSON.stringify(res));
+      assert.ok(!res.text.includes(bad), 'câu CL-08 còn sau cắt');
+      assert.ok(res.text.includes(neighbor), 'câu sạch bị hỏng khi cắt');
+      assert.equal(lintClarity(res.text, { sectionId: 'horizon_5y' }).violations.filter((v) => v.rule === 'CL-08').length, 0);
+    }
+    // Khuyên + bullet: rào cứng không cắt.
+    for (const [sentence, isConclusionLine, isBulletLine, code] of [
+      ['Khuyên: ' + bad, true, false, 'cut_conclusion_line'],
+      [bad, false, true, 'cut_bullet_line'],
+      ['Căn cứ: ' + bad, false, false, 'cut_conclusion_line'],
+    ] as const) {
+      const e = cl08CutEligibility({
+        sentence, rules: ['CL-08'], isConclusionLine, isBulletLine,
+        paragraph: neighbor + ' ' + sentence + '. ' + neighbor, cutsInChapter: 0,
+      });
+      assert.equal(e.eligible, false); assert.equal(e.code, code);
+    }
+    // Dự kiện duy nhất: năm 2027 chỉ nằm trong câu đích.
+    const sole = cl08CutEligibility({
+      sentence: 'Năm 2027 xu hướng biến chuyển rõ rệt', rules: ['CL-08'],
+      isConclusionLine: false, paragraph: neighbor + ' Năm 2027 xu hướng biến chuyển rõ rệt. ' + neighbor,
+      cutsInChapter: 0,
+    });
+    assert.equal(sole.code, 'cut_sole_fact');
+    // Trần 3/chương + không phải CL-08.
+    assert.equal(cl08CutEligibility({
+      sentence: bad, rules: ['CL-08'], isConclusionLine: false,
+      paragraph: neighbor + ' ' + bad + '. ' + neighbor, cutsInChapter: 3,
+    }).code, 'cut_cap_exceeded');
+    assert.equal(cl08CutEligibility({
+      sentence: bad, rules: ['CL-03'], isConclusionLine: false,
+      paragraph: neighbor + ' ' + bad + '. ' + neighbor, cutsInChapter: 0,
+    }).code, 'cut_not_cl08');
+  });
+
+  await check('Chu kỳ mới indicatorId enum + gợi ý miền ngữ cảnh + fallback hash', () => {
+    const schema = JSON.stringify(buildStructuredClSchema());
+    assert.ok(schema.includes('indicatorId') && schema.includes('cong_viec#0'), 'schema thiếu indicatorId enum');
+    const target: StructuredTargetContext = {
+      id: 'clt-ind', sentence: 'Giai đoạn này xu hướng biến chuyển rõ rệt',
+      rules: ['CL-08'], isConclusionLine: false, sectionId: 'horizon_5y',
+      context: 'Đương số bàn dự án với đồng nghiệp quanh hạn chót. Giai đoạn này xu hướng biến chuyển rõ rệt.',
+    };
+    const prompt = buildStructuredClPrompt({ sectionLabel: 'Chương 7', sectionId: 'horizon_5y', targets: [target] });
+    assert.ok(prompt.includes('Miền phát hiện trong ngữ cảnh') && prompt.includes('cong_viec'), 'prompt thiếu gợi ý miền ngữ cảnh');
+    assert.ok(prompt.includes('indicatorId'), 'prompt thiếu indicatorId');
+    const ok = validateStructuredManifestationItem(
+      { id: 'clt-ind', domainId: 'cong_viec', anchor: 'biến chuyển', indicatorId: 'cong_viec#2' },
+      target, { allTargets: [target] },
+    );
+    assert.ok(ok.ok && ok.variantId === 'cong_viec#2', 'indicator hợp lệ phải được chọn: ' + JSON.stringify(ok));
+    const wrongDomain = validateStructuredManifestationItem(
+      { id: 'clt-ind', domainId: 'cong_viec', anchor: 'biến chuyển', indicatorId: 'tai_chinh#1' },
+      target, { allTargets: [target] },
+    );
+    assert.ok(wrongDomain.ok && wrongDomain.variantId?.startsWith('cong_viec#'), 'indicator sai miền phải fallback hash cùng miền');
+    assert.ok(wrongDomain.warnings.includes('indicator_fallback'), 'thiếu warning indicator_fallback');
+    const mismatch = validateStructuredManifestationItem(
+      { id: 'clt-ind', domainId: 'tai_chinh', anchor: 'biến chuyển', indicatorId: 'tai_chinh#1' },
+      target, { allTargets: [target] },
+    );
+    assert.ok(!mismatch.ok && mismatch.codes.includes('domain_context_mismatch'), 'validator miền ngữ cảnh phải giữ cứng');
+  });
+
+  await check('Chu kỳ mới Pha 5 cắt sau repair thất bại + audit cuts', async () => {
+    const chart = generateChart({
+      name: 'Kiểm Chứng', year: 1977, month: 7, day: 26, hour: 5,
+      gender: 'male', city: 'Hà Nội', longitude: 105.85,
+    } as never);
+    const chapterText = [
+      '7. Giai đoạn', '',
+      'Phần mở đầu nêu mạch luận giải chung của chương này theo trình tự đã định sẵn. Giai đoạn này xu hướng biến chuyển rõ rệt. Phần tiếp nối giữ cùng mạch luận giải chung ấy theo trình tự.',
+    ].join('\n');
+    let structuredCalls = 0;
+    const res = await generateWithRetry({
+      basePrompt: '', citationRetryAddendum: '',
+      initialAttempt: { rawText: chapterText, meta: {}, wasInterrupted: false },
+      executeAttempt: async (attempt: { structured?: { model: string } }) => {
+        if (attempt.structured) {
+          structuredCalls += 1;
+          assert.equal(attempt.structured.model, 'gemini-4-hydrogen');
+          return { rawText: JSON.stringify({ advice: [], manifestations: [] }), meta: { modelUsed: STRUCTURED_CL_REPAIR_MODEL }, wasInterrupted: false };
+        }
+        return { rawText: chapterText, meta: { modelUsed: 'mock' }, wasInterrupted: false };
+      },
+      allowedEntries: [],
+      verifyOptions: { chart, sectionId: 'horizon_5y', chapterMode: 'horizon' },
+      chapterMode: 'horizon', expectedMinWords: 20, expectedMaxWords: 400, maxRetries: 2,
+    } as never);
+    assert.ok(structuredCalls >= 1 && structuredCalls <= 2, 'repair tối đa 2 vòng: ' + structuredCalls);
+    assert.ok(!res.chosenBodyText.includes('xu hướng biến chuyển rõ rệt'), 'câu CL-08 phải bị cắt sau repair thất bại');
+    const cuts = (res.pha5RewriteAudit ?? []).flatMap((a) => a.cuts ?? []);
+    assert.ok(cuts.length >= 1, 'audit cuts thiếu');
   });
 
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
