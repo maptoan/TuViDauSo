@@ -240,7 +240,7 @@ function buildSummaryClGuidance(): string {
     ...lines,
     '   - Mỗi câu tư vấn phải có động từ hành vi + tân ngữ cụ thể (không viết lời khuyên chung chung).',
     '   - Câu chứa cặp đối lập phải nêu tiêu chí phân tách rõ ràng (hạn chót, con số, người liên quan).',
-    '   - Câu khuyên tối đa 35 từ. Khuyên/Tóm lại khóa mẫu: đúng một hành động + một đối tượng cụ thể + một mốc số/đơn vị, tối đa 20 từ; cấm dấu chấm phẩy nối hai hành động trong dòng Khuyên/Tóm lại (hành động phụ viết ở thân mục); cấm động từ chung chung (duy trì/giữ/theo dõi/lưu ý/chuẩn bị) gắn mốc bề mặt thay cho hành động cụ thể.',
+    '   - Câu khuyên tối đa 35 từ. Khuyên/Tóm lại khóa mẫu: một hành động + một đối tượng + một mốc số/đơn vị, tối đa 20 từ; cấm chấm phẩy nối hai hành động; cấm động từ chung chung gắn mốc bề mặt.',
     '   - Mỗi dòng "Khuyên:"/"Tóm lại:" chỉ một hành động chính kèm đối tượng cụ thể và một mốc thời gian/tần suất cụ thể (khuôn: "Khuyên: <động từ> <đối tượng cụ thể> <mốc số/đơn vị>."; ví dụ hình thức: "Khuyên: Khám sức khỏe tổng quát 6 tháng một lần." — chỉ mượn khuôn, không sao chép nội dung khi không hợp miền đời sống của mục).',
     '   - Không viết hai hành động ngăn bởi dấu chấm phẩy trong một dòng Khuyên/Tóm lại: chọn hành động chính cho dòng kết luận, hành động phụ viết ở thân mục. Không dùng "định kỳ/đều đặn/thường xuyên" thay cho mốc cụ thể.',
     '   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).',
@@ -1835,7 +1835,7 @@ export async function convergeDossierSummaryBand(params: {
           params.kind === 'checklist'
             ? '- GIỮ ĐỦ tất cả các mục checklist đánh số "N. ..." hiện có, không làm mất mục nào.'
             : '- Giữ đủ các trọng tâm tổng hợp và không thêm dòng Kỳ Đại Hạn.',
-          '- Cắt câu lặp ý và giải thích dài dòng; câu khuyên <= 35 từ; số lượng/thời lượng viết dạng chữ số. Khuyên/Tóm lại khóa mẫu: đúng một hành động + một đối tượng cụ thể + một mốc số/đơn vị, tối đa 20 từ; cấm dấu chấm phẩy nối hai hành động trong dòng Khuyên/Tóm lại (hành động phụ viết ở thân mục); cấm động từ chung chung (duy trì/giữ/theo dõi/lưu ý/chuẩn bị) gắn mốc bề mặt thay cho hành động cụ thể.',
+          '- Cắt câu lặp ý và giải thích dài dòng; câu khuyên <= 35 từ; số lượng/thời lượng viết dạng chữ số. Khuyên/Tóm lại khóa mẫu: một hành động + một đối tượng + một mốc số/đơn vị, tối đa 20 từ; cấm chấm phẩy nối hai hành động; cấm động từ chung chung gắn mốc bề mặt.',
           '',
           '--- BẢN HIỆN TẠI ---',
           currentText,
@@ -1846,7 +1846,7 @@ export async function convergeDossierSummaryBand(params: {
           'QUY TẮC BẮT BUỘC:',
           '- Bổ sung hành vi thực tế, mốc thời gian và con số cụ thể viết dạng chữ số từ các chương nguồn.',
           '- GIỮ NGUYÊN các mục đánh số, các dòng Căn cứ / Tóm lại / Khuyên và không thêm sao/cung/Tứ Hóa ngoài chương nguồn.',
-          '- Câu khuyên <= 35 từ. Khuyên/Tóm lại khóa mẫu: đúng một hành động + một đối tượng cụ thể + một mốc số/đơn vị, tối đa 20 từ; cấm dấu chấm phẩy nối hai hành động trong dòng Khuyên/Tóm lại (hành động phụ viết ở thân mục); cấm động từ chung chung (duy trì/giữ/theo dõi/lưu ý/chuẩn bị) gắn mốc bề mặt thay cho hành động cụ thể.',
+          '- Câu khuyên <= 35 từ. Khuyên/Tóm lại khóa mẫu: một hành động + một đối tượng + một mốc số/đơn vị, tối đa 20 từ; cấm chấm phẩy nối hai hành động; cấm động từ chung chung gắn mốc bề mặt.',
           '',
           '--- BẢN HIỆN TẠI ---',
           currentText,
