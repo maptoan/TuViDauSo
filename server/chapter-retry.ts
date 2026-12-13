@@ -50,9 +50,12 @@ import {
   buildStructuredClSchema,
   parseStructuredClPayload,
   resolveStructuredPayload,
+  cl08BankStateInText,
   structuredFactTokensPreserved,
   structuredFeedbackLine,
   structuredTargetFromClTarget,
+  structuredTargetsNeedingModel,
+  targetIsBulletLine,
 } from "../src/lib/dossier-v3/structured-cl.ts";
 import {
   auditProxyClarity,
@@ -228,6 +231,8 @@ export interface GenerateWithRetryResult<TMeta = unknown> {
     overflowTargetIds: string[];
     modelUsed: string | null;
     outcome: string;
+    insertions?: Array<{ targetId: string; domainId?: string; variantId?: string }>;
+    warnings?: string[];
   }>;
   pha5OverflowTargetCount?: number;
   ratioFeasibleFloorWords?: number;
@@ -8600,51 +8605,88 @@ export async function generateWithRetry<TMeta = unknown>(
       }
       if (proxyTargets.length === 0) break;
 
-      // Structured-output slot Khuyên (đăng ký C-3 mục 1): model điền
-      // trường theo schema enum, render xác định, pipeline nhận giữ nguyên.
-      // Parse/schema/validate lỗi tính vào vòng, phản hồi theo ID vòng sau;
-      // không fallback văn bản tự do.
+      // CL-08-B: bank xác định 0 lượt LLM cho CL-08 thuần một miền;
+      // advice + thiếu miền enum mới gọi structured. Parse/schema lỗi
+      // tính vào vòng cho target cần model, bank vẫn áp trong vòng đó.
+      const bankState = cl08BankStateInText(bestGateCand.text);
       const structuredTargets = proxyTargets.map((t) =>
         structuredTargetFromClTarget(
           t,
           pha5ContextFor(bestGateCand.text, t),
           params.verifyOptions.sectionId,
+          {
+            isBulletLine: targetIsBulletLine(bestGateCand.text, t.sentence, t.occurrenceIndex),
+            bankInsertionsInChapter: bankState.count,
+            usedBankVariantIds: bankState.usedVariantIds,
+          },
         ),
       );
-      const proxyPrompt = buildStructuredClPrompt({
-        sectionLabel: params.verifyOptions.sectionId ?? params.chapterMode,
-        sectionId: params.verifyOptions.sectionId,
-        targets: structuredTargets,
-        feedback: prevProxyFeedback,
-      });
-
-      const pIdx = llmCallCount;
-      llmCallCount += 1;
-      phaseCallCounts.proxy += 1;
-      let pAttempt: ChapterAttemptResult<TMeta>;
-      try {
-        pAttempt = await params.executeAttempt({
-          prompt: proxyPrompt,
-          attemptIndex: pIdx,
-          reason: "clarity_sentence_rewrite",
-          structured: {
-            responseSchema: buildStructuredClSchema(),
-            responseMimeType: "application/json",
-            temperature: STRUCTURED_CL_TEMPERATURE,
-            maxContinuations: 0,
-          },
+      const needingModel = structuredTargetsNeedingModel(structuredTargets);
+      let modelUsed: string | null = null;
+      let structuredPayload: { advice: never[]; manifestations: never[] } | Extract<ReturnType<typeof parseStructuredClPayload>, { ok: true }>['payload'] =
+        { advice: [], manifestations: [] };
+      let modelFailureCode: string | null = null;
+      if (needingModel.length > 0) {
+        const proxyPrompt = buildStructuredClPrompt({
+          sectionLabel: params.verifyOptions.sectionId ?? params.chapterMode,
+          sectionId: params.verifyOptions.sectionId,
+          targets: structuredTargets,
+          feedback: prevProxyFeedback,
         });
-      } catch (err) {
-        pAttempt = { rawText: "", wasInterrupted: true, error: err };
+        const pIdx = llmCallCount;
+        llmCallCount += 1;
+        phaseCallCounts.proxy += 1;
+        let pAttempt: ChapterAttemptResult<TMeta>;
+        try {
+          pAttempt = await params.executeAttempt({
+            prompt: proxyPrompt,
+            attemptIndex: pIdx,
+            reason: "clarity_sentence_rewrite",
+            structured: {
+              responseSchema: buildStructuredClSchema(),
+              responseMimeType: "application/json",
+              temperature: STRUCTURED_CL_TEMPERATURE,
+              maxContinuations: 0,
+            },
+          });
+        } catch (err) {
+          pAttempt = { rawText: "", wasInterrupted: true, error: err };
+        }
+        modelUsed =
+          pAttempt.meta && typeof pAttempt.meta === "object"
+            ? String(
+                (pAttempt.meta as Record<string, unknown>).modelUsed ??
+                  (pAttempt.meta as Record<string, unknown>).model ??
+                  "",
+              ) || null
+            : null;
+        if (isRpmCooldownError(pAttempt.error)) {
+          proxyCooldownHit = true;
+          proxyRejections.push("try" + proxyTry + ":rpm_cooldown");
+          pha5RewriteAudit.push({
+            turn: proxyTry,
+            targetIds: proxyTargets.map((t) => t.id),
+            overflowTargetIds: overflowTargets.map((t) => t.id),
+            modelUsed,
+            outcome: "rpm_cooldown",
+          });
+          // Bank vẫn áp dưới đây trước khi vòng lặp dừng vì cooldown.
+          modelFailureCode = "rpm_cooldown";
+        } else if (pAttempt.wasInterrupted || pAttempt.error !== undefined || !pAttempt.rawText.trim()) {
+          modelFailureCode = "json_parse";
+          proxyRejections.push("try" + proxyTry + ":empty_or_error");
+        } else {
+          const parsedStructured = parseStructuredClPayload(pAttempt.rawText);
+          if (!parsedStructured.ok) {
+            modelFailureCode = parsedStructured.code;
+            proxyRejections.push("try" + proxyTry + ":" + parsedStructured.code);
+          } else {
+            structuredPayload = parsedStructured.payload;
+          }
+        }
       }
-      const modelUsed =
-        pAttempt.meta && typeof pAttempt.meta === "object"
-          ? String(
-              (pAttempt.meta as Record<string, unknown>).modelUsed ??
-                (pAttempt.meta as Record<string, unknown>).model ??
-                "",
-            ) || null
-          : null;
+      const auditInsertions: Array<{ targetId: string; domainId?: string; variantId?: string }> = [];
+      const auditWarnings: string[] = [];
       const auditTurn = (outcome: string) =>
         pha5RewriteAudit.push({
           turn: proxyTry,
@@ -8652,39 +8694,26 @@ export async function generateWithRetry<TMeta = unknown>(
           overflowTargetIds: overflowTargets.map((t) => t.id),
           modelUsed,
           outcome,
+          ...(auditInsertions.length > 0 ? { insertions: auditInsertions } : {}),
+          ...(auditWarnings.length > 0 ? { warnings: auditWarnings } : {}),
         });
-      if (isRpmCooldownError(pAttempt.error)) {
-        proxyCooldownHit = true;
-        proxyRejections.push("try" + proxyTry + ":rpm_cooldown");
-        auditTurn("rpm_cooldown");
-        break;
-      }
-      if (pAttempt.wasInterrupted || pAttempt.error !== undefined || !pAttempt.rawText.trim()) {
-        proxyRejections.push("try" + proxyTry + ":empty_or_error");
-        auditTurn("empty_or_error");
-        prevProxyFeedback = proxyTargets.map((t) =>
-          structuredFeedbackLine(t.id, ["json_parse"]),
-        );
-        continue;
-      }
-      const parsedStructured = parseStructuredClPayload(pAttempt.rawText);
-      if (!parsedStructured.ok) {
-        proxyRejections.push("try" + proxyTry + ":" + parsedStructured.code);
-        auditTurn(parsedStructured.code);
-        prevProxyFeedback = proxyTargets.map((t) =>
-          structuredFeedbackLine(t.id, [parsedStructured.code]),
-        );
-        continue;
-      }
       const replacementsById = new Map<string, string>();
       const structuredKindById = new Map<string, "advice" | "manifestation">();
       const structuredMilestoneById = new Map<string, string>();
       const structuredRejectById = new Map<string, string[]>();
       for (const resolution of resolveStructuredPayload(
-        parsedStructured.payload,
+        structuredPayload,
         structuredTargets,
       )) {
         structuredKindById.set(resolution.id, resolution.kind);
+        for (const w of resolution.warnings) auditWarnings.push(resolution.id + ":" + w);
+        if (resolution.ok && resolution.insertedSentence) {
+          auditInsertions.push({
+            targetId: resolution.id,
+            domainId: resolution.domainId,
+            variantId: resolution.variantId,
+          });
+        }
         if (resolution.ok && resolution.rendered) {
           replacementsById.set(resolution.id, resolution.rendered);
           if (resolution.kind === "advice" && resolution.item && "milestone" in resolution.item) {
@@ -8704,7 +8733,11 @@ export async function generateWithRetry<TMeta = unknown>(
           nextProxyFeedback.push("[" + target.id + "] " + feedback);
         };
         if (!rep) {
-          const codes = structuredRejectById.get(target.id) ?? ["item_missing"];
+          const baseCodes = structuredRejectById.get(target.id) ?? ["item_missing"];
+          const codes =
+            modelFailureCode && baseCodes.includes("item_missing")
+              ? [modelFailureCode]
+              : baseCodes;
           proxyRejections.push("try" + proxyTry + ":" + target.id + ":" + codes.join("+"));
           nextProxyFeedback.push(structuredFeedbackLine(target.id, codes));
           continue;

@@ -411,6 +411,133 @@ export const CL08_MANIFESTATION_VERBS: readonly string[] = [
   "công tác",
 ] as const;
 
+// ─── CL-08-B (Saint chốt hướng b 00:19 14/12/2026, đăng ký bổ sung
+// DANG-KY-BO-SUNG-C3-CL08-B mục 1.2–1.3): ngân hàng biểu hiện đóng theo
+// miền, render xác định 0 lượt LLM. Mỗi mục là mệnh đề kênh quan sát ở cấp
+// miền khái quát đúng miền câu gốc: cấm kênh con hẹp hơn miền gốc, sự kiện
+// cụ thể, chữ số, sao/cung/Hóa/năm/tuổi, modal tư vấn, từ hướng/dự báo,
+// dấu chấm phẩy/hai chấm; mở đầu bằng cụm liên kết governing. Nhóm miền
+// phân hoạch CL08_DOMAIN_NOUNS (trừ đơn vị thời gian trần ngày/tuần/tháng/
+// giờ — không phải miền đời sống, không tính khi xác định miền câu gốc).
+export interface Cl08BankDomain {
+  readonly domainId: string;
+  readonly label: string;
+  readonly nouns: readonly string[];
+  readonly variants: readonly string[];
+}
+
+export const CL08_BANK_TIME_NOUNS: readonly string[] = [
+  "ngày",
+  "tuần",
+  "tháng",
+  "giờ",
+] as const;
+
+export const CL08_BANK_DOMAINS: readonly Cl08BankDomain[] = [
+  {
+    domainId: "cong_viec",
+    label: "công việc",
+    nouns: [
+      "công việc", "sự nghiệp", "nghề nghiệp", "dự án", "kinh doanh",
+      "đồng nghiệp", "lịch", "hạn chót", "cơ hội",
+    ],
+    variants: [
+      "Điều này biểu hiện ở công tác và dự án trong công việc.",
+      "Việc này hiện rõ khi đương số triển khai dự án trong công việc.",
+      "Năm này, dấu vết nằm ở công tác cùng đồng nghiệp và dự án.",
+      "Giai đoạn này, đương số gặp đồng nghiệp quanh dự án và công việc.",
+    ],
+  },
+  {
+    domainId: "tai_chinh",
+    label: "tài chính",
+    nouns: [
+      "tiền", "quỹ", "tài khoản", "hóa đơn", "lương", "thưởng", "nợ",
+      "thuế", "bảo hiểm", "tài chính", "tài sản", "nguồn lực", "chi tiêu",
+      "thu nhập", "đầu tư", "dòng tiền", "tiền bạc",
+    ],
+    variants: [
+      "Điều này biểu hiện ở chi tiêu và thu nhập trong tài chính.",
+      "Việc này hiện rõ qua dòng tiền, quỹ dự phòng và tài khoản.",
+      "Năm này, dấu vết nằm ở khoản chi, lương và tiền bạc.",
+      "Chặng này, dấu vết nằm ở tiền vào, tiền ra và quỹ dự phòng.",
+    ],
+  },
+  {
+    domainId: "quan_he",
+    label: "quan hệ",
+    nouns: ["quan hệ", "đối tác", "uy tín", "hợp tác", "giao tiếp"],
+    variants: [
+      "Điều này biểu hiện ở giao thiệp và hỗ trợ nhau trong quan hệ.",
+      "Việc này hiện rõ khi đương số trao đổi với đối tác trong quan hệ.",
+      "Năm này, dấu vết nằm ở giao thiệp cùng đối tác và hợp tác.",
+      "Giai đoạn này, đương số gặp đối tác và giữ giao tiếp trong quan hệ.",
+    ],
+  },
+  {
+    domainId: "suc_khoe",
+    label: "sức khỏe",
+    nouns: [
+      "sức khỏe", "giấc ngủ", "bác sĩ", "bệnh viện", "tâm lý", "tinh thần",
+      "nhịp sống", "thể lực", "nội lực",
+    ],
+    variants: [
+      "Điều này hiện rõ qua chăm sóc sức khỏe và thể lực.",
+      "Việc này biểu hiện khi chăm sóc sức khỏe cùng thể lực và tinh thần.",
+      "Năm này, đương số đo thể lực và chăm sóc tinh thần cùng sức khỏe.",
+      "Chặng này, đương số ăn uống cùng nhịp sống và chăm sóc sức khỏe.",
+    ],
+  },
+  {
+    domainId: "gia_dinh",
+    label: "gia đình",
+    nouns: [
+      "người thân", "cha mẹ", "con cái", "vợ chồng", "gia đình", "gia đạo",
+      "hôn nhân",
+    ],
+    variants: [
+      "Điều này hiện rõ khi đương số chăm sóc người thân trong gia đình.",
+      "Việc này biểu hiện ở hỗ trợ nhau giữa người thân và gia đình.",
+      "Năm này, đương số gặp cha mẹ, con cái và người thân trong gia đình.",
+      "Giai đoạn này, dấu vết nằm ở hỗ trợ nhau cùng cha mẹ, con cái và gia đình.",
+    ],
+  },
+  {
+    domainId: "nha_dat",
+    label: "nhà đất",
+    nouns: [
+      "nhà cửa", "đất đai", "điền sản", "nhà", "đất", "môi trường sống",
+      "không gian sống",
+    ],
+    variants: [
+      "Điều này biểu hiện ở nhà cửa, đất đai và môi trường sống.",
+      "Việc này hiện rõ qua không gian sống cùng nhà cửa và đất đai.",
+      "Năm này, dấu vết nằm ở môi trường sống, nhà và đất.",
+    ],
+  },
+  {
+    domainId: "van_ban",
+    label: "văn bản",
+    nouns: [
+      "giấy tờ", "văn bản", "hợp đồng", "sổ sách", "biên bản", "chữ ký",
+      "điều khoản", "biên nhận",
+    ],
+    variants: [
+      "Điều này biểu hiện ở giấy tờ, hợp đồng và sổ sách.",
+      "Việc này hiện rõ qua biên bản, chữ ký và điều khoản.",
+      "Chặng này, đương số ghi giấy tờ, văn bản và biên nhận.",
+    ],
+  },
+] as const;
+
+export const CL08_BANK_DOMAIN_IDS: readonly string[] = CL08_BANK_DOMAINS.map(
+  (d) => d.domainId,
+);
+
+/** Trần cứng câu chèn ngân hàng CL-08-B (đăng ký mục 1.2). */
+export const CL08_BANK_MAX_PER_CHAPTER = 3;
+export const CL08_BANK_MAX_PER_DOSSIER = 9;
+
 // Tiền tố tiêu đề mục thuần cấu trúc dính đầu câu (L3): cắt đúng cụm tiêu
 // đề, phần nhận định còn lại vẫn kiểm.
 export const CL08_HEADING_PREFIXES: readonly string[] = [

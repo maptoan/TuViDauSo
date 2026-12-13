@@ -46,9 +46,12 @@ import {
   buildStructuredClSchema,
   parseStructuredClPayload,
   resolveStructuredPayload,
+  cl08BankStateInText,
   structuredFactTokensPreserved,
   structuredFeedbackLine,
   structuredTargetFromClTarget,
+  structuredTargetsNeedingModel,
+  targetIsBulletLine,
 } from '../src/lib/dossier-v3/structured-cl.ts';
 import {
   LIFE_FILLER_POOL,
@@ -258,7 +261,7 @@ function buildSummaryClGuidance(): string {
     '   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).',
     '   - Cấm mở đầu câu văn xuôi bằng "Điểm cần lưu ý là": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.',
     '   - Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).',
-    '   - Câu xu hướng năm/giai đoạn phải đủ hướng biến chuyển + miền đời sống + biểu hiện quan sát được (sự kiện hoặc đối tượng cụ thể như chi tiêu, thu nhập, thăng tiến, giấy tờ; danh từ miền trừu tượng một mình chưa đủ). Ẩn dụ (giằng co, va chạm, mở vận, sóng gió) phải được giải thích bằng biểu hiện ngay trong câu hoặc câu kề sau cùng đoạn.',
+    '   - KHUÔN CÂU XU HƯỚNG BẮT BUỘC (CL-08-B): đủ ngay trong câu hướng+miền+biểu hiện quan sát được (chi tiêu, hợp đồng, giấy tờ, nhà cửa); ẩn dụ giải thích bằng biểu hiện trong câu/câu kề cùng đoạn. Hư cấu: Sai: "Năm tới tài chính khó khăn." Đúng: "Năm tới tài chính khó khăn ở chi nhà cửa, dòng tiền tài khoản." Sai: "Công việc biến chuyển rõ." Đúng: "Công việc biến chuyển rõ khi ký hợp đồng dự án, ghi thu nhập sổ sách."',
   ].join("\n");
 }
 
@@ -1458,6 +1461,8 @@ export async function convergeDossierSummaryBand(params: {
       overflowTargetIds: string[];
       modelUsed: string | null;
       outcome: string;
+      insertions?: Array<{ targetId: string; domainId?: string; variantId?: string }>;
+      warnings?: string[];
     }>;
     clOverflowTargetCount?: number;
   };
@@ -1474,6 +1479,8 @@ export async function convergeDossierSummaryBand(params: {
     overflowTargetIds: string[];
     modelUsed: string | null;
     outcome: string;
+    insertions?: Array<{ targetId: string; domainId?: string; variantId?: string }>;
+    warnings?: string[];
   }> = [];
   let clOverflowTargetCount = 0;
   const callGenerateRewrite = async (
@@ -1692,57 +1699,62 @@ export async function convergeDossierSummaryBand(params: {
       seenSentenceKeys.add(key);
       uniqueTargets.push(t);
     }
+    const bankState = cl08BankStateInText(currentText);
     const structuredTargets = uniqueTargets.map((t) =>
-      structuredTargetFromClTarget(t, contextFor(t), sectionId),
+      structuredTargetFromClTarget(t, contextFor(t), sectionId, {
+        isBulletLine: targetIsBulletLine(currentText, t.sentence, t.occurrenceIndex),
+        bankInsertionsInChapter: bankState.count,
+        usedBankVariantIds: bankState.usedVariantIds,
+      }),
     );
-    const clPrompt = buildStructuredClPrompt({
-      sectionLabel: params.kind === 'qc' ? 'Kết Luận Nhanh (QC)' : 'Chương 8 (Checklist)',
-      sectionId,
-      targets: structuredTargets,
-      feedback: prevClFeedback,
-    });
-
-    const rewriteResult = await callGenerateRewrite(clPrompt, {
-      structured: {
-        responseSchema: buildStructuredClSchema(),
-        responseMimeType: 'application/json',
-        temperature: STRUCTURED_CL_TEMPERATURE,
-        maxContinuations: 0,
-      },
-    });
-    const rawClRewrite = rewriteResult.text;
-    if (!rawClRewrite || !rawClRewrite.trim()) {
-      clRewriteAudit.push({
-        round: clRound,
-        targetIds: targets.map((t) => t.id),
-        overflowTargetIds: built.overflow.map((t) => t.id),
-        modelUsed: rewriteResult.modelUsed,
-        outcome: 'empty_or_error',
+    // CL-08-B: bank 0 lượt LLM; chỉ advice + thiếu miền enum gọi model.
+    // Lỗi model/parse tính vòng cho target cần model, bank vẫn áp.
+    let structuredPayload: { advice: never[]; manifestations: never[] } | Extract<ReturnType<typeof parseStructuredClPayload>, { ok: true }>['payload'] =
+      { advice: [], manifestations: [] };
+    let modelUsed: string | null = null;
+    let modelFailureCode: string | null = null;
+    if (structuredTargetsNeedingModel(structuredTargets).length > 0) {
+      const clPrompt = buildStructuredClPrompt({
+        sectionLabel: params.kind === 'qc' ? 'Kết Luận Nhanh (QC)' : 'Chương 8 (Checklist)',
+        sectionId,
+        targets: structuredTargets,
+        feedback: prevClFeedback,
       });
-      prevClFeedback = uniqueTargets.map((t) => structuredFeedbackLine(t.id, ['json_parse']));
-      continue;
-    }
-    const parsedStructured = parseStructuredClPayload(rawClRewrite);
-    if (!parsedStructured.ok) {
-      clRewriteAudit.push({
-        round: clRound,
-        targetIds: targets.map((t) => t.id),
-        overflowTargetIds: built.overflow.map((t) => t.id),
-        modelUsed: rewriteResult.modelUsed,
-        outcome: parsedStructured.code,
+      const rewriteResult = await callGenerateRewrite(clPrompt, {
+        structured: {
+          responseSchema: buildStructuredClSchema(),
+          responseMimeType: 'application/json',
+          temperature: STRUCTURED_CL_TEMPERATURE,
+          maxContinuations: 0,
+        },
       });
-      prevClFeedback = uniqueTargets.map((t) =>
-        structuredFeedbackLine(t.id, [parsedStructured.code]),
-      );
-      continue;
+      modelUsed = rewriteResult.modelUsed;
+      const rawClRewrite = rewriteResult.text;
+      if (!rawClRewrite || !rawClRewrite.trim()) {
+        modelFailureCode = 'json_parse';
+      } else {
+        const parsedStructured = parseStructuredClPayload(rawClRewrite);
+        if (!parsedStructured.ok) modelFailureCode = parsedStructured.code;
+        else structuredPayload = parsedStructured.payload;
+      }
     }
+    const auditInsertions: Array<{ targetId: string; domainId?: string; variantId?: string }> = [];
+    const auditWarnings: string[] = [];
     const resolutionBySentenceKey = new Map<
       string,
       { rendered: string | null; codes: string[]; kind: 'advice' | 'manifestation'; milestone: string }
     >();
-    for (const resolution of resolveStructuredPayload(parsedStructured.payload, structuredTargets)) {
+    for (const resolution of resolveStructuredPayload(structuredPayload, structuredTargets)) {
       const uniqueTarget = uniqueTargets.find((t) => t.id === resolution.id);
       if (!uniqueTarget) continue;
+      for (const w of resolution.warnings) auditWarnings.push(resolution.id + ':' + w);
+      if (resolution.ok && resolution.insertedSentence) {
+        auditInsertions.push({
+          targetId: resolution.id,
+          domainId: resolution.domainId,
+          variantId: resolution.variantId,
+        });
+      }
       resolutionBySentenceKey.set(normalizeClSentenceKey(uniqueTarget.sentence), {
         rendered: resolution.ok ? resolution.rendered : null,
         codes: resolution.codes,
@@ -1761,9 +1773,19 @@ export async function convergeDossierSummaryBand(params: {
       const rep = resolution?.rendered?.trim();
       const reject = (feedback: string) => nextClFeedback.push('[' + target.id + '] ' + feedback);
       if (!rep) {
-        nextClFeedback.push(
-          structuredFeedbackLine(target.id, resolution?.codes ?? ['item_missing']),
-        );
+        const baseCodes = resolution?.codes ?? ['item_missing'];
+        const codes =
+          modelFailureCode && baseCodes.includes('item_missing')
+            ? [modelFailureCode]
+            : baseCodes;
+        nextClFeedback.push(structuredFeedbackLine(target.id, codes));
+        continue;
+      }
+      if (
+        resolution?.kind === 'manifestation' &&
+        cl08BankStateInText(currentText).count >= 3
+      ) {
+        nextClFeedback.push(structuredFeedbackLine(target.id, ['bank_cap_exceeded']));
         continue;
       }
       if (rep === target.sentence) {
@@ -1841,8 +1863,10 @@ export async function convergeDossierSummaryBand(params: {
       round: clRound,
       targetIds: targets.map((t) => t.id),
       overflowTargetIds: built.overflow.map((t) => t.id),
-      modelUsed: rewriteResult.modelUsed,
+      modelUsed,
       outcome: 'applied_' + appliedInRound,
+      ...(auditInsertions.length > 0 ? { insertions: auditInsertions } : {}),
+      ...(auditWarnings.length > 0 ? { warnings: auditWarnings } : {}),
     });
     prevClFeedback = nextClFeedback;
     if (appliedInRound === 0 && clRound >= 2) break;

@@ -17,13 +17,15 @@ import { renderAppendixMarkdown } from '../src/lib/dossier-v3/appendix-render.ts
 import { DOSSIER_V3_WORD_BANDS } from '../src/lib/dossier-v3/word-bands.ts';
 import { getSiHuaByStem, getYearStemIndex } from '../src/lib/ziwei/sihua.ts';
 import { translateStarName } from '../src/lib/ziwei/vi-i18n.ts';
+import { countCl08BankInsertions } from '../src/lib/dossier-v3/structured-cl.ts';
 
 const BASE = 'http://127.0.0.1:3000';
 const OUT_BASE = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b/live-goic';
 const RUN_DIR = process.env.GOI_C_RUN_DIR ?? '';
 if (!RUN_DIR) throw new Error('GOI_C_RUN_DIR bat buoc (thu muc theo luot, chong ghi de hien vat)');
 const OUT_DIR = `${OUT_BASE}/${RUN_DIR}`;
-if (existsSync(OUT_DIR) && process.env.GOI_C_RESUME !== '1') throw new Error(`OUT_DIR da ton tai ${OUT_DIR}, tu choi ghi de (tran luot phuong an A)`);
+const argvChart = process.argv[2] ?? '';
+if (existsSync(OUT_DIR) && process.env.GOI_C_RESUME !== '1' && argvChart !== 'an') throw new Error(`OUT_DIR da ton tai ${OUT_DIR}, tu choi ghi de (tran luot CL-08-B)`);
 mkdirSync(OUT_DIR, { recursive: true });
 
 const CHARTS: Record<string, any> = {
@@ -119,7 +121,7 @@ function stripTail(text: string): string {
 async function importKeys(): Promise<void> {
   const raw = readFileSync('/home/hatch/workspace/ziwei-kb-distill/work/keys-tuvi-server-dedicated.txt', 'utf8');
   const keys = Array.from(new Set(raw.match(/AIza[\w-]+|AQ\.[\w-]+/g) ?? []));
-  console.log(`keys found: ${keys.length} tails=${keys.map((k) => k.slice(-4)).join(',')}`);
+  console.log(`keys found: ${keys.length} (khong in khoa)`);
   const prev = await postJson('/api/key-pool/preview', { rawInput: keys.join('\n') });
   console.log('preview status', prev.status, 'recognized', prev.json?.recognizedCount);
   if (prev.json?.previewSessionId) {
@@ -132,12 +134,12 @@ async function importKeys(): Promise<void> {
   // theo duong production, khong sinh la chuan tron bo lam smoke.
   const snap = await (await fetch(`${BASE}/api/key-pool`)).json();
   const poolKeys: any[] = snap?.keys ?? snap?.pool?.keys ?? [];
-  console.log('pool snapshot keys', poolKeys.length, poolKeys.map((k: any) => `${k.maskedKey ?? k.id}:${k.status}`).join(','));
+  console.log('pool snapshot keys', poolKeys.length, poolKeys.map((k: any) => `${k.status}`).join(','));
   const smokeResults: any[] = [];
   for (const k of poolKeys) {
     const t = await postJson(`/api/key-pool/${k.id}/test`, { model: 'gemini-3.5-flash-lite' });
-    console.log('key test', k.maskedKey ?? k.id, 'status', t.status, JSON.stringify(t.json).slice(0, 240));
-    smokeResults.push({ maskedKey: k.maskedKey ?? null, status: t.status, ok: t.status === 200 && t.json?.ok !== false && !t.json?.error });
+    console.log('key test status', t.status);
+    smokeResults.push({ status: t.status, ok: t.status === 200 && t.json?.ok !== false && !t.json?.error });
   }
   const smokeOk = diag.ready === 2 && diag.total === 2 && poolKeys.length === 2 && smokeResults.every((r) => r.ok);
   writeFileSync(`${OUT_DIR}/smoke-goic.json`, JSON.stringify({ at: new Date().toISOString(), diag, smokeResults, smokeOk }, null, 2));
@@ -170,7 +172,7 @@ async function runChart(key: string): Promise<void> {
   const doneIds: string[] = [];
   let doneWords = 0;
   const ckptPath = `${OUT_DIR}/${key}-goic-checkpoint.json`;
-  const runId = process.env.GOI_C_RUN_ID ?? ''; if (!runId || ['goic-run1', 'goic-run2-saint'].includes(runId)) throw new Error('GOI_C_RUN_ID bat buoc va khac cac luot cu');
+  const runId = process.env.GOI_C_RUN_ID ?? ''; if (!runId || ['goic-run1', 'goic-run2-saint', 'goic-run3-bhep'].includes(runId)) throw new Error('GOI_C_RUN_ID bat buoc va khac cac luot cu');
   const commit = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
   const resumeMap = new Map<string, ChapterResult>();
   if (process.env.GOI_C_RESUME === '1' && existsSync(ckptPath)) {
@@ -306,6 +308,16 @@ async function runChart(key: string): Promise<void> {
     if (!a.passed) gateFailures.push(`${cid}:passed=false clarity=${JSON.stringify(a.clarity ?? a.auditError ?? '')}`);
   }
   if (b2ok !== 10) gateFailures.push(`b2=${b2ok}/10`);
+  const bankInsertionsTotal = countCl08BankInsertions(mainText);
+  const bankInsertionsPerChapter: Record<string, number> = {};
+  for (const c of [qc, ...chapters]) {
+    bankInsertionsPerChapter[c.id] = countCl08BankInsertions(c.text);
+    if (bankInsertionsPerChapter[c.id] > 3) gateFailures.push(`${c.id}:bankInsertions=${bankInsertionsPerChapter[c.id]}>3`);
+  }
+  if (bankInsertionsTotal > 9) gateFailures.push(`bankInsertionsTotal=${bankInsertionsTotal}>9`);
+  (result as any).bankInsertionsTotal = bankInsertionsTotal;
+  (result as any).bankInsertionsPerChapter = bankInsertionsPerChapter;
+  writeFileSync(`${OUT_DIR}/${key}-goic-audit.json`, JSON.stringify(result, null, 2));
   if (app.status !== 200) gateFailures.push(`appendixStatus=${app.status}`);
   for (const c of [qc, ...chapters]) if (c.error || !c.text) gateFailures.push(`${c.id}:error=${c.error ?? 'empty'}`);
   if (gateFailures.length > 0) {
@@ -313,7 +325,7 @@ async function runChart(key: string): Promise<void> {
     throw new Error(`GATE_FAIL ${key}: ${gateFailures.join(' | ')} -- dung trinh Saint, khong sinh lai`);
   }
   const mdSha = createHash('sha256').update(md).digest('hex');
-  writeFileSync(`${OUT_DIR}/${key}-goic-LOCK.json`, JSON.stringify({ runId, chart: key, commit, model: 'gemini-3.5-flash-lite', runDir: RUN_DIR, file: `${key}-goic.md`, sha256: mdSha, lockedAt: new Date().toISOString(), totalMainWords: result.totalMainWords, b2MachineOk: b2ok }, null, 2));
+  writeFileSync(`${OUT_DIR}/${key}-goic-LOCK.json`, JSON.stringify({ runId, chart: key, commit, model: 'gemini-3.5-flash-lite', runDir: RUN_DIR, file: `${key}-goic.md`, sha256: mdSha, lockedAt: new Date().toISOString(), totalMainWords: result.totalMainWords, b2MachineOk: b2ok, bankInsertionsTotal, bankInsertionsPerChapter }, null, 2));
   console.log(`[${key}] GATE_OK locked sha256=${mdSha}`);
   console.log(`[${key}] DONE totalMainWords=${result.totalMainWords} b2ok=${b2ok}`);
 }
@@ -321,25 +333,29 @@ async function runChart(key: string): Promise<void> {
 async function main() {
   const which = process.argv[2] ?? 'all';
   const commit = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
-  // B hep nang cap (Saint ratify 08:27 13/12/2026): code san xuat khoa 7 hash
-  // tai bb5c64d duoi day; HEAD la harness commit rieng sau bb5c64d (chi glue).
+  // CL-08-B: preflight commit sach (tru verify-engine-output.json timestamp
+  // co san) + ghi hash file pipeline vao OUT_DIR truoc khi sinh.
   const harnessDirty = execSync('git status --porcelain -- scripts/goi-c-live.ts', { encoding: 'utf8' }).trim();
   if (harnessDirty) throw new Error('HARNESS_DIRTY harness chua commit, dung truoc khi sinh');
-  console.log(`HEAD ${commit} (code san xuat khoa 7 hash B hep bb5c64d duoi day)`);
-  const lockedHashes: Record<string, string> = {
-    'src/lib/dossier-v3/cl-dictionaries.ts': '190c6a297138abbcdc0c302052e2276190d1f31fe9a74d1d6167922805e6772e',
-    'server/knowledge-base/clarity-gate.ts': '21954eb8ccd23f9656462ff7c643d24393473d9fd5f2a55eb9e5bc1724f81a97',
-    'src/lib/dossier-v3/cl-repair.ts': '5cc3fd3c8df824fbf26997f6910f653fb4c8691c96d77c2cfc7cc62503404d38',
-    'server/dossier-summary.ts': 'deb1b87febce2bc5593dcf2660ef95ec070889b3d7a4ea56db7fedfd09568113',
-    'server/chapter-retry.ts': '21f0d96aafd48e831d8abe6deacb1c963dbe58c686f591a3a12352621e70217f',
-    'server/knowledge-base/style-audit.ts': 'a0e4f68704c8f531f7d6007d168031b61ca496d4d47d6e9e4de68e47c0985e9a',
-    'server.ts': '89194d065d223d15dfd896c901aa0e8f33f74ddf34916a2c0c38ba21ded1fcf8',
-  };
-  for (const [f, h] of Object.entries(lockedHashes)) {
-    const got = createHash('sha256').update(readFileSync(f)).digest('hex');
-    if (got !== h) throw new Error(`HASH_MISMATCH ${f}, dung truoc khi sinh`);
+  const trackedDirty = execSync('git status --porcelain --untracked-files=no', { encoding: 'utf8' })
+    .split('\n').filter((l) => l.trim() && !l.includes('scripts/verify-engine-output.json'));
+  if (trackedDirty.length > 0) throw new Error('TRACKED_DIRTY ' + trackedDirty.join(' | ') + ', dung truoc khi sinh');
+  const pipelineFiles = [
+    'src/lib/dossier-v3/cl-dictionaries.ts',
+    'src/lib/dossier-v3/structured-cl.ts',
+    'src/lib/dossier-v3/cl-repair.ts',
+    'server/knowledge-base/clarity-gate.ts',
+    'server/chapter-retry.ts',
+    'server/dossier-summary.ts',
+    'server.ts',
+    'scripts/goi-c-live.ts',
+  ];
+  const pipelineHashes: Record<string, string> = {};
+  for (const f of pipelineFiles) {
+    pipelineHashes[f] = createHash('sha256').update(readFileSync(f)).digest('hex');
   }
-  console.log('preflight commit + 7 hash B hep bb5c64d khop');
+  writeFileSync(`${OUT_DIR}/preflight-cl08b.json`, JSON.stringify({ commit, pipelineHashes, at: new Date().toISOString() }, null, 2));
+  console.log(`HEAD ${commit} preflight CL-08-B sach, hash pipeline da ghi`);
   if (existsSync('.data')) renameSync('.data', `.data.bak-goic-${Date.now()}`);
   const server: ChildProcess = spawn('node_modules/.bin/tsx', ['server.ts'], {
     env: { ...process.env, NODE_ENV: 'production' }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -357,14 +373,14 @@ async function main() {
       });
       console.log('model config status', r.status, (await r.text()).slice(0, 200));
     }
-    if (which === 'all') throw new Error('argv all bi cam B hep: chay tung la, Saint truoc An sau khi co LOCK');
+    if (which === 'all') throw new Error('argv all bi cam CL-08-B: chay tung la, Saint truoc An sau khi co LOCK');
     if (which === 'an') {
-      const lockPath = `${OUT_BASE}/run3-bhep-saint/saint-goic-LOCK.json`;
-      if (!existsSync(lockPath)) throw new Error('ORDER_GUARD chua co LOCK Saint B hep, khong sinh An');
+      const lockPath = `${OUT_DIR}/saint-goic-LOCK.json`;
+      if (!existsSync(lockPath)) throw new Error('ORDER_GUARD chua co LOCK Saint CL-08-B cung run dir, khong sinh An');
       const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
-      const mdHash = createHash('sha256').update(readFileSync(`${OUT_BASE}/run3-bhep-saint/saint-goic.md`)).digest('hex');
+      const mdHash = createHash('sha256').update(readFileSync(`${OUT_DIR}/saint-goic.md`)).digest('hex');
       if (mdHash !== lock.sha256) throw new Error('ORDER_GUARD hash van Saint khong khop LOCK, dung');
-      console.log('order guard: LOCK Saint B hep hop le');
+      console.log('order guard: LOCK Saint CL-08-B hop le');
     }
     if (which === 'saint' || which === 'an') await runChart(which);
   } finally {

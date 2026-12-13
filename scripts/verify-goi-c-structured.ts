@@ -1,16 +1,11 @@
 /**
- * Offline lớp 1 chu kỳ structured-output slot Khuyên Gói C (đăng ký bổ sung
- * C-3 mục 3.1, khóa trước live 13/12/2026). KHÔNG sinh live, KHÔNG model
- * thật: item mẫu đóng vai model cho 23 câu trượt thật ba lượt live
- * (run1 2 + run2 10 + run3 11 câu, audit live-goic/run1-saint-truot,
- * run2-saint, run3-bhep-saint; câu CL-08 ch.6 run3 lấy nguyên văn mở đầu
- * chương trong saint-goic.md vì GATE-FAIL cắt cụt câu).
- *
- * Ngưỡng khóa: 23/23 render hết vi phạm luật đích + giữ dự kiện + diff
- * whitelist (manifestation chỉ chèn tại biên câu đích); ca âm structured
- * 100% bị loại đúng mã; đối chứng âm câu sạch byte-identical; R-01 ch.6
- * run3 về 0 không sinh vi phạm mới. Lớp 2 model thật replay do điều phối
- * chạy sau qua resolveStructuredPayload/buildStructuredClPrompt.
+ * Offline lớp 1 CL-08-B Gói C (đăng ký bổ sung DANG-KY-BO-SUNG-C3-CL08-B
+ * mục 3.2, Saint chốt hướng b 00:19 14/12/2026). KHÔNG model thật:
+ * ngân hàng đóng từng mục, phân tuyến bank/domain_enum/advice, nới tiền
+ * kiểm + cổng cuối doc/health, trần 3/chương + chống trùng, 4 vị trí
+ * chèn, 23 câu run1–run3 hồi quy, tích hợp Pha5/QC/executor, khuôn
+ * prompt thượng nguồn. Lớp 2 tập giữ riêng live20/21 chạy riêng sau khi
+ * khóa manifest SHA-256.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -30,7 +25,14 @@ import {
   replaceSentenceAtOccurrence,
   violationMultisetNonRegressing,
 } from '../src/lib/dossier-v3/cl-repair.ts';
-import { CL_ACTION_VERBS, CL_DOC_CHECK_ITEMS } from '../src/lib/dossier-v3/cl-dictionaries.ts';
+import {
+  CL_ACTION_VERBS,
+  CL_DOC_CHECK_ITEMS,
+  CL08_BANK_DOMAINS,
+  CL08_BANK_DOMAIN_IDS,
+  CL08_BANK_TIME_NOUNS,
+  CL08_DOMAIN_NOUNS,
+} from '../src/lib/dossier-v3/cl-dictionaries.ts';
 import {
   STRUCTURED_CL_TEMPERATURE,
   buildStructuredClPrompt,
@@ -39,6 +41,11 @@ import {
   parseStructuredClPayload,
   resolveStructuredPayload,
   structuredFactTokensPreserved,
+  classifyCl08Route,
+  cl08BankStateInText,
+  countCl08BankInsertions,
+  structuredTargetsNeedingModel,
+  validateCl08BankVariant,
   validateStructuredAdviceItem,
   validateStructuredManifestationItem,
   type StructuredAdviceItem,
@@ -84,7 +91,7 @@ interface Layer1Case {
   rule: string;
   sentence: string;
   advice?: AdviceFields;
-  manifestation?: [manifestation: string, anchor: string];
+  bank?: boolean;
 }
 
 const TRO_CHUYEN: AdviceFields = [
@@ -106,10 +113,7 @@ const LAYER1: Layer1Case[] = [
   {
     run: 'run1', sectionId: 'period_current', rule: 'CL-08',
     sentence: '(Sự Kiện Trong Năm) Năm 2026 mở trục công việc gắn với những điều chỉnh cấu trúc tổ chức và trách nhiệm quản lý lâu năm',
-    manifestation: [
-      'Biểu hiện là đương số nhận thêm trách nhiệm quản lý nhóm và chốt hạn bàn giao công việc trong quý này',
-      'công việc',
-    ],
+    bank: true,
   },
   // run2 (10 câu)
   {
@@ -145,18 +149,12 @@ const LAYER1: Layer1Case[] = [
   {
     run: 'run2', sectionId: 'palaces_social_health', rule: 'CL-08',
     sentence: 'Mối quan hệ bạn bè, đồng nghiệp mang tính cạnh tranh cao, quyết liệt và dễ xảy ra va chạm gay gắt',
-    manifestation: [
-      'Biểu hiện là đương số bất đồng với đồng nghiệp về hạn bàn giao và số tiền góp chung',
-      'đồng nghiệp',
-    ],
+    advice: ['gặp', 'đồng nghiệp trao đổi hạn bàn giao', '15 phút mỗi tuần', 'đồng nghiệp', 'affirmative', '', []],
   },
   {
     run: 'run2', sectionId: 'horizon_5y', rule: 'CL-08',
     sentence: 'Ngược lại, rủi ro tập trung vào các năm chuyển giao đại hạn và năm 2031, dễ dẫn đến quyết định tài chính vội vàng hoặc bất ổn về thể trạng do lo nghĩ thái quá',
-    manifestation: [
-      'Biểu hiện là đương số ký quyết định tài chính vội vàng và mất ngủ vì lo nghĩ thái quá',
-      'tài chính',
-    ],
+    bank: true,
   },
   {
     run: 'run2', sectionId: 'horizon_10y', rule: 'CL-03',
@@ -217,10 +215,7 @@ const LAYER1: Layer1Case[] = [
   {
     run: 'run3', sectionId: 'period_next', rule: 'CL-08',
     sentence: 'Năm 2027 mở trục biến động mạnh tại Cung Lưu Mệnh Cung (trùng Bản Mệnh gốc Giao Hữu (Đinh Mùi)) với Liêm Trinh [Lợi], Thất Sát [Miếu] cùng Lưu Kình Dương và Lưu Tuế Kiến, khiến đương số đối mặt nhiều thử thách quan hệ và công việc',
-    manifestation: [
-      'Biểu hiện là đương số đối mặt bất đồng với đồng nghiệp và khoản chi phát sinh trong công việc',
-      'công việc',
-    ],
+    advice: ['gặp', 'đồng nghiệp quanh dự án công việc', '15 phút mỗi tuần', 'công việc', 'affirmative', 'khi vào năm 2027', []],
   },
   {
     run: 'run3', sectionId: 'horizon_10y', rule: 'CL-03',
@@ -245,8 +240,8 @@ function adviceItemOf(c: Layer1Case, id = 'clt-test-0'): StructuredAdviceItem {
   return { id, verb, object, milestone, anchor, polarity, condition, docItems: [...docItems] };
 }
 
-function manifestationItemOf(c: Layer1Case, id = 'clt-test-0'): StructuredManifestationItem {
-  return { id, manifestation: c.manifestation![0], anchor: c.manifestation![1] };
+function bankTargetOf(c: Layer1Case, id = 'clt-test-0'): StructuredTargetContext {
+  return targetOf(c, id);
 }
 
 async function main(): Promise<void> {
@@ -262,18 +257,19 @@ async function main(): Promise<void> {
         c.run + '/' + c.sectionId + ' câu gốc phải trượt ' + c.rule + ': ' + c.sentence,
       );
       const target = targetOf(c);
-      const result = c.manifestation
-        ? validateStructuredManifestationItem(manifestationItemOf(c), target)
+      const result = c.bank
+        ? validateStructuredManifestationItem(null, target)
         : validateStructuredAdviceItem(adviceItemOf(c), target);
       assert.ok(
         result.ok && result.rendered,
         c.run + '/' + c.sectionId + ' item mẫu bị loại ' + result.codes.join('+') + ': ' + c.sentence,
       );
       const rendered = result.rendered!;
-      if (c.manifestation) {
+      if (c.bank) {
+        assert.equal(result.route, 'bank', 'CL-08 thuần một miền phải đi bank: ' + c.sentence);
         assert.ok(
           rendered.startsWith(c.sentence),
-          'manifestation phải giữ nguyên 100% câu gốc: ' + rendered,
+          'bank phải giữ nguyên 100% câu gốc: ' + rendered,
         );
       } else {
         assert.ok(
@@ -311,12 +307,17 @@ async function main(): Promise<void> {
     }
   });
 
-  await check('Schema enum một nguồn từ điển + prompt thực đơn mốc/phản hồi ID', () => {
+  await check('Schema enum một nguồn từ điển (verb/docItems/domainId) + prompt enum miền/phản hồi ID', () => {
     const schema = buildStructuredClSchema() as {
       properties: {
         advice: { items: { properties: { verb: { enum: string[] }; docItems: { items: { enum: string[] } } } } };
+        manifestations: { items: { properties: { domainId: { enum: string[] } } } };
       };
     };
+    assert.deepEqual(
+      schema.properties.manifestations.items.properties.domainId.enum,
+      [...CL08_BANK_DOMAIN_IDS],
+    );
     assert.deepEqual(schema.properties.advice.items.properties.verb.enum, [...CL_ACTION_VERBS]);
     assert.deepEqual(
       schema.properties.advice.items.properties.docItems.items.enum,
@@ -342,9 +343,7 @@ async function main(): Promise<void> {
     const baseTarget = targetOf(base);
     const baseItem = adviceItemOf(base);
     const negatives: Array<[string, () => string[]]> = [
-      ['object_abstract', () => validateStructuredAdviceItem({ ...baseItem, object: 'kỷ luật và hòa khí' }, baseTarget).codes],
       ['milestone_no_number', () => validateStructuredAdviceItem({ ...baseItem, milestone: 'định kỳ mỗi tuần' }, baseTarget).codes],
-      ['anchor_mismatch', () => validateStructuredAdviceItem({ ...baseItem, anchor: 'bác sĩ' }, baseTarget).codes],
       ['verb_not_in_enum', () => validateStructuredAdviceItem({ ...baseItem, verb: 'duy trì' }, baseTarget).codes],
       ['polarity_mismatch', () => validateStructuredAdviceItem({ ...baseItem, polarity: 'negative' }, baseTarget).codes],
       ['object_star_palace', () => validateStructuredAdviceItem({ ...baseItem, object: 'Địa Không tại cung Quan Lộc' }, baseTarget).codes],
@@ -354,7 +353,7 @@ async function main(): Promise<void> {
         { ...adviceItemOf(LAYER1[0]), condition: '' }, targetOf(LAYER1[0]),
       ).codes],
       ['doc_items_required', () => validateStructuredAdviceItem(
-        { ...adviceItemOf(LAYER1[4]), docItems: ['số tiền'] }, targetOf(LAYER1[4]),
+        { ...adviceItemOf(LAYER1[4]), object: 'văn bản hợp đồng', docItems: [] }, targetOf(LAYER1[4]),
       ).codes],
       ['health_duration_missing', () => validateStructuredAdviceItem(
         {
@@ -367,17 +366,20 @@ async function main(): Promise<void> {
           rules: ['CL-03'], isConclusionLine: false, sectionId: 'palaces_social_health',
         },
       ).codes],
-      ['manifestation_modal', () => validateStructuredManifestationItem(
-        { id: 'clt-test-0', manifestation: 'Đương số nên ghi khoản chi phát sinh trong công việc', anchor: 'công việc' },
-        targetOf(LAYER1[1]),
+      ['domain_id_unknown', () => validateStructuredManifestationItem(
+        { id: 'clt-test-0', domainId: 'mien_la', anchor: 'biến chuyển' },
+        { id: 'clt-test-0', sentence: 'Năm 2027 xu hướng biến chuyển rõ rệt', rules: ['CL-08'], isConclusionLine: false, sectionId: 'period_next' },
       ).codes],
-      ['manifestation_new_fact_token', () => validateStructuredManifestationItem(
-        { id: 'clt-test-0', manifestation: 'Biểu hiện là đương số ghi khoản chi 5 triệu đồng trong công việc', anchor: 'công việc' },
-        targetOf(LAYER1[1]),
+      ['anchor_mismatch', () => validateStructuredManifestationItem(
+        { id: 'clt-test-0', domainId: 'tai_chinh', anchor: 'không có' },
+        { id: 'clt-test-0', sentence: 'Năm 2027 xu hướng biến chuyển rõ rệt', rules: ['CL-08'], isConclusionLine: false, sectionId: 'period_next' },
       ).codes],
-      ['manifestation_no_marker', () => validateStructuredManifestationItem(
-        { id: 'clt-test-0', manifestation: 'Biểu hiện là đương số nghĩ về công việc và gia đình', anchor: 'công việc' },
-        targetOf(LAYER1[1]),
+      ['condition_unexpected', () => validateStructuredAdviceItem(
+        { ...baseItem, condition: 'khi trời mưa lớn ngoài phố' }, baseTarget,
+      ).codes],
+      ['bank_cap_exceeded', () => validateStructuredManifestationItem(
+        null,
+        { ...targetOf(LAYER1[1]), bankInsertionsInChapter: 3 },
       ).codes],
     ];
     for (const [expected, run] of negatives) {
@@ -391,7 +393,7 @@ async function main(): Promise<void> {
     const missing = resolveStructuredPayload({ advice: [], manifestations: [] }, [baseTarget]);
     assert.deepEqual(missing[0].codes, ['item_missing']);
     const wrongSlot = resolveStructuredPayload(
-      { advice: [], manifestations: [{ id: baseTarget.id, manifestation: 'Biểu hiện là đương số gặp người thân', anchor: 'người thân' }] },
+      { advice: [], manifestations: [{ id: baseTarget.id, domainId: 'gia_dinh', anchor: 'người thân' }] },
       [baseTarget],
     );
     assert.deepEqual(wrongSlot[0].codes, ['wrong_slot']);
@@ -456,6 +458,197 @@ async function main(): Promise<void> {
     assert.ok(repaired.changed && repaired.r01Fixed, 'repairR01R02 phải sửa ca run3');
   });
 
+
+  await check('CL-08-B ngân hàng: phân hoạch miền, từng mục đạt miền+biểu hiện+liên kết, 0 token cấm, hai sắc thái hướng', () => {
+    const grouped = CL08_BANK_DOMAINS.flatMap((d) => [...d.nouns]);
+    assert.equal(new Set(grouped).size, grouped.length, 'danh từ miền trùng nhóm');
+    for (const noun of CL08_DOMAIN_NOUNS) {
+      assert.ok(
+        grouped.includes(noun) || CL08_BANK_TIME_NOUNS.includes(noun),
+        'danh từ CL08 chưa phân nhóm: ' + noun,
+      );
+    }
+    let total = 0;
+    for (const domain of CL08_BANK_DOMAINS) {
+      const core = ['cong_viec', 'tai_chinh', 'quan_he', 'suc_khoe', 'gia_dinh'].includes(domain.domainId);
+      assert.equal(domain.variants.length, core ? 4 : 3, domain.domainId + ' số biến thể');
+      for (const variant of domain.variants) {
+        total += 1;
+        assert.deepEqual(
+          validateCl08BankVariant(domain.domainId, variant),
+          [],
+          domain.domainId + ' mục ngân hàng trượt: ' + variant,
+        );
+        for (const direction of ['thuận lợi', 'khó khăn']) {
+          const trend = 'Năm 2027 xu hướng ' + domain.label + ' ' + direction + ' rõ.';
+          const pair = trend + ' ' + variant;
+          assert.equal(
+            lintClarity(pair, { sectionId: 'period_next' }).violations.length,
+            0,
+            domain.domainId + '/' + direction + ' cặp câu còn vi phạm: ' + pair,
+          );
+        }
+      }
+    }
+    assert.equal(total, 26);
+    // Mutation giả lập: cài token cấm vào mục ngân hàng phải đỏ đúng mã.
+    assert.ok(validateCl08BankVariant('tai_chinh', 'Điều này biểu hiện ở chi tiêu 5 triệu trong tài chính.').includes('bank_digit'));
+    assert.ok(validateCl08BankVariant('suc_khoe', 'Điều này biểu hiện ở mất ngủ và sức khỏe.').includes('bank_specific_event'));
+    assert.ok(validateCl08BankVariant('cong_viec', 'Điều này nên biểu hiện ở công tác trong công việc.').includes('bank_modal'));
+  });
+
+  await check('CL-08-B phân tuyến: bank/domain_enum/advice đúng đăng ký', () => {
+    const t = (sentence: string, extra: Partial<StructuredTargetContext> = {}): StructuredTargetContext => ({
+      id: 'clt-route', sentence, rules: ['CL-08'], isConclusionLine: false,
+      sectionId: 'period_next', ...extra,
+    });
+    assert.equal(classifyCl08Route(t('Năm 2027 xu hướng tài chính khó khăn rõ')), 'bank');
+    assert.equal(classifyCl08Route(t('Năm 2027 xu hướng biến chuyển rõ rệt')), 'domain_enum');
+    assert.equal(classifyCl08Route(t('Năm 2027 xu hướng tài chính và công việc khó khăn')), 'advice', 'đa miền');
+    assert.equal(classifyCl08Route(t('Năm 2027 tài chính sóng gió khó khăn')), 'advice', 'ẩn dụ');
+    assert.equal(classifyCl08Route(t('Khuyên: Năm 2027 xu hướng tài chính khó khăn', { isConclusionLine: true })), 'advice', 'Khuyên');
+    assert.equal(classifyCl08Route(t('Năm 2027 xu hướng tài chính khó khăn', { isBulletLine: true })), 'advice', 'bullet');
+    assert.equal(classifyCl08Route(t('Năm 2027 xu hướng tài chính khó khăn', { rules: ['CL-08', 'CL-03'] })), 'advice', 'CL-03 đồng thời');
+    assert.equal(classifyCl08Route(t('Năm 2027 xu hướng tài chính khó khăn', { sectionId: 'horizon_10y' })), 'advice', 'ch.8');
+    assert.equal(classifyCl08Route(t('Quan hệ dễ xảy ra va chạm gay gắt')), 'advice', 'ẩn dụ thiếu hướng');
+    assert.equal(structuredTargetsNeedingModel([t('Năm 2027 xu hướng tài chính khó khăn rõ')]).length, 0, 'bank 0 lượt LLM');
+  });
+
+  await check('CL-08-B thiếu miền enum: dương + anchor duy nhất + miền khớp ngữ cảnh', () => {
+    const target: StructuredTargetContext = {
+      id: 'clt-dom', sentence: 'Năm 2027 xu hướng biến chuyển rõ rệt', rules: ['CL-08'],
+      isConclusionLine: false, sectionId: 'period_next',
+      context: 'Dòng tiền và chi tiêu của đương số được ghi trong sổ sách mỗi tuần.',
+    };
+    const ok = validateStructuredManifestationItem(
+      { id: 'clt-dom', domainId: 'tai_chinh', anchor: 'biến chuyển' }, target,
+      { allTargets: [target] },
+    );
+    assert.ok(ok.ok && ok.route === 'domain_enum' && ok.rendered?.startsWith(target.sentence), 'domain_enum dương: ' + ok.codes.join('+'));
+    const other: StructuredTargetContext = { ...target, id: 'clt-dom-2', sentence: 'Năm 2028 xu hướng biến chuyển khác' };
+    const notUnique = validateStructuredManifestationItem(
+      { id: 'clt-dom', domainId: 'tai_chinh', anchor: 'biến chuyển' }, target,
+      { allTargets: [target, other] },
+    );
+    assert.ok(notUnique.codes.includes('anchor_not_unique'), 'anchor khớp 2 câu phải loại');
+    const mismatch = validateStructuredManifestationItem(
+      { id: 'clt-dom', domainId: 'gia_dinh', anchor: 'biến chuyển' }, target,
+      { allTargets: [target] },
+    );
+    assert.ok(mismatch.codes.includes('domain_context_mismatch'), 'miền lệch ngữ cảnh phải loại');
+  });
+
+  await check('CL-08-B trần 3/chương + chống trùng biến thể + đếm toàn lá', () => {
+    const targets: StructuredTargetContext[] = [1, 2, 3, 4].map((n) => ({
+      id: 'clt-cap-' + n,
+      sentence: 'Năm 202' + n + ' xu hướng tài chính khó khăn ở chặng ' + n,
+      rules: ['CL-08'], isConclusionLine: false, sectionId: 'period_next',
+    }));
+    const res = resolveStructuredPayload({ advice: [], manifestations: [] }, targets);
+    assert.equal(res.filter((r) => r.ok).length, 3, 'trần 3 chèn/chương');
+    assert.ok(res[3].codes.includes('bank_cap_exceeded'), 'item dư trượt trần, không bỏ qua âm thầm');
+    const variants = res.filter((r) => r.ok).map((r) => r.variantId);
+    assert.equal(new Set(variants).size, 3, 'biến thể trùng trong chương: ' + variants.join(','));
+    const joined = res.filter((r) => r.rendered).map((r) => r.rendered).join(' ');
+    assert.equal(countCl08BankInsertions(joined), 3);
+    assert.equal(cl08BankStateInText(joined).count, 3);
+  });
+
+  await check('CL-08-B chèn 4 vị trí qua toàn bộ lint: giữa đoạn, cuối đoạn, Khuyên, bullet', () => {
+    const trend = 'Năm 2027 xu hướng tài chính khó khăn rõ.';
+    const bankTarget: StructuredTargetContext = {
+      id: 'clt-pos', sentence: trend.replace(/\.$/, ''), rules: ['CL-08'],
+      isConclusionLine: false, sectionId: 'period_next',
+    };
+    const bank = validateStructuredManifestationItem(null, bankTarget);
+    assert.ok(bank.ok && bank.rendered, 'bank vị trí: ' + bank.codes.join('+'));
+    const mid = NEIGHBOR + ' ' + bank.rendered + ' ' + NEIGHBOR;
+    assert.equal(lintClarity(mid, { sectionId: 'period_next' }).violations.length, 0, 'giữa đoạn còn vi phạm');
+    const endPara = NEIGHBOR + '\n\n' + bank.rendered + '\n\n' + NEIGHBOR;
+    assert.equal(lintClarity(endPara, { sectionId: 'period_next' }).violations.length, 0, 'cuối đoạn còn vi phạm');
+    assert.ok(endPara.includes(bank.insertedSentence! + '\n\n'), 'câu chèn phải cùng đoạn, không đẩy sang đoạn mới');
+    const khuyen: StructuredTargetContext = {
+      id: 'clt-kh', sentence: 'Khuyên: Năm 2027 xu hướng tài chính khó khăn',
+      rules: ['CL-08'], isConclusionLine: true, sectionId: 'period_next',
+    };
+    assert.equal(classifyCl08Route(khuyen), 'advice');
+    const khuyenFix = validateStructuredAdviceItem(
+      { id: 'clt-kh', verb: 'ghi', object: 'chi tiêu dòng tiền tài chính', milestone: '15 phút mỗi tuần', anchor: 'tài chính', polarity: 'affirmative', condition: 'khi vào năm 2027', docItems: [] },
+      khuyen,
+    );
+    assert.ok(khuyenFix.ok, 'Khuyên advice: ' + khuyenFix.codes.join('+'));
+    assert.equal(lintClarity(khuyenFix.rendered!, { sectionId: 'period_next' }).violations.length, 0);
+    const bullet: StructuredTargetContext = { ...bankTarget, isBulletLine: true };
+    assert.equal(classifyCl08Route(bullet), 'advice');
+    const bulletFix = validateStructuredAdviceItem(
+      { id: 'clt-pos', verb: 'ghi', object: 'chi tiêu dòng tiền tài chính', milestone: '15 phút mỗi tuần', anchor: 'tài chính', polarity: 'affirmative', condition: 'khi vào năm 2027', docItems: [] },
+      bullet,
+    );
+    assert.ok(bulletFix.ok, 'bullet advice: ' + bulletFix.codes.join('+'));
+    assert.equal(lintClarity('- ' + bulletFix.rendered!, { sectionId: 'period_next' }).violations.length, 0);
+  });
+
+  await check('Nới tiền kiểm dương: object miền 66, anchor cảnh báo, condition neo, doc/health căn render, fact tách lớp', () => {
+    const baseTarget: StructuredTargetContext = {
+      id: 'clt-loose', sentence: 'Khuyên: Trò chuyện cùng người thân 15 phút mỗi tuần để thấu hiểu',
+      rules: ['CL-03'], isConclusionLine: true, sectionId: 'quick_conclusion',
+    };
+    for (const object of ['chi tiêu gia đình', 'quan hệ gia đình', 'dòng tiền tài chính']) {
+      const r = validateStructuredAdviceItem(
+        { id: 'clt-loose', verb: 'ghi', object, milestone: '15 phút mỗi tuần', anchor: 'người thân', polarity: 'affirmative', condition: '', docItems: [] },
+        baseTarget,
+      );
+      assert.ok(r.ok, 'object miền 66 bị loại oan ' + object + ': ' + r.codes.join('+'));
+    }
+    const anchorWarn = validateStructuredAdviceItem(
+      { id: 'clt-loose', verb: 'gặp', object: 'người thân trò chuyện tại nhà cửa', milestone: '15 phút mỗi tuần', anchor: 'bốn từ không khớp', polarity: 'affirmative', condition: '', docItems: [] },
+      baseTarget,
+    );
+    assert.ok(anchorWarn.ok && anchorWarn.warnings.includes('anchor_mismatch'), 'anchor advice phải cảnh báo, không loại');
+    const abstractWarn = validateStructuredAdviceItem(
+      { id: 'clt-loose', verb: 'gặp', object: 'kỷ luật và hòa khí', milestone: '15 phút mỗi tuần', anchor: 'người thân', polarity: 'affirmative', condition: '', docItems: [] },
+      baseTarget,
+    );
+    assert.ok(abstractWarn.warnings.includes('object_abstract'), 'object trừu tượng phải cảnh báo');
+    const condSeq = validateStructuredAdviceItem(
+      { id: 'clt-loose', verb: 'rà soát', object: 'số tiền và hạn chót hợp đồng', milestone: 'trong 7 ngày', anchor: 'hợp đồng', polarity: 'affirmative', condition: 'trước khi ký kết', docItems: [] },
+      { id: 'clt-loose', sentence: 'Đương số cần rà soát hợp đồng trong 7 ngày', rules: ['CL-03'], isConclusionLine: false, sectionId: 'palaces_core' },
+    );
+    assert.ok(condSeq.ok && condSeq.warnings.includes('condition_unexpected_anchored'), 'condition trình tự neo: ' + condSeq.codes.join('+'));
+    const docInObject = validateStructuredAdviceItem(
+      { id: 'clt-loose', verb: 'rà soát', object: 'số tiền hạn chót hợp đồng', milestone: 'trong 7 ngày', anchor: 'hợp đồng', polarity: 'affirmative', condition: '', docItems: [] },
+      { id: 'clt-loose', sentence: 'Đương số cần rà soát hợp đồng trong 7 ngày', rules: ['CL-03'], isConclusionLine: false, sectionId: 'palaces_core' },
+    );
+    assert.ok(docInObject.ok, 'docItems có sẵn trong object, danh sách rỗng phải qua cổng cuối: ' + docInObject.codes.join('+'));
+    const docLeft = validateStructuredAdviceItem(
+      { id: 'clt-loose', verb: 'ghi', object: 'lịch công việc dự án', milestone: 'trong 7 ngày', anchor: 'hợp đồng', polarity: 'affirmative', condition: '', docItems: [] },
+      { id: 'clt-loose', sentence: 'Đương số cần rà soát hợp đồng trong 7 ngày', rules: ['CL-03'], isConclusionLine: false, sectionId: 'palaces_core' },
+    );
+    assert.ok(docLeft.ok, 'render rời miền văn bản không bị doc trigger gốc: ' + docLeft.codes.join('+'));
+    const healthLeft = validateStructuredAdviceItem(
+      { id: 'clt-loose', verb: 'ghi', object: 'chi tiêu tiền quỹ', milestone: 'quá 5 triệu đồng', anchor: 'sức khỏe', polarity: 'affirmative', condition: '', docItems: [] },
+      { id: 'clt-loose', sentence: 'Đương số cần giữ sức khỏe và chi tiêu ổn định', rules: ['CL-03'], isConclusionLine: false, sectionId: 'palaces_social_health' },
+    );
+    assert.ok(healthLeft.ok, 'render rời miền sức khỏe không bị health trigger gốc: ' + healthLeft.codes.join('+'));
+    // Fact tách lớp: bỏ DIR được, marker nội tại không tự loại, ngược hướng chặn.
+    assert.ok(structuredFactTokensPreserved('Khuyên: giảm rủi ro chi tiêu', 'Khuyên: Ghi chi tiêu tiền quỹ 15 phút mỗi tuần', '15 phút mỗi tuần').ok, 'bỏ từ hướng phải được');
+    assert.ok(structuredFactTokensPreserved('Năm 2027 tài chính khó khăn', 'Năm 2027 tài chính khó khăn. Điều này biểu hiện ở áp lực chi tiêu và bệnh viện cùng bác sĩ.', '').ok, 'marker nội tại áp lực/bệnh viện/bác sĩ không tự loại');
+    const opposite = structuredFactTokensPreserved('Năm 2027 thu nhập tăng rõ', 'Năm 2027 thu nhập giảm rõ', '');
+    assert.ok(!opposite.ok && opposite.extra.includes('DIR:giảm'), 'hướng ngược phải chặn');
+    const newNum = structuredFactTokensPreserved('Khuyên: ghi chi tiêu', 'Khuyên: Ghi chi tiêu 9 triệu đồng', '');
+    assert.ok(!newNum.ok, 'số mới ngoài milestone phải chặn');
+  });
+
+  await check('Khuôn prompt thượng nguồn CL-08-B có ở chương 1–7 + QC/ch.8', () => {
+    const serverTs = fs.readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+    const summaryTs = fs.readFileSync(new URL('../server/dossier-summary.ts', import.meta.url), 'utf8');
+    for (const [label, text] of [['server.ts', serverTs], ['dossier-summary.ts', summaryTs]] as const) {
+      assert.ok(text.includes('KHUÔN CÂU XU HƯỚNG BẮT BUỘC (CL-08-B)'), label + ' thiếu khuôn xu hướng');
+      assert.ok(text.includes('Hư cấu'), label + ' thiếu ví dụ Bad→Good hư cấu');
+      assert.ok(text.includes('ngay trong câu'), label + ' thiếu đủ hướng+miền+biểu hiện trong câu');
+    }
+  });
+
   await check('Pha 5 tích hợp structured: JSON theo ID hết CL, cờ structured truyền đúng, ≤2 lượt', async () => {
     const chart = generateChart({
       name: 'Kiểm Chứng', year: 1977, month: 7, day: 26, hour: 5,
@@ -514,6 +707,41 @@ async function main(): Promise<void> {
       0,
       'sau Pha 5 structured còn CL: ' + JSON.stringify(res.chosenStyleAudit?.clarityViolations),
     );
+  });
+
+
+  await check('Pha 5 CL-08-B bank tích hợp: 0 lượt LLM, chèn cùng đoạn, audit miền/biến thể', async () => {
+    const chart = generateChart({
+      name: 'Kiểm Chứng', year: 1977, month: 7, day: 26, hour: 5,
+      gender: 'male', city: 'Hà Nội', longitude: 105.85,
+    } as never);
+    const chapterText = [
+      '1. Tổng quan', '',
+      'Phần mở đầu nêu mạch luận giải chung của chương này. Năm 2027 xu hướng tài chính khó khăn rõ. Phần tiếp nối giữ cùng mạch luận giải chung ấy.',
+    ].join('\n');
+    let structuredCalls = 0;
+    const res = await generateWithRetry({
+      basePrompt: '',
+      citationRetryAddendum: '',
+      initialAttempt: { rawText: chapterText, meta: {}, wasInterrupted: false },
+      executeAttempt: async (attempt: { prompt: string; structured?: unknown }) => {
+        if (attempt.structured) structuredCalls += 1;
+        return { rawText: chapterText, meta: { modelUsed: 'mock' }, wasInterrupted: false };
+      },
+      allowedEntries: [],
+      verifyOptions: { chart, sectionId: 'period_next', chapterMode: 'period' },
+      chapterMode: 'period',
+      expectedMinWords: 20,
+      expectedMaxWords: 400,
+      maxRetries: 2,
+    } as never);
+    assert.equal(structuredCalls, 0, 'bank thuần phải tốn 0 lượt LLM, nhận ' + structuredCalls);
+    assert.equal(
+      res.chosenStyleAudit?.clarityViolations.length, 0,
+      'sau bank còn CL: ' + JSON.stringify(res.chosenStyleAudit?.clarityViolations),
+    );
+    const insertions = (res.pha5RewriteAudit ?? []).flatMap((a) => a.insertions ?? []);
+    assert.ok(insertions.length >= 1 && insertions[0].domainId === 'tai_chinh', 'audit chèn thiếu miền/biến thể');
   });
 
   await check('QC structured tích hợp: dedupe câu trùng trong mục, một item áp mọi occurrence', async () => {
@@ -649,7 +877,7 @@ async function main(): Promise<void> {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  console.log('\nStructured lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
+  console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);
     process.exit(1);

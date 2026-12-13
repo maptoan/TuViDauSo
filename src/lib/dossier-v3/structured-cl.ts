@@ -1,10 +1,13 @@
-// Structured-output slot Khuyên Gói C (đăng ký bổ sung C-3 mục 1, khóa
-// 13/12/2026). Model chỉ điền trường theo schema enum; render xác định một
-// khuôn động từ đứng đầu; câu render vẫn qua nguyên pipeline nhận hiện hành
-// (readerProxyPass, bảo toàn token dự kiện, diff whitelist, đa tập vi phạm,
-// lint toàn văn là cổng governing duy nhất — kiểm trường ở đây chỉ tiền
-// kiểm để phản hồi theo ID vòng sau). Parse/schema/validate lỗi tính vào
-// vòng rewrite, không fallback văn bản tự do.
+// Structured-output slot Khuyên Gói C + CL-08-B (Saint chốt hướng b
+// 00:19 14/12/2026, đăng ký bổ sung DANG-KY-BO-SUNG-C3-CL08-B). CL-08
+// thuần đúng một miền: render xác định câu biểu hiện từ ngân hàng đóng
+// theo miền, 0 lượt LLM, trần 3/chương 9/lá, chống trùng biến thể. Thiếu
+// miền: model chỉ trả enum domainId + anchor khớp duy nhất câu đích.
+// Đa miền/ẩn dụ/Khuyên/bullet/CL-03 đồng thời/horizon_10y: structured
+// advice. Tiền kiểm chỉ loại lỗi không render được/đảo nghĩa; cảnh báo
+// còn lại ghi audit, cổng nhận cuối (lint governing đa tập, docItems/
+// health trên câu render, readerProxyPass, dải từ, diff whitelist) cứng
+// không nới. Parse/schema/validate lỗi tính vào vòng, không fallback tự do.
 //
 // Một nguồn từ điển: enum verb sinh từ CL_ACTION_VERBS, validate trường bằng
 // chính cl-dictionaries (CL_LIFE_DOMAIN_NOUNS, CL_ABSTRACT_NOUNS,
@@ -17,11 +20,16 @@ import {
   CL_ACTION_VERBS,
   CL_DOC_CHECK_ITEMS,
   CL_HEALTH_DURATION_RE,
-  CL_LIFE_DOMAIN_NOUNS,
   CL_MODAL_VERBS,
+  CL08_BANK_DOMAINS,
+  CL08_BANK_DOMAIN_IDS,
+  CL08_BANK_MAX_PER_CHAPTER,
+  CL08_BANK_TIME_NOUNS,
+  CL08_DIRECTION_MARKERS,
   CL08_DOMAIN_NOUNS,
   CL08_MANIFESTATION_MARKERS,
   CL08_MANIFESTATION_VERBS,
+  CL08_METAPHORS,
 } from "./cl-dictionaries.ts";
 import {
   DOMAIN_SAMPLE_SENTENCES,
@@ -48,9 +56,10 @@ export interface StructuredAdviceItem {
   docItems: string[];
 }
 
+/** Thiếu miền CL-08-B: model chỉ chọn miền enum + anchor nguyên văn. */
 export interface StructuredManifestationItem {
   id: string;
-  manifestation: string;
+  domainId: string;
   anchor: string;
 }
 
@@ -64,17 +73,33 @@ export interface StructuredTargetContext {
   sentence: string;
   rules: readonly string[];
   isConclusionLine: boolean;
-  /** Ngữ cảnh đoạn kề (anchor được trích từ câu gốc hoặc ngữ cảnh này). */
+  /** Ngữ cảnh đoạn kề (kiểm miền enum khớp ngữ cảnh chương). */
   context?: string;
   sectionId?: string;
+  /** Lý do lint của target (phân biệt thiếu miền/biểu hiện/ẩn dụ). */
+  reasons?: readonly string[];
+  /** Câu nằm trên dòng bullet/đánh số danh sách. */
+  isBulletLine?: boolean;
+  /** Số câu chèn ngân hàng đã có trong chương/mục hiện tại. */
+  bankInsertionsInChapter?: number;
+  /** Biến thể ngân hàng đã dùng trong chương (chống trùng). */
+  usedBankVariantIds?: readonly string[];
 }
 
 export interface StructuredValidationResult {
   ok: boolean;
-  /** Mã loại ổn định để phản hồi vòng sau + offline lớp 1 đối chiếu. */
+  /** Mã loại cứng ổn định để phản hồi vòng sau + offline lớp 1 đối chiếu. */
   codes: string[];
+  /** Cảnh báo tiền kiểm đã nới (đăng ký 1.4): không tự loại, ghi audit. */
+  warnings: string[];
   rendered: string | null;
+  route?: Cl08Route;
+  domainId?: string;
+  variantId?: string;
+  insertedSentence?: string;
 }
+
+export type Cl08Route = "bank" | "domain_enum" | "advice";
 
 const norm = (s: string): string => (s ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
 const lower = (s: string): string => norm(s).toLowerCase();
@@ -129,10 +154,10 @@ export function buildStructuredClSchema(): Record<string, unknown> {
           type: "OBJECT",
           properties: {
             id: { type: "STRING" },
-            manifestation: { type: "STRING" },
+            domainId: { type: "STRING", enum: [...CL08_BANK_DOMAIN_IDS] },
             anchor: { type: "STRING" },
           },
-          required: ["id", "manifestation", "anchor"],
+          required: ["id", "domainId", "anchor"],
         },
       },
     },
@@ -202,12 +227,12 @@ export function parseStructuredClPayload(raw: string): StructuredParseResult {
     if (
       !isRecord(item) ||
       typeof item.id !== "string" ||
-      typeof item.manifestation !== "string" ||
+      typeof item.domainId !== "string" ||
       typeof item.anchor !== "string"
     ) {
       return { ok: false, code: "schema_shape", message: "manifestation item thiếu/sai kiểu trường" };
     }
-    manifestations.push({ id: item.id, manifestation: item.manifestation, anchor: item.anchor });
+    manifestations.push({ id: item.id, domainId: item.domainId, anchor: item.anchor });
   }
   return { ok: true, payload: { advice, manifestations } };
 }
@@ -259,22 +284,40 @@ const DOC_NOUNS: readonly string[] = [
   "văn bản", "hợp đồng", "hợp tác", "giấy tờ", "biên bản", "điều khoản",
 ];
 
-/** Miền văn bản/hợp đồng: xét cả câu gốc lẫn bản render (đăng ký mục 1.2). */
-export function isDocAdviceText(original: string, rendered: string, verb: string): boolean {
-  const union = original + " " + rendered;
-  if (hasPhrase(union, "biên bản")) return true;
-  const verbHit = DOC_VERBS.some((v) => v === verb || hasPhrase(union, v));
-  return verbHit && DOC_NOUNS.some((n) => hasPhrase(union, n));
+/**
+ * Miền văn bản/hợp đồng căn theo lint CL-03: chỉ xét câu render
+ * (CL-08-B đăng ký 1.4 + rà soát code: trigger hợp gốc+render loại oan
+ * khi render đã rời miền văn bản). Tham số original giữ tương thích gọi.
+ */
+export function isDocAdviceText(_original: string, rendered: string, verb: string): boolean {
+  if (hasPhrase(rendered, "biên bản")) return true;
+  const verbHit = DOC_VERBS.some((v) => v === verb || hasPhrase(rendered, v));
+  return verbHit && DOC_NOUNS.some((n) => hasPhrase(rendered, n));
+}
+
+/** Đếm mục DOC_CHECK có thật trong câu render như lint (dài trước, khử lồng). */
+export function countDocItemsInRendered(rendered: string): number {
+  const sorted = [...CL_DOC_CHECK_ITEMS].sort((a, b) => b.length - a.length);
+  let remainder = rendered;
+  let count = 0;
+  for (const item of sorted) {
+    const esc = item.normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    const re = new RegExp("(?<!\\p{L})" + esc + "(?!\\p{L})", "giu");
+    if (re.test(remainder)) {
+      count += 1;
+      remainder = remainder.replace(re, " ");
+    }
+  }
+  return count;
 }
 
 const HEALTH_KEYS: readonly string[] = [
   "sức khỏe", "giấc ngủ", "ngủ", "tập", "thói quen", "ăn uống",
 ];
 
-/** Miền sức khỏe/thói quen như clarity-gate CL-03. */
-export function isHealthAdviceText(original: string, rendered: string): boolean {
-  const union = original + " " + rendered;
-  return HEALTH_KEYS.some((k) => hasPhrase(union, k));
+/** Miền sức khỏe/thói quen căn theo lint CL-03: chỉ xét câu render. */
+export function isHealthAdviceText(_original: string, rendered: string): boolean {
+  return HEALTH_KEYS.some((k) => hasPhrase(rendered, k));
 }
 
 // ─── Milestone ─────────────────────────────────────────────────────────────
@@ -322,13 +365,41 @@ export function isValidMilestone(milestone: string): boolean {
 // ─── Bảo toàn token dự kiện structured ────────────────────────────────────
 
 /**
- * Bảo toàn token dự kiện của slot Khuyên structured: số gốc, hướng biến
- * chuyển và thẻ nguồn không được mất; số mới chỉ được xuất hiện trong
- * milestone (mốc khuyến nghị của hệ thống, ghi audit — đăng ký mục 1.2);
- * sao/cung/Hóa không được thêm mới. Token sao/cung của câu gốc được miễn
- * trừ phía mất vì object cấm token sao/cung (đăng ký mục 1.2) và dữ kiện
- * sao/cung nằm ở dòng Căn cứ của chương, không nằm trong slot hành động.
+ * Bảo toàn token dự kiện structured, tách lớp (CL-08-B đăng ký 1.4 + rà
+ * soát code mục 4): lớp cứng NUM/TAG/HUA/star-palace đa từ (thiếu/thừa;
+ * riêng sao/cung/Hóa của câu gốc miễn phía thiếu vì object cấm token
+ * sao/cung và dữ kiện nằm ở dòng Căn cứ — token MỚI vẫn bị chặn cứng).
+ * Token Trường Sinh một từ trùng đời sống (bệnh/suy/tử...) không thuộc
+ * lớp cứng. DIR bỏ khỏi lớp cứng: thiếu từ hướng được phép, thêm hướng
+ * chỉ bị chặn khi ngược hướng câu gốc. Số mới chỉ trong milestone
+ * (mốc khuyến nghị hệ thống, ghi audit) và mệnh đề ngân hàng CL-08-B
+ * (câu gốc giữ nguyên 100% nên không phát sinh token cứng mới).
  */
+const OPPOSITE_DIRECTION_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["tăng", "giảm"],
+  ["mở ra", "thu hẹp"],
+  ["mở", "thu hẹp"],
+  ["cải thiện", "xấu đi"],
+  ["thuận lợi", "bất lợi"],
+  ["ổn định", "biến động"],
+  ["rủi ro", "cơ hội"],
+  ["suy yếu", "phát triển"],
+  ["chậm lại", "nhanh hơn"],
+  ["cao hơn", "thấp hơn"],
+];
+
+function isHardFactKey(key: string): boolean {
+  if (key.startsWith("DIR:")) return false;
+  if (key.startsWith("STAR_PALACE:")) {
+    const token = key.slice("STAR_PALACE:".length).trim();
+    // Token nội tại của marker chính thức trùng nghề đời sống (bác sĩ)
+    // không tự loại bản sửa (rà soát code mục 3.1/4).
+    if (token === "bác sĩ") return false;
+    return token.split(/\s+/u).length >= 2;
+  }
+  return true;
+}
+
 export function structuredFactTokensPreserved(
   originalSentence: string,
   renderedSentence: string,
@@ -340,10 +411,25 @@ export function structuredFactTokensPreserved(
   const missing: string[] = [];
   const extra: string[] = [];
   for (const [key, count] of before.entries()) {
+    if (!isHardFactKey(key)) continue;
     if (key.startsWith("STAR_PALACE:") || key.startsWith("HUA:")) continue;
     if ((after.get(key) ?? 0) < count) missing.push(key);
   }
   for (const [key, count] of after.entries()) {
+    if (key.startsWith("DIR:")) {
+      const dir = key.slice(4);
+      const oppositeAdded = OPPOSITE_DIRECTION_PAIRS.some(([a, b]) => {
+        const [origSide, newSide] = dir === a ? [b, a] : dir === b ? [a, b] : [null, null];
+        return (
+          origSide !== null &&
+          (before.get("DIR:" + origSide) ?? 0) > 0 &&
+          (before.get("DIR:" + newSide) ?? 0) === 0
+        );
+      });
+      if (oppositeAdded) extra.push(key);
+      continue;
+    }
+    if (!isHardFactKey(key)) continue;
     const allowed =
       (before.get(key) ?? 0) + (key.startsWith("NUM:") ? (milestoneNums.get(key) ?? 0) : 0);
     if (count > allowed) extra.push(key);
@@ -397,17 +483,188 @@ export function renderStructuredAdvice(
 }
 
 /**
- * Render manifestation CL-08: giữ nguyên 100% câu gốc, chèn câu biểu hiện
- * declarative ngay sau (đăng ký mục 1.2/1.3).
+ * Render CL-08-B: giữ nguyên 100% câu gốc, chèn câu biểu hiện ngân hàng
+ * ngay sau trong cùng đoạn (đăng ký 1.2; cấm đẩy sang đoạn mới — splice
+ * tại biên câu đích ở pipeline bảo đảm điều này).
  */
 export function renderStructuredManifestation(
-  item: StructuredManifestationItem,
+  insertedSentence: string,
   target: StructuredTargetContext,
 ): string {
   const orig = norm(target.sentence);
   const origWithPeriod = /[.!?…]$/u.test(orig) ? orig : orig + ".";
-  const manifestation = capitalizeFirst(norm(item.manifestation).replace(/[.!?…]+$/u, ""));
-  return origWithPeriod + " Biểu hiện dễ thấy là " + manifestation.charAt(0).toLowerCase() + manifestation.slice(1) + ".";
+  return origWithPeriod + " " + norm(insertedSentence);
+}
+
+// ─── CL-08-B: xác định miền, phân tuyến, chọn biến thể ngân hàng ───────────
+
+const BANK_LINK_START_RE =
+  /^(?:điều này|việc này|năm này|giai đoạn này|chặng này|đương số)(?!\p{L})/iu;
+const BANK_SPECIFIC_EVENTS: readonly string[] = [
+  "mất ngủ", "tranh chấp", "chuyển việc", "nghỉ việc", "kết hôn",
+  "sinh con", "mua nhà", "bán nhà", "khám sức khỏe", "bệnh viện",
+  "bác sĩ", "mâu thuẫn", "hiểu lầm", "thị phi", "giấc ngủ",
+];
+
+/** Miền ngân hàng có trong câu (khớp dài nhất, bỏ đơn vị thời gian trần). */
+export function cl08DomainsInSentence(sentence: string): {
+  domainIds: string[];
+  nouns: string[];
+} {
+  const text = norm(sentence);
+  const nounToDomain = new Map<string, string>();
+  for (const d of CL08_BANK_DOMAINS) {
+    for (const n of d.nouns) nounToDomain.set(n, d.domainId);
+  }
+  const spans: Array<{ noun: string; start: number; end: number }> = [];
+  for (const noun of CL08_DOMAIN_NOUNS) {
+    if (CL08_BANK_TIME_NOUNS.includes(noun)) continue;
+    const esc = noun.normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    const re = new RegExp("(?<!\\p{L})" + esc + "(?!\\p{L})", "giu");
+    for (const m of text.matchAll(re)) {
+      spans.push({ noun, start: m.index, end: m.index + m[0].length });
+    }
+  }
+  spans.sort((a, b) => b.end - b.start - (a.end - a.start) || a.start - b.start);
+  const accepted: typeof spans = [];
+  for (const span of spans) {
+    if (accepted.some((a) => span.start < a.end && a.start < span.end)) continue;
+    accepted.push(span);
+  }
+  const domainIds = CL08_BANK_DOMAINS.map((d) => d.domainId).filter((id) =>
+    accepted.some((a) => nounToDomain.get(a.noun) === id),
+  );
+  return { domainIds, nouns: accepted.map((a) => a.noun) };
+}
+
+/** Biểu hiện quan sát được theo chính từ điển governing (marker/động từ+miền). */
+export function cl08HasManifestation(text: string): boolean {
+  if (CL08_MANIFESTATION_MARKERS.some((m) => hasPhrase(text, m))) return true;
+  for (const verb of CL08_MANIFESTATION_VERBS) {
+    const esc = verb.normalize("NFC").replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    const re = new RegExp("(?<!\\p{L})" + esc + "(?!\\p{L})", "iu");
+    const m = re.exec(text);
+    if (!m || m.index === undefined) continue;
+    if (verb === "lưu" && /^lưu\s+(?:ý|tâm|hóa|tuế|niên|năm)(?!\p{L})/iu.test(text.slice(m.index))) continue;
+    const after = text.slice(m.index + m[0].length).trim();
+    const window6 = after.split(/\s+/u).slice(0, 6).join(" ");
+    if (CL08_DOMAIN_NOUNS.some((n) => hasPhrase(window6, n))) return true;
+  }
+  return false;
+}
+
+/** Kiểm một mục ngân hàng theo đăng ký 1.2 (lớp 1 test từng mục). */
+export function validateCl08BankVariant(domainId: string, variant: string): string[] {
+  const codes: string[] = [];
+  const domain = CL08_BANK_DOMAINS.find((d) => d.domainId === domainId);
+  if (!domain) return ["bank_domain_unknown"];
+  const text = norm(variant);
+  if (!BANK_LINK_START_RE.test(text)) codes.push("bank_no_link");
+  const found = cl08DomainsInSentence(text);
+  if (!found.domainIds.includes(domainId)) codes.push("bank_no_domain");
+  if (found.domainIds.some((id) => id !== domainId)) codes.push("bank_cross_domain");
+  if (!cl08HasManifestation(text)) codes.push("bank_no_manifestation");
+  if (/\d/u.test(text)) codes.push("bank_digit");
+  if (/[;:]/u.test(text)) codes.push("bank_forbidden_chars");
+  if (CL_MODAL_VERBS.some((m) => hasPhrase(text, m))) codes.push("bank_modal");
+  if (CL08_DIRECTION_MARKERS.some((m) => hasPhrase(text, m))) codes.push("bank_direction");
+  if (BANK_SPECIFIC_EVENTS.some((e) => hasPhrase(text, e))) codes.push("bank_specific_event");
+  if (hasStarPalaceToken(text)) codes.push("bank_star_palace");
+  if (/Hóa\s+(?:Lộc|Quyền|Khoa|Kỵ)(?!\p{L})/iu.test(text)) codes.push("bank_hua");
+  if (/\d+\s*tuổi/iu.test(text)) codes.push("bank_age");
+  return codes;
+}
+
+/**
+ * Phân tuyến CL-08-B (đăng ký 1.2–1.3): bank khi chỉ trượt CL-08, đúng
+ * một miền, không ẩn dụ, không Khuyên/bullet; domain_enum khi thiếu miền
+ * mà có hướng; còn lại advice (đa miền/ẩn dụ/Khuyên/bullet/CL-03 hoặc
+ * luật khác đồng thời/thiếu hướng/horizon_10y — câu chèn ở ch.8 thành
+ * câu tư vấn CL-03 theo classifyAdvisorySentences, rà soát code 5.1).
+ */
+export function classifyCl08Route(target: StructuredTargetContext): Cl08Route {
+  if (!target.rules.includes("CL-08")) return "advice";
+  if (target.rules.some((r) => r !== "CL-08")) return "advice";
+  if (target.isConclusionLine || /^(?:Khuyên|Tóm lại):/iu.test(norm(target.sentence))) {
+    return "advice";
+  }
+  if (target.isBulletLine) return "advice";
+  if (target.sectionId === "horizon_10y") return "advice";
+  if (CL08_METAPHORS.some((m) => hasPhrase(target.sentence, m))) return "advice";
+  if ((target.reasons ?? []).some((r) => r.includes("Ẩn dụ"))) return "advice";
+  const { domainIds } = cl08DomainsInSentence(target.sentence);
+  if (domainIds.length === 1) return "bank";
+  if (domainIds.length >= 2) return "advice";
+  const hasDirection = CL08_DIRECTION_MARKERS.some((m) => hasPhrase(target.sentence, m));
+  return hasDirection ? "domain_enum" : "advice";
+}
+
+function fnv1a(text: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+/**
+ * Chọn biến thể xác định theo mã băm câu gốc + xoay chống trùng trong
+ * chương. QC tránh biến thể chứa «đương số» (classifyAdvisorySentences
+ * coi câu QC chứa đương số là câu tư vấn CL-03).
+ */
+export function chooseCl08BankVariant(
+  domainId: string,
+  sentence: string,
+  usedVariantIds: readonly string[],
+  sectionId?: string,
+): { variantId: string; insertedSentence: string } | null {
+  const domain = CL08_BANK_DOMAINS.find((d) => d.domainId === domainId);
+  if (!domain) return null;
+  const candidates = domain.variants
+    .map((insertedSentence, idx) => ({
+      variantId: domainId + "#" + idx,
+      insertedSentence,
+    }))
+    .filter(
+      (c) =>
+        sectionId !== "quick_conclusion" ||
+        !hasPhrase(c.insertedSentence, "đương số"),
+    );
+  if (candidates.length === 0) return null;
+  const start = fnv1a(norm(sentence).toLowerCase()) % candidates.length;
+  for (let k = 0; k < candidates.length; k += 1) {
+    const cand = candidates[(start + k) % candidates.length];
+    if (!usedVariantIds.includes(cand.variantId)) return cand;
+  }
+  return null;
+}
+
+/** Số câu chèn ngân hàng + biến thể đã dùng suy từ văn chương/mục hiện tại. */
+export function cl08BankStateInText(text: string): {
+  count: number;
+  usedVariantIds: string[];
+} {
+  const usedVariantIds: string[] = [];
+  let count = 0;
+  for (const domain of CL08_BANK_DOMAINS) {
+    domain.variants.forEach((variant, idx) => {
+      let from = 0;
+      for (;;) {
+        const at = text.indexOf(variant, from);
+        if (at < 0) break;
+        count += 1;
+        usedVariantIds.push(domain.domainId + "#" + idx);
+        from = at + variant.length;
+      }
+    });
+  }
+  return { count, usedVariantIds };
+}
+
+/** Tổng câu chèn ngân hàng trong toàn lá (trần 9, cổng live C-3). */
+export function countCl08BankInsertions(text: string): number {
+  return cl08BankStateInText(text).count;
 }
 
 // ─── Validate trường ───────────────────────────────────────────────────────
@@ -434,6 +691,7 @@ export function validateStructuredAdviceItem(
   target: StructuredTargetContext,
 ): StructuredValidationResult {
   const codes: string[] = [];
+  const warnings: string[] = [];
   const verb = norm(item.verb).toLowerCase();
   const object = norm(item.object);
   const milestone = norm(item.milestone);
@@ -443,18 +701,23 @@ export function validateStructuredAdviceItem(
     codes.push("verb_not_in_enum");
   }
 
-  // object: ≤8 từ, danh từ miền đời sống hoặc chữ số, không trừu tượng đứng
-  // một mình, cấm ;/./xuống dòng/hai chấm/tiền tố Khuyên/token sao-cung/
-  // năm 4 chữ số/tuổi/thẻ nguồn/modal/động từ thái độ đứng đầu.
+  // object: ≤8 từ; miền theo CL08_DOMAIN_NOUNS (66) + docItems + chữ số
+  // (rà soát code: 37 danh từ cũ loại oan chi tiêu/gia đình/quan hệ...).
+  // Thiếu miền/trừu tượng chỉ cảnh báo (đăng ký 1.4): lint CL-03 +
+  // readerProxyPass ở cổng cuối mới phân xử độ cụ thể. Cấm cứng giữ:
+  // ;/./xuống dòng/hai chấm/tiền tố Khuyên/token sao-cung/năm/tuổi/thẻ/
+  // modal/động từ thái độ đứng đầu (lỗi không render được/bịa dự kiện).
   if (!object) codes.push("object_empty");
   if (wordCount(object) > 8) codes.push("object_too_long");
   if (/[;.\n:]/u.test(item.object) || /^(?:Khuyên|Tóm lại)(?!\p{L})/iu.test(object)) {
     codes.push("object_forbidden_chars");
   }
   const objectHasDomain =
-    CL_LIFE_DOMAIN_NOUNS.some((n) => hasPhrase(object, n)) || /\d/u.test(object);
+    CL08_DOMAIN_NOUNS.some((n) => hasPhrase(object, n)) ||
+    CL_DOC_CHECK_ITEMS.some((n) => hasPhrase(object, n)) ||
+    /\d/u.test(object);
   if (object && !objectHasDomain) {
-    codes.push(
+    warnings.push(
       CL_ABSTRACT_NOUNS.some((n) => hasPhrase(object, n))
         ? "object_abstract"
         : "object_no_domain",
@@ -473,25 +736,26 @@ export function validateStructuredAdviceItem(
     codes.push("object_attitude_head");
   }
 
-  // milestone: số+đơn vị neo toàn chuỗi; cấm năm/tuổi (whitelist đã chặn,
-  // mã riêng để phản hồi rõ).
+  // milestone: số+đơn vị neo toàn chuỗi; cấm năm/tuổi.
   if (/\b\d{4}\b/u.test(milestone)) codes.push("milestone_year");
   else if (/\d+\s*tuổi/iu.test(milestone)) codes.push("milestone_age");
   else if (!isValidMilestone(milestone)) codes.push("milestone_no_number");
 
-  if (!anchorOk(item.anchor, target)) codes.push("anchor_mismatch");
+  // anchor advice không vào câu render, không chống bịa được gì: bỏ cổng
+  // cứng, giữ cảnh báo audit (rà soát code mục 4; đăng ký 1.4).
+  if (!anchorOk(item.anchor, target)) warnings.push("anchor_mismatch");
 
   if (item.polarity !== detectAdvicePolarity(target.sentence)) {
     codes.push("polarity_mismatch");
   }
 
-  // condition: bắt buộc giữ khi gốc có vế khi/nếu/trước khi, rỗng khi gốc
-  // không có; render cuối câu, trần từ tính cả condition ở dưới.
+  // condition: bỏ vế điều kiện gốc là đảo nghĩa (cứng). Condition thêm
+  // khi gốc không có: nhận khi neo được vào câu gốc/ngữ cảnh đoạn
+  // (≥1/2 từ nội dung) hoặc là vế trình tự của chính hành động
+  // (trước khi ký/gửi/nộp...), trần 12 từ; bịa không neo vẫn loại.
   const origCondition = extractConditionClause(target.sentence);
   if (origCondition && !condition) {
     codes.push("condition_missing");
-  } else if (!origCondition && condition) {
-    codes.push("condition_unexpected");
   } else if (condition) {
     if (!CONDITION_MARKER_RE.test(condition) || condition.search(CONDITION_MARKER_RE) > 0) {
       codes.push("condition_invalid");
@@ -499,18 +763,36 @@ export function validateStructuredAdviceItem(
     if (/[;.\n:]/u.test(item.condition) || wordCount(condition) > 12) {
       codes.push("condition_invalid");
     }
+    if (hasStarPalaceToken(condition)) codes.push("condition_star_palace");
+    if (/\b\d{4}\b/u.test(condition) && !target.sentence.includes(condition.match(/\b\d{4}\b/u)?.[0] ?? "")) {
+      codes.push("condition_year");
+    }
+    if (/\d+\s*tuổi/iu.test(condition)) codes.push("condition_age");
     const markerWords = new Set(["khi", "nếu", "trước", "sau", "trừ", "miễn", "là"]);
     const contentWords = wordsOf(condition.toLowerCase()).filter((w) => !markerWords.has(w));
-    const origLower = lower(target.sentence);
-    const overlap = contentWords.filter((w) => origLower.includes(w)).length;
-    if (contentWords.length > 0 && overlap < Math.ceil(contentWords.length / 2)) {
-      codes.push("condition_invalid");
+    const anchorText = lower(target.sentence + " " + (target.context ?? ""));
+    const overlap = contentWords.filter((w) => anchorText.includes(w)).length;
+    const anchored =
+      contentWords.length === 0 || overlap >= Math.ceil(contentWords.length / 2);
+    const sequenceClause =
+      /^(?:trước khi|sau khi)\s+(?:ký|ký kết|gửi|nộp|thanh toán|chốt|hẹn|đặt|soạn|kiểm tra|rà soát|soát)(?!\p{L})/iu.test(condition);
+    if (origCondition) {
+      const origLower = lower(target.sentence);
+      const origOverlap = contentWords.filter((w) => origLower.includes(w)).length;
+      if (contentWords.length > 0 && origOverlap < Math.ceil(contentWords.length / 2)) {
+        codes.push("condition_invalid");
+      }
+    } else if (anchored || sequenceClause) {
+      warnings.push("condition_unexpected_anchored");
+    } else {
+      codes.push("condition_unexpected");
     }
   }
 
   const rendered = codes.length === 0 ? renderStructuredAdvice(item, target) : null;
   if (rendered) {
-    // Trần từ tính cả condition: kết luận ≤20, thân mệnh đề ≤25/tổng ≤35.
+    // Cổng nhận cuối (đăng ký 1.4, cứng không nới): trần từ, docItems/
+    // health trên câu render, bảo toàn token, proxy, lint governing.
     const body = rendered.replace(/^(?:Khuyên|Tóm lại):\s*/iu, "");
     if (target.isConclusionLine) {
       if (wordCount(rendered) > 20) codes.push("rendered_too_long");
@@ -522,19 +804,16 @@ export function validateStructuredAdviceItem(
     }
     if (rendered.includes(";")) codes.push("rendered_semicolon");
 
-    // docItems: miền văn bản/hợp đồng bắt buộc ≥2 mục thuộc từ điển và phải
-    // xuất hiện thật trong câu render (lint CL-03 đếm trên câu).
     const docItems = item.docItems.map((d) => norm(d).toLowerCase());
     if (docItems.some((d) => !CL_DOC_CHECK_ITEMS.some((c) => c.toLowerCase() === d))) {
-      codes.push("doc_item_unknown");
+      warnings.push("doc_item_unknown");
     }
-    if (isDocAdviceText(target.sentence, rendered, verb)) {
-      const distinct = new Set(docItems);
-      const inRender = [...distinct].filter((d) => hasPhrase(rendered, d));
-      if (distinct.size < 2 || inRender.length < 2) codes.push("doc_items_required");
+    if (
+      isDocAdviceText(target.sentence, rendered, verb) &&
+      countDocItemsInRendered(rendered) < 2
+    ) {
+      codes.push("doc_items_required");
     }
-
-    // Sức khỏe: milestone/câu render phải khớp thời lượng từ điển.
     if (
       isHealthAdviceText(target.sentence, rendered) &&
       !CL_HEALTH_DURATION_RE.test(rendered)
@@ -555,76 +834,119 @@ export function validateStructuredAdviceItem(
   return {
     ok: codes.length === 0,
     codes: [...new Set(codes)],
+    warnings: [...new Set(warnings)],
     rendered: codes.length === 0 ? rendered : null,
+    route: "advice",
   };
 }
 
-const MANIFESTATION_LINK_RE =
-  /(?<!\p{L})(?:điều này|việc này|mặt này|năm này|giai đoạn này|chặng này|đương số)(?!\p{L})/iu;
+export interface ManifestationValidateOptions {
+  /** Mọi target trong lượt (anchor thiếu miền phải khớp duy nhất một câu). */
+  allTargets?: ReadonlyArray<StructuredTargetContext>;
+  bankInsertionsInChapter?: number;
+  usedBankVariantIds?: readonly string[];
+}
 
-export function validateStructuredManifestationItem(
-  item: StructuredManifestationItem,
+function bankRenderResult(
   target: StructuredTargetContext,
+  route: Cl08Route,
+  domainId: string,
+  options?: ManifestationValidateOptions,
 ): StructuredValidationResult {
+  const count =
+    options?.bankInsertionsInChapter ?? target.bankInsertionsInChapter ?? 0;
+  if (count >= CL08_BANK_MAX_PER_CHAPTER) {
+    return {
+      ok: false,
+      codes: ["bank_cap_exceeded"],
+      warnings: [],
+      rendered: null,
+      route,
+      domainId,
+    };
+  }
+  const used = options?.usedBankVariantIds ?? target.usedBankVariantIds ?? [];
+  const chosen = chooseCl08BankVariant(domainId, target.sentence, used, target.sectionId);
+  if (!chosen) {
+    return {
+      ok: false,
+      codes: ["bank_variant_exhausted"],
+      warnings: [],
+      rendered: null,
+      route,
+      domainId,
+    };
+  }
+  const rendered = renderStructuredManifestation(chosen.insertedSentence, target);
   const codes: string[] = [];
-  const manifestation = norm(item.manifestation).replace(/[.!?…]+$/u, "");
-
-  if (!manifestation) codes.push("manifestation_empty");
-  if (wordCount(manifestation) > 35) codes.push("manifestation_too_long");
-  if (/[;\n:]/u.test(item.manifestation) || /\.\s/u.test(manifestation)) {
-    codes.push("manifestation_forbidden_chars");
-  }
-  if (!CL08_DOMAIN_NOUNS.some((n) => hasPhrase(manifestation, n))) {
-    codes.push("manifestation_no_domain");
-  }
-  const hasMarker = CL08_MANIFESTATION_MARKERS.some((m) => hasPhrase(manifestation, m));
-  const hasManifestVerb = CL08_MANIFESTATION_VERBS.some((verb) => {
-    const re = new RegExp(
-      "(?<!\\p{L})" + verb.replace(/\s+/g, "\\s+") + "(?!\\p{L})",
-      "iu",
-    );
-    const m = re.exec(manifestation);
-    if (!m || m.index === undefined) return false;
-    const after = manifestation.slice(m.index + m[0].length).trim();
-    const window6 = after.split(/\s+/u).slice(0, 6).join(" ");
-    return CL08_DOMAIN_NOUNS.some((n) => hasPhrase(window6, n));
-  });
-  if (!hasMarker && !hasManifestVerb) codes.push("manifestation_no_marker");
-  if (CL_MODAL_VERBS.some((m) => hasPhrase(manifestation, m))) {
-    codes.push("manifestation_modal");
-  }
-  if (!anchorOk(item.anchor, target)) codes.push("anchor_mismatch");
-
-  // Gắn rõ với câu gốc như luật câu kề CL-08: chung miền hoặc đại từ liên kết.
-  const origDomains = new Set(
-    CL08_DOMAIN_NOUNS.filter((n) => hasPhrase(target.sentence, n)),
-  );
-  const linked =
-    MANIFESTATION_LINK_RE.test(manifestation) ||
-    CL08_DOMAIN_NOUNS.some((n) => origDomains.has(n) && hasPhrase(manifestation, n));
-  if (!linked) codes.push("manifestation_not_linked");
-
-  // Cấm token dự kiện mới trong câu biểu hiện (số/sao/cung/Hóa/hướng/thẻ).
-  const origTokens = extractClFactTokens(target.sentence);
-  const manTokens = extractClFactTokens(manifestation);
-  for (const [key, count] of manTokens.entries()) {
-    if (count > (origTokens.get(key) ?? 0)) {
-      codes.push("manifestation_new_fact_token");
-      break;
-    }
-  }
-
-  const rendered = codes.length === 0 ? renderStructuredManifestation(item, target) : null;
-  if (rendered) {
-    const lint = lintClarity(rendered, { sectionId: target.sectionId });
-    for (const v of lint.violations) codes.push("lint_" + v.rule);
-  }
-
+  const fact = structuredFactTokensPreserved(target.sentence, rendered, "");
+  if (!fact.ok) codes.push("fact_token_mismatch");
+  const lint = lintClarity(rendered, { sectionId: target.sectionId });
+  for (const v of lint.violations) codes.push("lint_" + v.rule);
   return {
     ok: codes.length === 0,
     codes: [...new Set(codes)],
+    warnings: [],
     rendered: codes.length === 0 ? rendered : null,
+    route,
+    domainId,
+    variantId: chosen.variantId,
+    insertedSentence: chosen.insertedSentence,
   };
+}
+
+/**
+ * CL-08-B manifestation: tuyến bank bỏ qua item model (0 lượt LLM, hệ
+ * thống xác định miền); tuyến domain_enum chỉ nhận {domainId, anchor}
+ * với domainId enum đóng, anchor 1–3 từ nguyên văn khớp duy nhất câu
+ * đích, miền khớp ngữ cảnh chương. Văn biểu hiện tự do của model bị bỏ.
+ */
+export function validateStructuredManifestationItem(
+  item: StructuredManifestationItem | null,
+  target: StructuredTargetContext,
+  options?: ManifestationValidateOptions,
+): StructuredValidationResult {
+  const route = classifyCl08Route(target);
+  if (route === "advice") {
+    return { ok: false, codes: ["wrong_slot"], warnings: [], rendered: null, route };
+  }
+  if (route === "bank") {
+    const { domainIds } = cl08DomainsInSentence(target.sentence);
+    return bankRenderResult(target, route, domainIds[0], options);
+  }
+  // domain_enum: thiếu miền, model chọn miền.
+  if (!item) {
+    return { ok: false, codes: ["item_missing"], warnings: [], rendered: null, route };
+  }
+  const codes: string[] = [];
+  if (!CL08_BANK_DOMAIN_IDS.includes(item.domainId)) codes.push("domain_id_unknown");
+  const anchor = norm(item.anchor);
+  if (wordCount(anchor) < 1 || wordCount(anchor) > 3 || !hasPhrase(target.sentence, anchor)) {
+    codes.push("anchor_mismatch");
+  } else if (options?.allTargets && options.allTargets.length > 0) {
+    const matching = options.allTargets.filter((t) => hasPhrase(t.sentence, anchor));
+    if (matching.length !== 1 || matching[0].id !== target.id) {
+      codes.push("anchor_not_unique");
+    }
+  }
+  if (codes.length === 0 && target.context) {
+    const contextOnly = target.context.replace(target.sentence, " ");
+    const contextDomains = cl08DomainsInSentence(contextOnly).domainIds;
+    if (contextDomains.length > 0 && !contextDomains.includes(item.domainId)) {
+      codes.push("domain_context_mismatch");
+    }
+  }
+  if (codes.length > 0) {
+    return {
+      ok: false,
+      codes: [...new Set(codes)],
+      warnings: [],
+      rendered: null,
+      route,
+      domainId: item.domainId,
+    };
+  }
+  return bankRenderResult(target, route, item.domainId, options);
 }
 
 // ─── Prompt ────────────────────────────────────────────────────────────────
@@ -638,9 +960,16 @@ function samplePoolForSection(sectionId?: string): readonly string[] {
   return DOMAIN_SAMPLE_SENTENCES.chapter_overview;
 }
 
-/** Câu đích đi slot manifestation khi chỉ trượt CL-08; còn lại đi advice. */
+/** @deprecated CL-08-B phân tuyến bằng classifyCl08Route theo target. */
 export function isManifestationTarget(rules: readonly string[]): boolean {
   return rules.includes("CL-08") && !rules.includes("CL-03");
+}
+
+/** Target cần lượt LLM: advice + thiếu miền enum; bank tốn 0 lượt. */
+export function structuredTargetsNeedingModel(
+  targets: ReadonlyArray<StructuredTargetContext>,
+): StructuredTargetContext[] {
+  return targets.filter((t) => classifyCl08Route(t) !== "bank");
 }
 
 export function buildStructuredClPrompt(params: {
@@ -649,8 +978,10 @@ export function buildStructuredClPrompt(params: {
   targets: ReadonlyArray<StructuredTargetContext & { reasons?: readonly string[] }>;
   feedback?: readonly string[];
 }): string {
-  const adviceTargets = params.targets.filter((t) => !isManifestationTarget(t.rules));
-  const manifestationTargets = params.targets.filter((t) => isManifestationTarget(t.rules));
+  const adviceTargets = params.targets.filter((t) => classifyCl08Route(t) === "advice");
+  const manifestationTargets = params.targets.filter(
+    (t) => classifyCl08Route(t) === "domain_enum",
+  );
   const targetLine = (t: StructuredTargetContext & { reasons?: readonly string[] }): string => {
     const nums = [...new Set(t.sentence.match(/\d+(?:[.,]\d+)?/g) ?? [])];
     return "[" + t.id + "] (" + t.rules.join("+") +
@@ -666,11 +997,11 @@ export function buildStructuredClPrompt(params: {
     "",
     "[ADVICE — mỗi câu đích một item {id, verb, object, milestone, anchor, polarity, condition, docItems}]:",
     "- verb: chọn đúng một động từ trong enum schema (động từ hành vi cụ thể).",
-    "- object: cụm tân ngữ tối đa 8 từ, chứa danh từ miền đời sống (tiền, quỹ, hợp đồng, giấy tờ, lịch, người thân, công việc, sức khỏe, giấc ngủ, tài khoản, hóa đơn, sổ sách, nhà cửa, đất đai, lương, nợ, thuế, bảo hiểm, biên bản, chữ ký, hạn chót, đối tác, đồng nghiệp, dự án...) hoặc chữ số của câu gốc; cấm danh từ trừu tượng đứng một mình (kỷ luật, hòa khí, cân bằng, tâm tĩnh, nội lực, nhịp sống, sự ổn định, tâm lý, tinh thần, bình an, nền tảng), cấm dấu chấm phẩy/chấm/hai chấm/xuống dòng, cấm tiền tố Khuyên, cấm tên sao/cung, cấm năm 4 chữ số và số kèm tuổi, cấm động từ thái độ (duy trì/theo dõi/lưu ý/chú ý/phân biệt/cân nhắc/chuẩn bị/giữ). Số mới chỉ đặt ở milestone, không đặt ở object.",
+    "- object: cụm tân ngữ tối đa 8 từ, chứa danh từ miền đời sống (tiền, quỹ, hợp đồng, giấy tờ, lịch, người thân, công việc, sức khỏe, giấc ngủ, tài khoản, hóa đơn, sổ sách, nhà cửa, đất đai, lương, nợ, thuế, bảo hiểm, biên bản, chữ ký, hạn chót, đối tác, đồng nghiệp, dự án, chi tiêu, thu nhập, gia đình, quan hệ, tài chính, dòng tiền, hôn nhân, đầu tư, hợp tác...) hoặc chữ số của câu gốc; cấm danh từ trừu tượng đứng một mình (kỷ luật, hòa khí, cân bằng, tâm tĩnh, nội lực, nhịp sống, sự ổn định, tâm lý, tinh thần, bình an, nền tảng), cấm dấu chấm phẩy/chấm/hai chấm/xuống dòng, cấm tiền tố Khuyên, cấm tên sao/cung, cấm năm 4 chữ số và số kèm tuổi, cấm động từ thái độ (duy trì/theo dõi/lưu ý/chú ý/phân biệt/cân nhắc/chuẩn bị/giữ). Số mới chỉ đặt ở milestone, không đặt ở object.",
     "- milestone: mốc số+đơn vị neo toàn chuỗi, ví dụ «15 phút mỗi tuần», «trong 24 giờ», «trước 3 ngày», «trước ngày 15 hàng tháng», «3 lần mỗi tuần», «20 phút mỗi ngày», «6 tháng một lần», «trong 7 ngày», «trước 17 giờ mỗi ngày», «trước 1 ngày». Cấm mốc không số kiểu định kỳ/thường xuyên/đều đặn, cấm năm 4 chữ số và số kèm tuổi. Giữ nguyên số của câu gốc (ở object/milestone/condition) và hướng biến chuyển nếu có.",
     "- anchor: ĐÚNG 2 từ liên tiếp sao chép nguyên văn từ câu đích (tối đa 3 từ, TUYỆT ĐỐI không chép cả câu, không thêm từ ngoài câu đích). Ví dụ câu đích chứa «người thân» thì anchor là «người thân».",
     "- polarity: \"negative\" khi câu gốc cấm/tránh/không làm hành động, ngược lại \"affirmative\"; không đảo nghĩa phủ định.",
-    "- condition: giữ nguyên vế khi/nếu/trước khi của câu gốc (bắt đầu bằng khi/nếu/trước khi/sau khi, tối đa 12 từ, dùng từ của câu gốc); câu gốc không có vế điều kiện thì để chuỗi rỗng.",
+    "- condition: giữ nguyên vế khi/nếu/trước khi của câu gốc (bắt đầu bằng khi/nếu/trước khi/sau khi, tối đa 12 từ, dùng từ của câu gốc); câu gốc không có vế điều kiện thì để chuỗi rỗng, trừ vế trình tự neo vào chính hành động (trước khi ký/gửi/nộp) hoặc vế neo rõ vào từ của câu gốc/ngữ cảnh.",
     "- docItems: miền văn bản/hợp đồng/giấy tờ/biên bản bắt buộc ít nhất 2 mục trong enum (số tiền, hạn chót, điều kiện rút lui, người ký, chữ ký, trách nhiệm, mốc, số lượng, giá, người liên quan...) và các mục đó phải xuất hiện trong object/milestone/condition; miền khác để mảng rỗng hoặc mục thật xuất hiện.",
     "- Miền sức khỏe/giấc ngủ/tập luyện: milestone phải là thời lượng/tần suất có số (phút/giờ/ngày/tuần/tháng/lần).",
     "- Trần từ tính cả condition: dòng kết luận tối đa 20 từ; thân chương mệnh đề đầu tối đa 25 từ, tổng câu tối đa 35 từ. Một hành động, một đối tượng, một mốc; cấm chấm phẩy nối hai hành động.",
@@ -680,12 +1011,13 @@ export function buildStructuredClPrompt(params: {
     ...(manifestationTargets.length > 0
       ? [
           "",
-          "[MANIFESTATION CL-08 — mỗi câu đích một item {id, manifestation, anchor}]:",
-          "- Hệ thống giữ nguyên 100% câu gốc và chèn câu biểu hiện của bạn ngay sau. manifestation là một câu declarative quan sát được: chứa danh từ miền đời sống (công việc, tài chính, gia đình, quan hệ, sức khỏe, chi tiêu, thu nhập, dòng tiền, hợp đồng, giấy tờ, nhà cửa, đất đai, giấc ngủ, quỹ, nợ, lương, thuế, bảo hiểm...) và biểu hiện cụ thể (khoản chi, dòng tiền, quỹ dự phòng, bất đồng, gắn kết, hiểu lầm, mất ngủ, khám sức khỏe, giấy tờ, hợp đồng, sổ sách, hóa đơn, tài khoản, biên bản, chữ ký, bệnh viện, bác sĩ, giấc ngủ, chuyển việc, mâu thuẫn, tranh chấp, tiền vào, tiền ra...) hoặc động từ hành vi kèm đối tượng miền.",
-          "- manifestation PHẢI chứa một cụm biểu hiện trong thực đơn: " + CL08_MANIFESTATION_MARKERS.slice(0, 24).join(", ") + ". Cấm modal tư vấn (nên/cần/hãy/đừng/tránh/phải/khuyến nghị), TUYỆT ĐỐI không dùng chữ số nào trong manifestation, cấm từ hướng/dự báo (tăng, giảm, mở ra, thu hẹp, cải thiện, xấu đi, thuận lợi, bất lợi, rủi ro, cơ hội, áp lực, biến động, ổn định, suy yếu, phát triển, chậm lại, nhanh hơn, cao hơn, thấp hơn), manifestation bắt đầu bằng «đương số», cấm sao/cung/năm/tuổi/dự kiện mới không có trong câu gốc, cấm dấu chấm phẩy/hai chấm. Gắn rõ với câu gốc bằng chung miền đời sống hoặc «đương số/điều này/năm này/giai đoạn này». Tối đa 35 từ.",
-          "- anchor: ĐÚNG 2 từ liên tiếp sao chép nguyên văn từ câu đích (tối đa 3 từ, không chép cả câu).",
+          "[THIẾU MIỀN CL-08-B — mỗi câu đích một item {id, domainId, anchor}]:",
+          "- Câu đích có hướng biến chuyển nhưng thiếu miền đời sống. Bạn KHÔNG viết câu biểu hiện: hệ thống giữ nguyên 100% câu gốc và tự chèn câu biểu hiện xác định theo miền bạn chọn. Chỉ chọn domainId đúng một miền khớp ngữ cảnh đoạn kề trong enum: " +
+            CL08_BANK_DOMAINS.map((d) => d.domainId + " (" + d.label + ")").join(", ") +
+            ". Miền mơ hồ/không khớp ngữ cảnh thì vẫn chọn miền gần nhất theo ngữ cảnh, tuyệt đối không bịa miền ngoài enum.",
+          "- anchor: 1–3 từ liên tiếp sao chép nguyên văn từ câu đích, chỉ xuất hiện ở đúng câu đích đó trong danh sách (không chép cả câu, không thêm từ ngoài câu đích).",
           "",
-          "[CÂU ĐÍCH MANIFESTATION]:",
+          "[CÂU ĐÍCH THIẾU MIỀN]:",
           ...manifestationTargets.map(targetLine),
         ]
       : []),
@@ -700,20 +1032,31 @@ export function buildStructuredClPrompt(params: {
 export interface StructuredResolution {
   id: string;
   kind: "advice" | "manifestation";
+  route: Cl08Route;
   ok: boolean;
   codes: string[];
+  warnings: string[];
   rendered: string | null;
   item: StructuredAdviceItem | StructuredManifestationItem | null;
+  domainId?: string;
+  variantId?: string;
+  insertedSentence?: string;
 }
 
 /**
- * Đối chiếu payload với danh sách target: item thiếu/trùng ID/sai slot bị
- * loại đúng mã; item đạt trả câu render xác định để pipeline nhận kiểm tiếp
- * trên toàn văn. Điều phối replay lớp 2 gọi hàm này + ghép chương + lint.
+ * Đối chiếu payload với target theo tuyến CL-08-B: bank render xác định
+ * không cần item model (0 lượt LLM), domain_enum nhận {domainId, anchor},
+ * advice nhận slot Khuyên. Trần 3 chèn/chương + chống trùng biến thể
+ * tính tuần tự trong lượt trên trạng thái ngân hàng đầu vào. Item
+ * thiếu/trùng/sai slot loại đúng mã; cảnh báo tiền kiểm ghi audit.
  */
 export function resolveStructuredPayload(
   payload: StructuredClPayload,
   targets: ReadonlyArray<StructuredTargetContext>,
+  options?: {
+    bankInsertionsInChapter?: number;
+    usedBankVariantIds?: readonly string[];
+  },
 ): StructuredResolution[] {
   const adviceById = new Map<string, StructuredAdviceItem[]>();
   for (const item of payload.advice) {
@@ -727,8 +1070,40 @@ export function resolveStructuredPayload(
     list.push(item);
     manifestationById.set(item.id, list);
   }
-  return targets.map((target) => {
-    const kind = isManifestationTarget(target.rules) ? "manifestation" : "advice";
+  let bankCount =
+    options?.bankInsertionsInChapter ?? targets[0]?.bankInsertionsInChapter ?? 0;
+  const usedVariants: string[] = [
+    ...(options?.usedBankVariantIds ?? targets[0]?.usedBankVariantIds ?? []),
+  ];
+  const out: StructuredResolution[] = [];
+  for (const target of targets) {
+    const route = classifyCl08Route(target);
+    const kind = route === "advice" ? "advice" : "manifestation";
+    if (route === "bank") {
+      const result = validateStructuredManifestationItem(null, target, {
+        allTargets: targets,
+        bankInsertionsInChapter: bankCount,
+        usedBankVariantIds: usedVariants,
+      });
+      if (result.ok && result.variantId) {
+        bankCount += 1;
+        usedVariants.push(result.variantId);
+      }
+      out.push({
+        id: target.id,
+        kind,
+        route,
+        ok: result.ok,
+        codes: result.codes,
+        warnings: result.warnings,
+        rendered: result.rendered,
+        item: null,
+        domainId: result.domainId,
+        variantId: result.variantId,
+        insertedSentence: result.insertedSentence,
+      });
+      continue;
+    }
     const items =
       kind === "manifestation"
         ? manifestationById.get(target.id) ?? []
@@ -738,32 +1113,59 @@ export function resolveStructuredPayload(
         ? (adviceById.get(target.id) ?? []).length > 0
         : (manifestationById.get(target.id) ?? []).length > 0;
     if (items.length === 0) {
-      return {
+      out.push({
         id: target.id,
         kind,
+        route,
         ok: false,
         codes: [wrongSlot ? "wrong_slot" : "item_missing"],
+        warnings: [],
         rendered: null,
         item: null,
-      };
+      });
+      continue;
     }
     if (items.length > 1) {
-      return {
+      out.push({
         id: target.id,
         kind,
+        route,
         ok: false,
         codes: ["item_duplicate"],
+        warnings: [],
         rendered: null,
         item: items[0],
-      };
+      });
+      continue;
     }
     const item = items[0];
     const result =
       kind === "manifestation"
-        ? validateStructuredManifestationItem(item as StructuredManifestationItem, target)
+        ? validateStructuredManifestationItem(item as StructuredManifestationItem, target, {
+            allTargets: targets,
+            bankInsertionsInChapter: bankCount,
+            usedBankVariantIds: usedVariants,
+          })
         : validateStructuredAdviceItem(item as StructuredAdviceItem, target);
-    return { id: target.id, kind, ok: result.ok, codes: result.codes, rendered: result.rendered, item };
-  });
+    if (result.ok && result.variantId) {
+      bankCount += 1;
+      usedVariants.push(result.variantId);
+    }
+    out.push({
+      id: target.id,
+      kind,
+      route,
+      ok: result.ok,
+      codes: result.codes,
+      warnings: result.warnings,
+      rendered: result.rendered,
+      item,
+      domainId: result.domainId,
+      variantId: result.variantId,
+      insertedSentence: result.insertedSentence,
+    });
+  }
+  return out;
 }
 
 const STRUCTURED_CODE_FEEDBACK: Record<string, string> = {
@@ -771,7 +1173,7 @@ const STRUCTURED_CODE_FEEDBACK: Record<string, string> = {
   schema_shape: "JSON sai dạng schema — đủ advice/manifestations và mọi trường bắt buộc",
   item_missing: "thiếu item cho ID này — trả đủ item mọi câu đích",
   item_duplicate: "trùng item cho ID này — mỗi ID đúng một item",
-  wrong_slot: "sai slot — câu CL-08 thuần đi manifestations, câu còn lại đi advice",
+  wrong_slot: "sai slot — câu thiếu miền CL-08 đi manifestations {domainId, anchor}, câu còn lại đi advice",
   verb_not_in_enum: "verb ngoài enum — chọn động từ hành vi trong enum schema",
   object_empty: "object rỗng — cụm tân ngữ cụ thể tối đa 8 từ",
   object_too_long: "object quá 8 từ — rút cụm tân ngữ",
@@ -790,23 +1192,23 @@ const STRUCTURED_CODE_FEEDBACK: Record<string, string> = {
   anchor_mismatch: "anchor sai — anchor ĐÚNG 2 từ liên tiếp sao chép nguyên văn từ câu đích, tối đa 3 từ, không chép cả câu",
   polarity_mismatch: "polarity đảo nghĩa câu gốc — negative khi gốc cấm/tránh/không, ngược lại affirmative",
   condition_missing: "thiếu condition — giữ vế khi/nếu/trước khi của câu gốc",
-  condition_unexpected: "condition thừa — câu gốc không có vế điều kiện thì để rỗng",
+  condition_unexpected: "condition bịa không neo — để rỗng hoặc neo vào từ câu gốc/ngữ cảnh, hoặc vế trình tự trước khi ký/gửi/nộp",
   condition_invalid: "condition sai dạng — bắt đầu khi/nếu/trước khi, tối đa 12 từ của câu gốc",
   doc_items_required: "miền văn bản thiếu docItems — ít nhất 2 mục và xuất hiện trong object/milestone/condition",
   doc_item_unknown: "docItems ngoài enum — chọn mục trong enum schema",
   health_duration_missing: "sức khỏe thiếu thời lượng — milestone phút/giờ/ngày/tuần/tháng/lần có số",
-  fact_token_mismatch: "lệch token dự kiện — giữ số/hướng/thẻ nguồn của câu gốc, số mới chỉ ở milestone",
+  fact_token_mismatch: "lệch token dự kiện — giữ số/thẻ nguồn của câu gốc, cấm sao/cung/Hóa/năm/tuổi mới và hướng ngược câu gốc, số mới chỉ ở milestone",
   proxy_failed: "câu render trượt proxy — động từ hành vi + tân ngữ đời sống + mốc số/đơn vị, mệnh đề đầu ngắn",
   rendered_too_long: "câu render quá trần từ — rút object/condition",
   rendered_semicolon: "câu render còn chấm phẩy — một hành động duy nhất",
-  manifestation_empty: "manifestation rỗng — một câu biểu hiện declarative",
-  manifestation_too_long: "manifestation quá 35 từ — rút ngắn",
-  manifestation_forbidden_chars: "manifestation chứa dấu cấm — một câu, không chấm phẩy/hai chấm",
-  manifestation_no_domain: "manifestation thiếu danh từ miền đời sống",
-  manifestation_no_marker: "manifestation thiếu biểu hiện quan sát được — sự kiện/đối tượng cụ thể",
-  manifestation_modal: "manifestation chứa modal tư vấn — câu declarative, bỏ nên/cần/hãy/đừng/tránh/phải",
-  manifestation_not_linked: "manifestation chưa gắn câu gốc — chung miền đời sống hoặc đương số/điều này/năm này",
-  manifestation_new_fact_token: "manifestation thêm dự kiện mới — bỏ số/sao/cung/hướng không có trong câu gốc",
+  domain_id_unknown: "domainId ngoài enum — chọn đúng một miền trong enum schema (cong_viec/tai_chinh/quan_he/suc_khoe/gia_dinh/nha_dat/van_ban)",
+  anchor_not_unique: "anchor khớp nhiều câu đích — chọn 1–3 từ nguyên văn chỉ xuất hiện ở đúng câu đích này",
+  domain_context_mismatch: "miền không khớp ngữ cảnh đoạn — chọn domainId theo miền đời sống trong ngữ cảnh kề, không đoán miền",
+  bank_cap_exceeded: "vượt trần 3 câu chèn ngân hàng/chương — item dư trượt vòng, không bỏ qua âm thầm",
+  bank_variant_exhausted: "hết biến thể ngân hàng chưa dùng trong chương — item trượt vòng",
+  condition_star_palace: "condition chứa tên sao/cung — chỉ điều kiện đời sống",
+  condition_year: "condition chứa năm mới — bỏ năm khỏi condition",
+  condition_age: "condition chứa số kèm tuổi — bỏ tuổi khỏi condition",
 };
 
 /** Phản hồi theo ID cho vòng rewrite sau, từ mã loại structured. */
@@ -824,6 +1226,11 @@ export function structuredTargetFromClTarget(
   target: ClRewriteTarget,
   context: string,
   sectionId?: string,
+  extra?: {
+    isBulletLine?: boolean;
+    bankInsertionsInChapter?: number;
+    usedBankVariantIds?: readonly string[];
+  },
 ): StructuredTargetContext & { reasons: readonly string[] } {
   return {
     id: target.id,
@@ -833,5 +1240,26 @@ export function structuredTargetFromClTarget(
     isConclusionLine: target.isConclusionLine,
     context,
     sectionId,
+    isBulletLine: extra?.isBulletLine,
+    bankInsertionsInChapter: extra?.bankInsertionsInChapter,
+    usedBankVariantIds: extra?.usedBankVariantIds,
   };
+}
+
+/** Câu đích có nằm trên dòng bullet/đánh số danh sách trong văn không. */
+export function targetIsBulletLine(
+  text: string,
+  sentence: string,
+  occurrenceIndex: number,
+): boolean {
+  let from = 0;
+  let loc = -1;
+  for (let i = 0; i <= occurrenceIndex; i += 1) {
+    loc = text.indexOf(sentence, from);
+    if (loc < 0) return false;
+    from = loc + sentence.length;
+  }
+  const lineStart = text.lastIndexOf("\n", loc) + 1;
+  const prefix = text.slice(lineStart, loc);
+  return /^\s*(?:[-*•]|\d+\.)\s+/.test(prefix) || /^\s*(?:[-*•]|\d+\.)\s*$/.test(prefix);
 }

@@ -475,7 +475,7 @@ function buildCl00PromptGuidance(): string {
     cl00Lines,
     "   - Mỗi câu tư vấn phải có động từ hành vi + tân ngữ cụ thể (không viết lời khuyên chung chung).",
     "   - Câu chứa cặp đối lập (quyết ngay/chờ, lớn/nhỏ, nhanh/chắc chắn, thuận/vướng) phải nêu tiêu chí phân tách rõ ràng (hạn chót, ngày/tuần, người liên quan, con số).",
-    "   - Câu xu hướng năm/giai đoạn phải đủ hướng biến chuyển + miền đời sống + biểu hiện quan sát được (sự kiện hoặc đối tượng cụ thể như chi tiêu, thu nhập, thăng tiến, giấy tờ, nhà cửa; danh từ miền trừu tượng như tài chính/quan hệ một mình chưa đủ, biểu hiện được phép ở câu ngay sau cùng đoạn). Ẩn dụ (giằng co, va chạm, mở vận, sóng gió) phải được giải thích bằng biểu hiện ngay trong câu hoặc câu kề sau cùng đoạn.",
+    "   - KHUÔN CÂU XU HƯỚNG BẮT BUỘC (CL-08-B): đủ ngay trong câu hướng+miền+biểu hiện quan sát được (chi tiêu, hợp đồng, giấy tờ, nhà cửa); ẩn dụ giải thích bằng biểu hiện trong câu/câu kề cùng đoạn. Hư cấu: Sai: \"Năm tới tài chính khó khăn.\" Đúng: \"Năm tới tài chính khó khăn ở chi nhà cửa, dòng tiền tài khoản.\" Sai: \"Quan hệ căng thẳng.\" Đúng: \"Quan hệ căng thẳng khi giao thiệp đối tác, hỗ trợ người thân.\"",
     "   - Câu khuyên tối đa 35 từ. Khuyên/Tóm lại khóa mẫu: một hành động + một đối tượng + một mốc số/đơn vị, tối đa 20 từ; cấm chấm phẩy nối hai hành động; cấm động từ chung chung gắn mốc bề mặt.",
     "   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).",
     "   - Câu mẫu đạt cổng: \"" + CL_GATE_SAMPLE_SENTENCE + "\"",
