@@ -55,7 +55,7 @@ const SECTIONS: Array<{ id: string; label: string; bandKey: keyof typeof DOSSIER
   { id: 'chapter_overview', label: 'Chương 1', bandKey: 'chapter_1' },
   { id: 'palaces_core', label: 'Chương 2', bandKey: 'chapter_2' },
   { id: 'palaces_social_health', label: 'Chương 4', bandKey: 'chapter_4' },
-  { id: 'period_next', label: 'Chương 6', bandKey: 'chapter_6' },
+  { id: 'palaces_family', label: 'Chương 3', bandKey: 'chapter_3' },
   { id: 'horizon_5y', label: 'Chương 7', bandKey: 'chapter_7' },
   { id: 'horizon_10y', label: 'Chương 8', bandKey: 'chapter_8' },
 ];
