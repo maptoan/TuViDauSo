@@ -274,7 +274,7 @@ function doExtract(): void {
 }
 
 // ─── Model thật ─────────────────────────────────────────────────────────────
-const rawKeys = fs.readFileSync(`${WORK}/keys-tuvi-server-dedicated.txt`, 'utf8');
+const rawKeys = fs.readFileSync('/home/hatch/workspace/ziwei-kb-distill/work/keys-tuvi-server-dedicated.txt', 'utf8');
 const keys = [...new Set(rawKeys.match(/AIza[\w-]+|AQ\.[\w-]+/g) ?? [])];
 if (keys.length === 0) throw new Error('no keys');
 let keyIdx = 0;
