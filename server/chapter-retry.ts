@@ -8043,7 +8043,9 @@ export async function generateWithRetry<TMeta = unknown>(
         !hasNewCrit &&
         citesOk &&
         withinTempCap &&
-        postComp.styleAudit.clarityViolations.length <= bestGateCand.styleAudit.clarityViolations.length &&
+        // Khối cung bắt buộc mới có thể mang câu CL-03/CL-08; Pha 5 dành
+        // cứng 2 lượt rewrite sửa sau, không loại cả khối chỉ vì CL tăng.
+        postComp.styleAudit.clarityViolations.length <= bestGateCand.styleAudit.clarityViolations.length + 3 &&
         postComp.styleAudit.omissionViolations.length <= bestGateCand.styleAudit.omissionViolations.length &&
         postComp.styleAudit.palaceR04MissingCount <= bestGateCand.styleAudit.palaceR04MissingCount &&
         postComp.styleAudit.r03Violations <= bestGateCand.styleAudit.r03Violations

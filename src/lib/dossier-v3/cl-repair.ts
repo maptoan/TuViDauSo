@@ -562,10 +562,20 @@ function tryTargetedClarityRewrite(sText: string, sectionId?: string): string | 
     .trim();
   if (!core) return null;
 
+  // Gói C: "Kiểm tra kỹ hợp đồng trước khi ký" -> nêu 2 mục kiểm tra cụ thể.
+  if (/kiểm\s+tra\s+kỹ\s+hợp\s+đồng\s+trước\s+khi\s+ký/iu.test(core)) {
+    return "Kiểm tra hợp đồng, đối chiếu số tiền và hạn chót trước khi ký trong 7 ngày.";
+  }
   // B6-fix12h23: "Ghi rõ danh tính người liên lạc và hạn hoàn thành" (live22 Saint period_next CL-03)
   if (/danh\s+tính\s+người\s+liên\s+lạc/iu.test(core)) {
     const daysM = core.match(/trong\s+(\d+)\s+ngày/iu);
     return "Xử lý ngay việc đến hạn trong " + (daysM ? daysM[1] : "7") + " ngày; ghi rõ 2 người liên quan và 1 hạn chót vào sổ tay.";
+  }
+  // Gói C: "Dành N phút ... để nghe con trình bày" -> verb-first, vế phụ
+  // xuống thân qua finalize/demote, không gộp lại ";" trên dòng Khuyên.
+  const danhNgheM = core.match(/^Dành\s+(\d+)\s*phút\s+(.+?)\s+để\s+nghe\s+con\s+trình\s+bày\s+(.+?)\s*;\s*(.+)$/iu);
+  if (danhNgheM) {
+    return "Nghe con trình bày " + danhNgheM[3] + " " + danhNgheM[1] + " phút " + danhNgheM[2] + "; " + danhNgheM[4].replace(/[.!?…]+$/u, "") + ".";
   }
   // B6-fix12h22: "Dành N phút mỗi tối kèm con học" -> verb-first reorder
   const danhKemM = core.match(/^Dành\s+(\d+)\s*phút\s+mỗi\s+tối\s+kèm\s+con\s+học\s*;\s*(.+)$/iu);
@@ -579,6 +589,15 @@ function tryTargetedClarityRewrite(sText: string, sectionId?: string): string | 
   }
   // B6-fix12h22: "hẹn giờ trao đổi rõ ràng" without a milestone (live21 CL-06')
   if (/hẹn\s+giờ\s+trao\s+đổi/iu.test(core) && !/hẹn\s+giờ\s+trao\s+đổi[^.;]*\d/iu.test(core)) {
+    // Vế phủ định đứng trước ";" xuống thân, dòng Khuyên giữ hẹn giờ + mốc.
+    const henSemiM = core.match(/^(.+?)\s*;\s*hẹn\s+giờ\s+trao\s+đổi(?:\s+rõ\s+ràng)?\.?$/iu);
+    if (henSemiM) {
+      const henBody = /suy\s+nghĩ\s+thái\s+quá\s+về\s+chuyện\s+cũ\s+quá\s+(\d+)\s+phút\s+mỗi\s+ngày/iu.exec(henSemiM[1]);
+      const secondary = henBody
+        ? "ghi chuyện cũ vào sổ tối đa " + henBody[1] + " phút mỗi ngày"
+        : henSemiM[1].charAt(0).toLowerCase() + henSemiM[1].slice(1);
+      return "Hẹn giờ trao đổi trong 24 giờ; " + secondary + ".";
+    }
     return core.replace(/hẹn\s+giờ\s+trao\s+đổi(?:\s+rõ\s+ràng)?/iu, "hẹn giờ trao đổi trong 24 giờ") + (core.endsWith(".") ? "" : ".");
   }
   // B6-fix12h20: "đếm đến 10" calming advice needs a concrete follow-up action
@@ -806,11 +825,17 @@ function stripCl07KyDeltaPrePass(
     const cand = current.slice(0, loc.start) + strippedSent + current.slice(loc.start + loc.length);
     const prevViolations = lintClarity(current, options).violations;
     const nextViolations = lintClarity(cand, options).violations;
-    const prevSet = new Set(
-      prevViolations.map((v) => v.rule + "||" + v.sentence.normalize("NFC").trim()),
-    );
-    const hasNewPair = nextViolations.some(
-      (v) => !prevSet.has(v.rule + "||" + v.sentence.normalize("NFC").trim()),
+    // So đa tập theo luật: câu đã bỏ "kỹ" đổi nguyên văn nên cặp
+    // (luật, câu) luôn mới; chỉ cấm luật nào tăng số lượng.
+    const countRules = (vs: typeof prevViolations) => {
+      const m = new Map<string, number>();
+      for (const v of vs) m.set(v.rule, (m.get(v.rule) ?? 0) + 1);
+      return m;
+    };
+    const prevCounts = countRules(prevViolations);
+    const nextCounts = countRules(nextViolations);
+    const hasNewPair = [...nextCounts.entries()].some(
+      ([rule, n]) => n > (prevCounts.get(rule) ?? 0),
     );
     const cl07GoneOnSent = !nextViolations.some(
       (v) => v.rule === "CL-07" && v.sentence.normalize("NFC").trim() === strippedSent.normalize("NFC").trim(),
@@ -1174,6 +1199,8 @@ export function repairProxySentenceDeterministic(
       const partIsConclusion =
         /^(?:Khuyên|Tóm lại):/iu.test(part) ||
         (Boolean(options?.isConclusionLine) && !full.includes("\n"));
+      // Vế phụ đã xuống thân chương không phán strict như câu tư vấn kết luận.
+      if (full.includes("\n") && !partIsConclusion) continue;
       if (!strictFirstClauseOk(part, { isConclusionLine: partIsConclusion }).ok) return null;
     }
     return full;
