@@ -415,7 +415,12 @@ function anchorOk(anchor: string, target: StructuredTargetContext): boolean {
 }
 
 function hasStarPalaceToken(text: string): boolean {
-  return STAR_PALACE_TOKENS_VI.some((tok) => hasPhrase(text, tok));
+  // Token một từ trong STAR_PALACE_TOKENS_VI là giai đoạn Trường Sinh
+  // (Bệnh/Suy/Tử/Mộ...) trùng từ đời sống thường (bệnh viện, suy giảm);
+  // tên sao/cung thật đều từ hai từ trở lên (Địa Không, Quan Lộc...).
+  return STAR_PALACE_TOKENS_VI.some(
+    (tok) => tok.trim().split(/\s+/u).length >= 2 && hasPhrase(text, tok),
+  );
 }
 
 export function validateStructuredAdviceItem(

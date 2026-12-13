@@ -31,7 +31,8 @@
     "verify:security": "tsx scripts/verify-security.ts",
     "measure:dossier-v3": "tsx scripts/measure-dossier-v3.ts",
     "verify:all": "npm run verify:key-pool && npm run verify:dossier-context && npm run verify:dossier-ui && npm run verify:yunxian && npm run verify:library && npm run verify:kb && npm run verify:security",
-    "verify:goi-c-bhep": "tsx scripts/verify-goi-c-bhep.ts"
+    "verify:goi-c-bhep": "tsx scripts/verify-goi-c-bhep.ts",
+    "verify:goi-c-structured": "tsx scripts/verify-goi-c-structured.ts"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",
