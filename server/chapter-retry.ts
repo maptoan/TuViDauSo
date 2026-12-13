@@ -30,10 +30,18 @@ import { detectSelfSihua } from "../src/lib/ziwei/sihua.ts";
 import { buildYunxianPeriodContext, type YunxianPeriodContext } from "../src/lib/ziwei/yunxian-context.ts";
 import { injectDeterministicCanCu, normalizeCanCuPalaceAlias } from "../src/lib/dossier-v3/can-cu-builder.ts";
 import {
+  buildClRewriteTargets,
+  clFactTokensPreserved,
+  diffWhitelistOk,
+  locateSentenceOccurrence,
+  normalizeClSentenceKey,
   repairClarityDeterministicFallback,
   repairProxySentenceDeterministic,
+  replaceSentenceAtOccurrence,
   replaceSentencePreservingPunct,
   splitCl05Deterministic,
+  violationMultisetNonRegressing,
+  type ClRewriteTarget,
 } from "../src/lib/dossier-v3/cl-repair.ts";
 import {
   auditProxyClarity,
@@ -73,6 +81,9 @@ import {
 } from "./knowledge-base/style-audit.ts";
 
 export const MAX_CHAPTER_LLM_CALLS = 14;
+/** Gói C mục 6.2: dành cứng 2 lượt rewrite Pha 5 trong trần 14 bằng hạ trần các pha trước xuống 12. */
+export const PHA5_REWRITE_MAX_TURNS = 2;
+export const PRE_PHA5_LLM_CEILING = MAX_CHAPTER_LLM_CALLS - PHA5_REWRITE_MAX_TURNS;
 
 export function computeExpansionTargetWords(
   minW: number,
@@ -193,6 +204,14 @@ export interface GenerateWithRetryResult<TMeta = unknown> {
   trimRejections?: string[];
   proxyFailedBefore?: number;
   proxyFailedAfter?: number;
+  pha5RewriteAudit?: Array<{
+    turn: number;
+    targetIds: string[];
+    overflowTargetIds: string[];
+    modelUsed: string | null;
+    outcome: string;
+  }>;
+  pha5OverflowTargetCount?: number;
   ratioFeasibleFloorWords?: number;
   bandUnderMinWords?: number;
   bandUnderMinReason?: string;
@@ -5710,6 +5729,8 @@ export async function generateWithRetry<TMeta = unknown>(
   let ratioAppliedCount = 0;
   const ratioRejections: string[] = [];
   const proxyRejections: string[] = [];
+  const pha5RewriteAudit: NonNullable<GenerateWithRetryResult["pha5RewriteAudit"]> = [];
+  let pha5OverflowTargetCount = 0;
   const ratioTargetCountsPerTurn: number[] = [];
   const trimRejections: string[] = [];
   let proxyFailedBefore = 0;
@@ -6745,7 +6766,8 @@ export async function generateWithRetry<TMeta = unknown>(
 
       if (
         clAudit.auditFlags.filter((f) => f.severity === "critical").length <= chosenAudit.auditFlags.filter((f) => f.severity === "critical").length &&
-        clStyleAudit.clarityViolations.length < chosenStyleAudit.clarityViolations.length
+        clStyleAudit.clarityViolations.length < chosenStyleAudit.clarityViolations.length &&
+        violationMultisetNonRegressing(chosenStyleAudit.clarityViolations, clStyleAudit.clarityViolations).ok
       ) {
         chosenBodyText = clTransformed.bodyText;
         chosenMeta = clAttempt.meta ?? chosenMeta;
@@ -7187,7 +7209,7 @@ export async function generateWithRetry<TMeta = unknown>(
     typeof params.expectedMinWords === "number" &&
     Boolean(chosenStyleAudit) &&
     (chosenStyleAudit?.wordCount ?? 0) < params.expectedMinWords;
-  const y5LocalCeiling = reserveForBandConverge > 0 ? preBandLlmCeiling : MAX_CHAPTER_LLM_CALLS + 1;
+  const y5LocalCeiling = reserveForBandConverge > 0 ? preBandLlmCeiling : PRE_PHA5_LLM_CEILING;
   if (
     styleEnabled &&
     chosenStyleAudit &&
@@ -8294,7 +8316,7 @@ export async function generateWithRetry<TMeta = unknown>(
       }
     }
 
-    // Pha 5: Post-gate Clarity + Proxy repair (deterministic + up to 3 LLM turns, capped at MAX_CHAPTER_LLM_CALLS <= 14)
+    // Pha 5: Post-gate Clarity + Proxy repair (deterministic + tối đa 2 lượt rewrite dành cứng trong trần 14, Gói C mục 6.2)
     const prePha5BandDist = bandDistance(bestGateCand.styleAudit.wordCount);
     const compensatePha5RatioDeterministic = (
       candSnap: GateCandidateSnapshot,
@@ -8498,16 +8520,28 @@ export async function generateWithRetry<TMeta = unknown>(
       }
     }
 
-    const proxyNumUnitRe =
-      /\d+(?:[.,]\d+)?\s*(?:phút|giờ|ngày|tuần|tháng|năm|quý|triệu|tỷ|đồng|%|lần|bữa|lít|mục|việc|khoản|điểm|phương án|người|tuổi)(?!\p{L})/giu;
-    const proxyUnitOnlyRe =
-      /^\s*(?:phút|giờ|ngày|tuần|tháng|năm|quý|triệu|tỷ|đồng|%|lần|bữa|lít|mục|việc|khoản|điểm|phương án|người)(?!\p{L})/iu;
 
+    // Gói C mục 6.2–6.5: Pha 5 rewrite theo câu, dành cứng tối đa 2 lượt
+    // trong trần MAX_CHAPTER_LLM_CALLS=14 (pha trước trần 12). Target theo
+    // (offset, occurrence) + ID ổn định; hai khuôn CL-03/CL-08; nhận theo
+    // đa tập vi phạm + diff whitelist + bảo toàn token dự kiện. 429/parse
+    // lỗi/rỗng đếm vào vòng, không sinh bù ngoài ngân sách.
     let proxyCooldownHit = false;
     let prevProxyFeedback: string[] = [];
+    const pha5ContextFor = (text: string, target: ClRewriteTarget): string => {
+      const loc = locateSentenceOccurrence(text, target.sentence, target.occurrenceIndex);
+      if (!loc) return "";
+      const paraStart = text.lastIndexOf("\n\n", loc.start);
+      const paraEnd = text.indexOf("\n\n", loc.start + loc.length);
+      const para = text
+        .slice(paraStart < 0 ? 0 : paraStart + 2, paraEnd < 0 ? text.length : paraEnd)
+        .replace(/\s+/g, " ")
+        .trim();
+      return para.length > 360 ? para.slice(0, 360) + "…" : para;
+    };
     for (
       let proxyTry = 1;
-      proxyTry <= 3 &&
+      proxyTry <= PHA5_REWRITE_MAX_TURNS &&
       !proxyCooldownHit &&
       maxRetries > 0 &&
       llmCallCount < MAX_CHAPTER_LLM_CALLS &&
@@ -8519,36 +8553,72 @@ export async function generateWithRetry<TMeta = unknown>(
       const curCl = lintClarity(bestGateCand.text, clarityOpts);
       if (curProxy.failedCount === 0 && curCl.violations.length === 0) break;
 
-      const targetMap = new Map<string, { sentence: string; isConclusionLine: boolean; reason: string; isClTarget: boolean }>();
-      for (const v of curCl.violations) {
-        const s = v.sentence.trim();
-        if (s && !targetMap.has(s)) {
-          targetMap.set(s, { sentence: s, isConclusionLine: /^(?:Khuyên|Tóm lại):/iu.test(s), reason: v.rule, isClTarget: true });
+      const clBuilt = buildClRewriteTargets(bestGateCand.text, curCl.violations, { maxTargets: 12 });
+      const clTargetKeys = new Set(
+        clBuilt.targets.map((t) => normalizeClSentenceKey(t.sentence) + "#" + t.occurrenceIndex),
+      );
+      const proxyBuilt = buildClRewriteTargets(
+        bestGateCand.text,
+        curProxy.failedSentences.map((pf) => ({
+          rule: "PROXY" as never,
+          sentence: pf.sentence,
+          reason: pf.reason,
+          severity: "error" as const,
+        })),
+        { maxTargets: 12 },
+      );
+      const proxyOnlyTargets = proxyBuilt.targets.filter(
+        (t) => !clTargetKeys.has(normalizeClSentenceKey(t.sentence) + "#" + t.occurrenceIndex),
+      );
+      const allTargets = [...clBuilt.targets, ...proxyOnlyTargets];
+      const proxyTargets = allTargets.slice(0, 12);
+      const overflowTargets = [...clBuilt.overflow, ...allTargets.slice(12)];
+      if (overflowTargets.length > 0) {
+        pha5OverflowTargetCount += overflowTargets.length;
+        for (const t of overflowTargets) {
+          proxyRejections.push("try" + proxyTry + ":" + t.id + ":target_overflow");
         }
       }
-      for (const pf of curProxy.failedSentences) {
-        const s = pf.sentence.trim();
-        if (s && !targetMap.has(s)) {
-          targetMap.set(s, { sentence: s, isConclusionLine: pf.isConclusionLine, reason: pf.reason, isClTarget: false });
-        }
-      }
-      const proxyTargets = Array.from(targetMap.values()).slice(0, 12);
       if (proxyTargets.length === 0) break;
 
       const hadPrevFeedback = prevProxyFeedback.length > 0;
+      const targetLine = (t: ClRewriteTarget): string =>
+        "[" + t.id + "] (" + t.rules.join("+") + ": " + t.reasons.join(" | ") + ") " + t.sentence +
+        "\n    Ngữ cảnh đoạn kề: " + pha5ContextFor(bestGateCand.text, t);
+      const cl03Targets = proxyTargets.filter((t) => t.rules.includes("CL-03"));
+      const cl08Targets = proxyTargets.filter((t) => t.rules.includes("CL-08") && !t.rules.includes("CL-03"));
+      const otherTargets = proxyTargets.filter(
+        (t) => !t.rules.includes("CL-03") && !t.rules.includes("CL-08"),
+      );
       const proxyPrompt = [
         "[SỬA CÂU RÕ NGHĨA & HÀNH ĐỘNG ĐỜI SỐNG SAU CỔNG CUỐI — " + (params.verifyOptions.sectionId ?? params.chapterMode) + "]:",
-        "Hãy viết lại CHỈ các câu dưới đây theo đúng khuôn MỘT MỆNH ĐỀ hành động:",
-        "- Mở đầu mệnh đề hành động bằng động từ hành vi cụ thể (ghi, hỏi, kiểm tra, đọc lại, ký, đặt, dành, hẹn, chốt, lập, ngủ, tập, đi bộ, đo, ăn, uống, gọi, gặp, nộp, thanh toán, tiết kiệm, rà soát, soạn, ký kết); CẤM mở đầu bằng động từ thái độ (duy trì, theo dõi, lưu ý, chú ý, phân biệt, cân nhắc, chuẩn bị, giữ).",
-        "- Kèm tân ngữ danh từ đời sống cụ thể (tiền, hợp đồng, giấy tờ, sổ sách, lịch, sức khỏe, giấc ngủ, bác sĩ...) VÀ mốc số/đơn vị (phút/giờ/ngày/tuần/tháng/năm/triệu/đồng/%/lần).",
-        "- Mệnh đề <= 25 từ (nếu là câu Khuyên/Tóm lại thì <= 20 từ), tổng câu <= 35 từ.",
-        "- CẤM thêm số năm 4 chữ số hoặc số kèm 'tuổi'. Giữ nguyên thẻ [Nguồn: ...], Tứ Hóa, độ sáng, Can Chi nếu có.",
-        "- Trả về đúng thứ tự theo định dạng [1] ..., [2] ...:",
-        ...(hadPrevFeedback
-          ? ["", "[PHẢN HỒI LỖI LƯỢT TRƯỚC — HÃY SỬA ĐÚNG CÁC LỖI NÀY]:", ...prevProxyFeedback]
+        "Hãy viết lại CHỈ các câu dưới đây, giữ nguyên mọi câu đạt. Trả về đúng ID theo định dạng [clt-...] ... cho từng câu:",
+        "- CẤM thêm số năm 4 chữ số hoặc số kèm 'tuổi'. Giữ nguyên thẻ [Nguồn: ...], sao/cung, Tứ Hóa, độ sáng, Can Chi và hướng biến chuyển nếu có.",
+        "- Dòng Khuyên/Tóm lại khóa mẫu: đúng một hành động + một đối tượng cụ thể + một mốc số/đơn vị, tối đa 20 từ; cấm dấu chấm phẩy nối hai hành động; cấm động từ chung chung gắn mốc bề mặt.",
+        ...(cl03Targets.length > 0
+          ? [
+              "",
+              "[KHUÔN CL-03 — hành động/đối tượng/mốc]: mở đầu bằng động từ hành vi cụ thể (ghi, hỏi, kiểm tra, đọc lại, ký, đặt, dành, hẹn, chốt, lập, ngủ, tập, đi bộ, đo, ăn, uống, gọi, gặp, nộp, thanh toán, tiết kiệm, rà soát, soạn); kèm tân ngữ đời sống cụ thể VÀ mốc số/đơn vị; mệnh đề <= 25 từ, tổng câu <= 35 từ; cấm mở đầu bằng duy trì/theo dõi/lưu ý/chú ý/phân biệt/cân nhắc/chuẩn bị/giữ.",
+              ...cl03Targets.map(targetLine),
+            ]
           : []),
-        "",
-        ...proxyTargets.map((t, idx) => "[" + (idx + 1) + "] (" + t.reason + ") " + t.sentence),
+        ...(cl08Targets.length > 0
+          ? [
+              "",
+              "[KHUÔN CL-08 — hướng/miền/biểu hiện quan sát được]: giữ nguyên hướng biến chuyển + miền đời sống của câu gốc, bổ sung biểu hiện quan sát được (sự kiện/đối tượng cụ thể) ngay trong câu; giữ nguyên 100% năm/số/thẻ nguồn/sao/cung/Hóa, không bịa dự kiện mới, không đổi hướng.",
+              ...cl08Targets.map(targetLine),
+            ]
+          : []),
+        ...(otherTargets.length > 0
+          ? [
+              "",
+              "[KHUÔN CÂU TƯ VẤN KHÁC]: động từ hành vi cụ thể + tân ngữ đời sống + mốc số/đơn vị, câu <= 35 từ.",
+              ...otherTargets.map(targetLine),
+            ]
+          : []),
+        ...(hadPrevFeedback
+          ? ["", "[PHẢN HỒI LỖI LƯỢT TRƯỚC THEO ID — HÃY SỬA ĐÚNG CÁC LỖI NÀY]:", ...prevProxyFeedback]
+          : []),
       ].join("\n");
 
       const pIdx = llmCallCount;
@@ -8564,102 +8634,162 @@ export async function generateWithRetry<TMeta = unknown>(
       } catch (err) {
         pAttempt = { rawText: "", wasInterrupted: true, error: err };
       }
+      const modelUsed =
+        pAttempt.meta && typeof pAttempt.meta === "object"
+          ? String(
+              (pAttempt.meta as Record<string, unknown>).modelUsed ??
+                (pAttempt.meta as Record<string, unknown>).model ??
+                "",
+            ) || null
+          : null;
+      const auditTurn = (outcome: string) =>
+        pha5RewriteAudit.push({
+          turn: proxyTry,
+          targetIds: proxyTargets.map((t) => t.id),
+          overflowTargetIds: overflowTargets.map((t) => t.id),
+          modelUsed,
+          outcome,
+        });
       if (isRpmCooldownError(pAttempt.error)) {
         proxyCooldownHit = true;
-        proxyRejections.push(`try${proxyTry}:rpm_cooldown`);
+        proxyRejections.push("try" + proxyTry + ":rpm_cooldown");
+        auditTurn("rpm_cooldown");
         break;
       }
-      if (pAttempt.wasInterrupted || pAttempt.error !== undefined || !pAttempt.rawText.trim()) break;
+      if (pAttempt.wasInterrupted || pAttempt.error !== undefined || !pAttempt.rawText.trim()) {
+        proxyRejections.push("try" + proxyTry + ":empty_or_error");
+        auditTurn("empty_or_error");
+        prevProxyFeedback = proxyTargets.map(
+          (t) => "[" + t.id + "] Lượt trước rỗng/lỗi — hãy viết lại theo khuôn của mã luật.",
+        );
+        continue;
+      }
       const cleanedP = stripRewriteFences(pAttempt.rawText);
-      const { replacements } = parseU4bBlocks(cleanedP, proxyTargets.length);
+      const replacementsById = new Map<string, string>();
+      {
+        const blockRe = /\[(clt-[^\]]+|\d+)\]\s*([\s\S]*?)(?=\[(?:clt-[^\]]+|\d+)\]|$)/g;
+        let bm: RegExpExecArray | null;
+        while ((bm = blockRe.exec(cleanedP)) !== null) {
+          const key = bm[1];
+          const body = bm[2].trim();
+          if (!body) continue;
+          if (key.startsWith("clt-")) {
+            replacementsById.set(key, body);
+          } else {
+            const idx = Number(key) - 1;
+            if (idx >= 0 && idx < proxyTargets.length) {
+              replacementsById.set(proxyTargets[idx].id, body);
+            }
+          }
+        }
+        if (replacementsById.size === 0 && proxyTargets.length === 1 && cleanedP.trim()) {
+          replacementsById.set(proxyTargets[0].id, cleanedP.trim());
+        }
+      }
       let proxyAppliedInTurn = 0;
       const nextProxyFeedback: string[] = [];
-      for (let i = 0; i < proxyTargets.length; i += 1) {
-        const rep = replacements.get(i)?.trim();
-        const orig = proxyTargets[i].sentence;
+      for (const target of proxyTargets) {
+        const rep = replacementsById.get(target.id)?.trim();
+        const orig = target.sentence;
+        const reject = (code: string, feedback: string) => {
+          proxyRejections.push("try" + proxyTry + ":" + target.id + ":" + code);
+          nextProxyFeedback.push("[" + target.id + "] " + feedback);
+        };
         if (!rep) {
-          proxyRejections.push("try" + proxyTry + "#" + (i + 1) + ":repair_null");
-          nextProxyFeedback.push("[" + (i + 1) + "] Bỏ trống — hãy viết lại theo mẫu hành động.");
+          reject("repair_null", "Bỏ trống — hãy viết lại theo khuôn của mã luật.");
           continue;
         }
         if (rep === orig) {
-          proxyRejections.push("try" + proxyTry + "#" + (i + 1) + ":no_progress");
-          nextProxyFeedback.push("[" + (i + 1) + "] Không đổi — hãy viết lại theo mẫu hành động.");
+          reject("no_progress", "Không đổi — hãy viết lại theo khuôn của mã luật.");
           continue;
         }
-        if (!bestGateCand.text.includes(orig)) {
-          proxyRejections.push("try" + proxyTry + "#" + (i + 1) + ":sentence_not_found");
+        if (target.isConclusionLine && rep.includes(";")) {
+          reject("conclusion_semicolon", "Bị loại (dấu chấm phẩy trong dòng Khuyên/Tóm lại) — chỉ một hành động, một đối tượng, một mốc.");
           continue;
         }
-        // Number guard for CL/proxy: preserve original (number, unit) pairs; new numbers must have unit and not be 4-digit year or tuổi
-        const orig4Digit = new Set((orig.match(/\b\d{4}\b/g) ?? []));
+        const loc = locateSentenceOccurrence(bestGateCand.text, orig, target.occurrenceIndex);
+        if (!loc) {
+          reject("sentence_not_found", "Không định vị được câu đích theo occurrence — giữ nguyên câu gốc khi viết lại.");
+          continue;
+        }
+        const orig4Digit = new Set(orig.match(/\b\d{4}\b/g) ?? []);
         const rep4Digit = rep.match(/\b\d{4}\b/g) ?? [];
         if (rep4Digit.some((y) => !orig4Digit.has(y))) {
-          proxyRejections.push(`try${proxyTry}#${i + 1}:4digit_year`);
-          nextProxyFeedback.push(`[${i + 1}] Bị loại (thêm năm 4 chữ số mới) — cấm bịa năm.`);
+          reject("4digit_year", "Bị loại (thêm năm 4 chữ số mới) — cấm bịa năm.");
           continue;
         }
         const origTuoi = new Set((orig.match(/\d+\s*tuổi/giu) ?? []).map((x) => x.toLowerCase()));
         const repTuoi = (rep.match(/\d+\s*tuổi/giu) ?? []).map((x) => x.toLowerCase());
         if (repTuoi.some((t) => !origTuoi.has(t))) {
-          proxyRejections.push(`try${proxyTry}#${i + 1}:tuoi_added`);
-          nextProxyFeedback.push(`[${i + 1}] Bị loại (thêm số kèm 'tuổi') — cấm thêm tuổi.`);
+          reject("tuoi_added", "Bị loại (thêm số kèm 'tuổi') — cấm thêm tuổi.");
           continue;
         }
-        const origNumUnits = (orig.match(proxyNumUnitRe) ?? []).map((x) =>
-          x.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase(),
-        );
-        const repNormLower = rep.normalize("NFC").replace(/\s+/g, " ").toLowerCase();
-        if (origNumUnits.some((nu) => !repNormLower.includes(nu))) {
-          proxyRejections.push(`try${proxyTry}#${i + 1}:number_unit_mismatch`);
-          nextProxyFeedback.push(`[${i + 1}] Bị loại (mất cặp số+đơn vị gốc: ${origNumUnits.join(", ")}) — giữ nguyên số và đơn vị gốc.`);
+        const factCheck = clFactTokensPreserved(orig, rep, {
+          strict: target.rules.includes("CL-08"),
+        });
+        if (!factCheck.ok) {
+          reject(
+            "fact_token_mismatch:" + [...factCheck.missing, ...factCheck.extra].join("+"),
+            "Bị loại (lệch token dự kiện: " + [...factCheck.missing, ...factCheck.extra].join(", ") + ") — giữ nguyên năm/số/thẻ nguồn/sao/cung/Hóa/hướng.",
+          );
           continue;
         }
-        const origNumCounts = new Map<string, number>();
-        for (const n of orig.match(/\d+(?:[.,]\d+)?/g) ?? []) {
-          origNumCounts.set(n, (origNumCounts.get(n) ?? 0) + 1);
-        }
-        let newNumInvalid = false;
-        for (const m of rep.matchAll(/\d+(?:[.,]\d+)?/g)) {
-          const numStr = m[0];
-          const rem = origNumCounts.get(numStr) ?? 0;
-          if (rem > 0) {
-            origNumCounts.set(numStr, rem - 1);
+        // Mục 6.3: cấm readerProxyPass làm cổng nhận CL-08; CL-08 nhận theo
+        // lint toàn văn + bảo toàn token dự kiện ở dưới.
+        if (!target.rules.includes("CL-08")) {
+          const proxyChk = readerProxyPass(rep, { isConclusionLine: target.isConclusionLine });
+          if (!proxyChk.passed) {
+            reject(
+              "proxy_failed:" + (proxyChk.reason ?? "unknown"),
+              "Bị loại (" + (proxyChk.reason ?? "proxy_failed") + ") — dùng động từ hành vi cụ thể + tân ngữ đời sống + mốc số/đơn vị.",
+            );
             continue;
           }
-          const after = rep.slice((m.index ?? 0) + numStr.length);
-          if (!proxyUnitOnlyRe.test(after)) {
-            newNumInvalid = true;
-            break;
+        }
+        const splice = replaceSentenceAtOccurrence(
+          bestGateCand.text,
+          orig,
+          target.occurrenceIndex,
+          rep,
+        );
+        if (!splice.replaced || !diffWhitelistOk(bestGateCand.text, splice.text, splice.start, splice.length, rep)) {
+          reject("diff_whitelist", "Bị loại (diff ngoài span câu đích) — chỉ sửa đúng câu đích.");
+          continue;
+        }
+        let candText = splice.text;
+        let candStyle = auditChapterStyle(candText, styleAuditOptions);
+        // Ngoại lệ whitelist duy nhất: chèn dòng Căn cứ xác định đã đăng ký.
+        if (candStyle.omissionViolations.length > bestGateCand.styleAudit.omissionViolations.length) {
+          const injected = injectDeterministicCanCu(candText, {
+            chart: params.verifyOptions.chart,
+            sectionId: params.verifyOptions.sectionId,
+            chapterMode: params.chapterMode,
+            periodContext: params.verifyOptions.periodContext,
+          });
+          const stripCanCu = (t: string) =>
+            t.split("\n").filter((l) => !/^\s*(?:Căn cứ|Căn cứ ngắn):/iu.test(l)).join("\n");
+          if (injected !== candText && stripCanCu(injected) === stripCanCu(candText)) {
+            candText = injected;
+            candStyle = auditChapterStyle(candText, styleAuditOptions);
           }
         }
-        if (newNumInvalid) {
-          proxyRejections.push(`try${proxyTry}#${i + 1}:unitless_number`);
-          nextProxyFeedback.push(`[${i + 1}] Bị loại (số mới thiếu đơn vị) — mọi số mới phải có đơn vị thời gian/tiền/lần.`);
-          continue;
-        }
-        const origTags = (orig.match(/\[Nguồn:[^\]]*\]/giu) ?? []).sort();
-        const repTags = (rep.match(/\[Nguồn:[^\]]*\]/giu) ?? []).sort();
-        if (origTags.join("|") !== repTags.join("|")) {
-          proxyRejections.push(`try${proxyTry}#${i + 1}:source_tag_mismatch`);
-          nextProxyFeedback.push(`[${i + 1}] Bị loại (lệch thẻ [Nguồn:...]) — giữ nguyên thẻ gốc.`);
-          continue;
-        }
-        const proxyChk = readerProxyPass(rep, { isConclusionLine: proxyTargets[i].isConclusionLine });
-        if (!proxyChk.passed) {
-          proxyRejections.push(`try${proxyTry}#${i + 1}:proxy_failed:${proxyChk.reason ?? "unknown"}`);
-          nextProxyFeedback.push(`[${i + 1}] Bị loại (${proxyChk.reason ?? "proxy_failed"}) — dùng động từ hành vi cụ thể + tân ngữ đời sống + mốc số/đơn vị.`);
-          continue;
-        }
-
-        const candText = replaceSentencePreservingPunct(bestGateCand.text, orig, rep).text;
-        const postProxy = runDeterministicGatePass(candText);
+        const postProxy: GateCandidateSnapshot = {
+          text: candText,
+          audit: verifyAcademicCitationsAndClaims(candText, params.allowedEntries, params.verifyOptions),
+          styleAudit: candStyle,
+        };
         const postProxyCount = auditProxyClarity(postProxy.text, clarityOpts).failedCount;
-        const clReduced = postProxy.styleAudit.clarityViolations.length < bestGateCand.styleAudit.clarityViolations.length;
-        const gateRes = checkHardGatesNonRegressing(bestGateCand, postProxy, { chapterMode: params.chapterMode });
+        const multiset = violationMultisetNonRegressing(
+          bestGateCand.styleAudit.clarityViolations,
+          postProxy.styleAudit.clarityViolations,
+        );
+        const isClTarget = target.rules.some((r) => r.startsWith("CL-"));
         const progressOk =
-          postProxyCount < curProxyCount ||
-          (proxyTargets[i].isClTarget && clReduced && postProxyCount <= curProxyCount);
+          multiset.ok &&
+          (isClTarget
+            ? multiset.removedCount > 0 && postProxyCount <= curProxyCount
+            : postProxyCount < curProxyCount);
+        const gateRes = checkHardGatesNonRegressing(bestGateCand, postProxy, { chapterMode: params.chapterMode });
         const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
         const ratioOk = postProxy.styleAudit.starPalaceSentenceWordRatio <= ratioLimit;
         const bandOk = bandDistance(postProxy.styleAudit.wordCount) <= prePha5BandDist + 8;
@@ -8667,27 +8797,17 @@ export async function generateWithRetry<TMeta = unknown>(
           bestGateCand = postProxy;
           curProxyCount = postProxyCount;
           proxyAppliedInTurn += 1;
-        } else if (progressOk && gateRes.ok && bandOk && !ratioOk) {
-          const compCand = compensatePha5RatioDeterministic(postProxy, bestGateCand, ratioLimit, curProxyCount, proxyTargets[i].isClTarget);
-          if (compCand) {
-            bestGateCand = compCand;
-            curProxyCount = auditProxyClarity(compCand.text, clarityOpts).failedCount;
-            proxyAppliedInTurn += 1;
-          } else {
-            const rr = "ratio:" + postProxy.styleAudit.starPalaceSentenceWordRatio.toFixed(4) + ">" + ratioLimit.toFixed(4);
-            proxyRejections.push("try" + proxyTry + "#" + (i + 1) + ":" + rr);
-            nextProxyFeedback.push("[" + (i + 1) + "] Bị loại sau cổng (" + rr + ") — giữ sạch CL và không tăng tỉ lệ sao/cung.");
-          }
         } else {
           const rList: string[] = [];
+          if (!multiset.ok) rList.push("new_violation:" + multiset.newViolations.join("+"));
           if (!gateRes.ok) rList.push("hard_gate:" + gateRes.reasons.join("+"));
-          if (!progressOk) rList.push("no_progress");
+          if (!progressOk && multiset.ok) rList.push("no_progress");
           if (!ratioOk) rList.push("ratio:" + postProxy.styleAudit.starPalaceSentenceWordRatio.toFixed(4) + ">" + ratioLimit.toFixed(4));
           if (!bandOk) rList.push("band:" + postProxy.styleAudit.wordCount);
-          proxyRejections.push("try" + proxyTry + "#" + (i + 1) + ":" + rList.join("+"));
-          nextProxyFeedback.push("[" + (i + 1) + "] Bị loại sau cổng (" + rList.join("+") + ") — giữ sạch CL và không tăng tỉ lệ sao/cung.");
+          reject(rList.join("+"), "Bị loại sau cổng (" + rList.join("+") + ") — giữ sạch CL, không phát sinh lỗi mới, không tăng tỉ lệ sao/cung.");
         }
       }
+      auditTurn("applied_" + proxyAppliedInTurn);
       prevProxyFeedback = nextProxyFeedback;
       if (proxyAppliedInTurn === 0 && (hadPrevFeedback || prevProxyFeedback.length === 0)) break;
     }
@@ -9240,6 +9360,8 @@ export async function generateWithRetry<TMeta = unknown>(
     ...(trimRejections.length > 0 ? { trimRejections } : {}),
     proxyFailedBefore,
     proxyFailedAfter,
+    ...(pha5RewriteAudit.length > 0 ? { pha5RewriteAudit } : {}),
+    ...(pha5OverflowTargetCount > 0 ? { pha5OverflowTargetCount } : {}),
     ...(ratioFeasibleFloorWords !== undefined ? { ratioFeasibleFloorWords } : {}),
     ...(bandUnderMinWords !== undefined ? { bandUnderMinWords } : {}),
     ...(bandUnderMinReason !== undefined ? { bandUnderMinReason } : {}),
