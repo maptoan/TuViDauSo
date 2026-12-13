@@ -752,6 +752,59 @@ export function resolveStructuredPayload(
   });
 }
 
+const STRUCTURED_CODE_FEEDBACK: Record<string, string> = {
+  json_parse: "JSON không parse được — trả đúng JSON theo schema, không văn xuôi ngoài JSON",
+  schema_shape: "JSON sai dạng schema — đủ advice/manifestations và mọi trường bắt buộc",
+  item_missing: "thiếu item cho ID này — trả đủ item mọi câu đích",
+  item_duplicate: "trùng item cho ID này — mỗi ID đúng một item",
+  wrong_slot: "sai slot — câu CL-08 thuần đi manifestations, câu còn lại đi advice",
+  verb_not_in_enum: "verb ngoài enum — chọn động từ hành vi trong enum schema",
+  object_empty: "object rỗng — cụm tân ngữ cụ thể tối đa 8 từ",
+  object_too_long: "object quá 8 từ — rút cụm tân ngữ",
+  object_no_domain: "object thiếu danh từ miền đời sống/chữ số — gắn đối tượng cụ thể",
+  object_abstract: "object trừu tượng đứng một mình — thay bằng đối tượng đời sống cụ thể",
+  object_forbidden_chars: "object chứa dấu cấm/tiền tố Khuyên — bỏ chấm phẩy/chấm/hai chấm",
+  object_star_palace: "object chứa tên sao/cung — chỉ đối tượng đời sống",
+  object_year: "object chứa năm 4 chữ số — bỏ năm khỏi object",
+  object_age: "object chứa số kèm tuổi — bỏ tuổi khỏi object",
+  object_tag: "object chứa thẻ nguồn — bỏ thẻ khỏi object",
+  object_modal: "object chứa modal — bỏ nên/cần/hãy/đừng/tránh/phải khỏi object",
+  object_attitude_head: "object mở đầu động từ thái độ — object là cụm tân ngữ, không phải mệnh đề",
+  milestone_no_number: "milestone thiếu số+đơn vị — mốc dạng «15 phút mỗi tuần»/«trong 24 giờ»/«trước 3 ngày»",
+  milestone_year: "milestone chứa năm 4 chữ số — mốc tương đối có số+đơn vị",
+  milestone_age: "milestone chứa số kèm tuổi — mốc thời gian/tần suất có số+đơn vị",
+  anchor_mismatch: "anchor không trích nguyên văn câu gốc/ngữ cảnh — anchor 1–3 từ nguyên văn",
+  polarity_mismatch: "polarity đảo nghĩa câu gốc — negative khi gốc cấm/tránh/không, ngược lại affirmative",
+  condition_missing: "thiếu condition — giữ vế khi/nếu/trước khi của câu gốc",
+  condition_unexpected: "condition thừa — câu gốc không có vế điều kiện thì để rỗng",
+  condition_invalid: "condition sai dạng — bắt đầu khi/nếu/trước khi, tối đa 12 từ của câu gốc",
+  doc_items_required: "miền văn bản thiếu docItems — ít nhất 2 mục và xuất hiện trong object/milestone/condition",
+  doc_item_unknown: "docItems ngoài enum — chọn mục trong enum schema",
+  health_duration_missing: "sức khỏe thiếu thời lượng — milestone phút/giờ/ngày/tuần/tháng/lần có số",
+  fact_token_mismatch: "lệch token dự kiện — giữ số/hướng/thẻ nguồn của câu gốc, số mới chỉ ở milestone",
+  proxy_failed: "câu render trượt proxy — động từ hành vi + tân ngữ đời sống + mốc số/đơn vị, mệnh đề đầu ngắn",
+  rendered_too_long: "câu render quá trần từ — rút object/condition",
+  rendered_semicolon: "câu render còn chấm phẩy — một hành động duy nhất",
+  manifestation_empty: "manifestation rỗng — một câu biểu hiện declarative",
+  manifestation_too_long: "manifestation quá 35 từ — rút ngắn",
+  manifestation_forbidden_chars: "manifestation chứa dấu cấm — một câu, không chấm phẩy/hai chấm",
+  manifestation_no_domain: "manifestation thiếu danh từ miền đời sống",
+  manifestation_no_marker: "manifestation thiếu biểu hiện quan sát được — sự kiện/đối tượng cụ thể",
+  manifestation_modal: "manifestation chứa modal tư vấn — câu declarative, bỏ nên/cần/hãy/đừng/tránh/phải",
+  manifestation_not_linked: "manifestation chưa gắn câu gốc — chung miền đời sống hoặc đương số/điều này/năm này",
+  manifestation_new_fact_token: "manifestation thêm dự kiện mới — bỏ số/sao/cung/hướng không có trong câu gốc",
+};
+
+/** Phản hồi theo ID cho vòng rewrite sau, từ mã loại structured. */
+export function structuredFeedbackLine(id: string, codes: readonly string[]): string {
+  const parts = codes.map((code) =>
+    code.startsWith("lint_")
+      ? "câu render còn vi phạm " + code.slice(5) + " — sửa trường để hết vi phạm luật đó"
+      : STRUCTURED_CODE_FEEDBACK[code] ?? code,
+  );
+  return "[" + id + "] Bị loại (" + codes.join("+") + ") — " + parts.join("; ") + ".";
+}
+
 /** Chuyển ClRewriteTarget + ngữ cảnh thành StructuredTargetContext. */
 export function structuredTargetFromClTarget(
   target: ClRewriteTarget,

@@ -665,13 +665,16 @@ const X1_TIER_C_RESCUE_RE =
 const X1_TIER_C_EXCLUDE_RE =
   /^(?:kết hợp|cùng với|cùng|bao gồm|gồm|tức là|tức|như|qua đó|từ đó|trong đó|nhằm|để)(?!\p{L})/iu;
 
+// Thất Sát vắng trong CH8_STAR_SOURCE dùng chung; bổ sung cục bộ cho tách
+// mở đầu R-01 (ca ch.6 run3) mà không đổi regex sao ở nơi khác.
+const X1_STAR_SOURCE = `(?:${CH8_STAR_SOURCE}|Thất Sát)`;
 const X1_TIER_A_STAR_RE = new RegExp(
-  `^(?:sao\\s+)?(?:${CH8_STAR_SOURCE})(?!\\p{L})`,
+  `^(?:sao\\s+)?(?:${X1_STAR_SOURCE})(?!\\p{L})`,
   "iu",
 );
 
 const X1_LEFT_END_STAR_RE = new RegExp(
-  `(?<!\\p{L})(?:${CH8_STAR_SOURCE})(?:\\s*\\[[^\\]]+\\])?$`,
+  `(?<!\\p{L})(?:${X1_STAR_SOURCE})(?:\\s*\\[[^\\]]+\\])?$`,
   "iu",
 );
 
@@ -846,7 +849,15 @@ export function trySplitOpeningSentenceDeterministic(
     const leftWords = countAuditWords(effectiveLeft);
     if (leftWords < 8 || leftWords > 30) continue;
     if (!X1_PREDICATE_RE.test(effectiveLeft)) continue;
-    if (X1_LEFT_END_STAR_RE.test(effectiveLeft) && X1_TIER_A_STAR_RE.test(rawRight)) {
+    // Liệt kê sao nối tiếp (ca mở đầu ch.6 run3: «…với Liêm Trinh [Lợi],
+    // Thất Sát [Miếu] cùng Lưu Kình Dương…, khiến đương số…»): tách tại
+    // dấu phẩy liệt kê được phép khi vế phải chứa mệnh đề hệ quả đứng
+    // được một mình; liệt kê thuần không vị ngữ vẫn bị chặn như cũ.
+    if (
+      X1_LEFT_END_STAR_RE.test(effectiveLeft) &&
+      X1_TIER_A_STAR_RE.test(rawRight) &&
+      !/(?<!\p{L})(?:khiến|giúp|tạo nên|mang lại|dẫn đến)(?!\p{L})/iu.test(rawRight)
+    ) {
       continue;
     }
 

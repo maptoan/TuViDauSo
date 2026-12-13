@@ -32,6 +32,7 @@ import { injectDeterministicCanCu, normalizeCanCuPalaceAlias } from "../src/lib/
 import {
   buildClRewriteTargets,
   clFactTokensPreserved,
+  clViolationsHaveNew,
   diffWhitelistOk,
   locateSentenceOccurrence,
   normalizeClSentenceKey,
@@ -43,6 +44,16 @@ import {
   violationMultisetNonRegressing,
   type ClRewriteTarget,
 } from "../src/lib/dossier-v3/cl-repair.ts";
+import {
+  STRUCTURED_CL_TEMPERATURE,
+  buildStructuredClPrompt,
+  buildStructuredClSchema,
+  parseStructuredClPayload,
+  resolveStructuredPayload,
+  structuredFactTokensPreserved,
+  structuredFeedbackLine,
+  structuredTargetFromClTarget,
+} from "../src/lib/dossier-v3/structured-cl.ts";
 import {
   auditProxyClarity,
   classifyAdvisorySentences,
@@ -160,6 +171,13 @@ export interface GenerateWithRetryParams<TMeta = unknown> {
     prompt: string;
     attemptIndex: number;
     reason: ChapterRetryReason | null;
+    /** Lượt structured-output Pha 5: schema/mime/temperature/maxContinuations=0. */
+    structured?: {
+      responseSchema: Record<string, unknown>;
+      responseMimeType: string;
+      temperature: number;
+      maxContinuations: number;
+    };
   }) => Promise<ChapterAttemptResult<TMeta>>;
   transformTextBeforeAudit?: (rawText: string) => TransformedChapterAttempt;
   onRetrying?: (info: {
@@ -7631,11 +7649,11 @@ export async function generateWithRetry<TMeta = unknown>(
       const rStyleAudit = auditChapterStyle(r012.text, styleAuditOptions);
       const prevCritCount = chosenAudit.auditFlags.filter((f) => f.severity === "critical").length;
       const nextCritCount = rAudit.auditFlags.filter((f) => f.severity === "critical").length;
-      const prevClPairs = new Set(
-        chosenStyleAudit.clarityViolations.map((v) => v.rule + "||" + v.sentence.normalize("NFC").trim()),
-      );
-      const hasNewClPair = rStyleAudit.clarityViolations.some(
-        (v) => !prevClPairs.has(v.rule + "||" + v.sentence.normalize("NFC").trim()),
+      // R-01 structured mục 1.6: mảnh câu sau tách còn trượt cùng mã luật
+      // không tính vi phạm mới; mã khác/câu ngoài gốc vẫn chặn.
+      const hasNewClPair = clViolationsHaveNew(
+        chosenStyleAudit.clarityViolations,
+        rStyleAudit.clarityViolations,
       );
       if (
         nextCritCount <= prevCritCount &&
@@ -7710,11 +7728,9 @@ export async function generateWithRetry<TMeta = unknown>(
       if (r012.changed && compareFactTokenMultisets(cur, r012.text).ok) {
         const beforeR012 = auditChapterStyle(cur, styleAuditOptions);
         const afterR012 = auditChapterStyle(r012.text, styleAuditOptions);
-        const prevClPairs = new Set(
-          beforeR012.clarityViolations.map((v) => v.rule + "||" + v.sentence.normalize("NFC").trim()),
-        );
-        const hasNewClPair = afterR012.clarityViolations.some(
-          (v) => !prevClPairs.has(v.rule + "||" + v.sentence.normalize("NFC").trim()),
+        const hasNewClPair = clViolationsHaveNew(
+          beforeR012.clarityViolations,
+          afterR012.clarityViolations,
         );
         if (
           !hasNewClPair &&
@@ -7742,13 +7758,9 @@ export async function generateWithRetry<TMeta = unknown>(
       if (clFb.changed) {
         // L6 (C-2): chỉ nhận fallback khi không phát sinh lỗi CL mới theo
         // danh tính câu (vd CL-08 mới) trên toàn văn; audit cuối vẫn chặn.
-        const beforeFbCl = new Set(
-          lintClarity(cur, clarityOpts).violations.map(
-            (v) => v.rule + "||" + v.sentence.normalize("NFC").trim(),
-          ),
-        );
-        const hasNewFbCl = lintClarity(clFb.text, clarityOpts).violations.some(
-          (v) => !beforeFbCl.has(v.rule + "||" + v.sentence.normalize("NFC").trim()),
+        const hasNewFbCl = clViolationsHaveNew(
+          lintClarity(cur, clarityOpts).violations,
+          lintClarity(clFb.text, clarityOpts).violations,
         );
         if (!hasNewFbCl) {
           cur = clFb.text;
@@ -8334,6 +8346,11 @@ export async function generateWithRetry<TMeta = unknown>(
         const prog = pCnt < prevProxyCnt || (isClTarget && clRed && pCnt <= prevProxyCnt);
         return (
           prog &&
+          // Đột biến bù tỉ lệ sau structured: đa tập CL không xấu đi (1.5).
+          violationMultisetNonRegressing(
+            prevSnap.styleAudit.clarityViolations,
+            c.styleAudit.clarityViolations,
+          ).ok &&
           c.styleAudit.starPalaceSentenceWordRatio <= ratioLimit &&
           checkHardGatesNonRegressing(prevSnap, c, { chapterMode: params.chapterMode }).ok &&
           bandDistance(c.styleAudit.wordCount) <= prePha5BandDist + 8
@@ -8583,45 +8600,23 @@ export async function generateWithRetry<TMeta = unknown>(
       }
       if (proxyTargets.length === 0) break;
 
-      const hadPrevFeedback = prevProxyFeedback.length > 0;
-      const targetLine = (t: ClRewriteTarget): string =>
-        "[" + t.id + "] (" + t.rules.join("+") + ": " + t.reasons.join(" | ") + ") " + t.sentence +
-        "\n    Ngữ cảnh đoạn kề: " + pha5ContextFor(bestGateCand.text, t);
-      const cl03Targets = proxyTargets.filter((t) => t.rules.includes("CL-03"));
-      const cl08Targets = proxyTargets.filter((t) => t.rules.includes("CL-08") && !t.rules.includes("CL-03"));
-      const otherTargets = proxyTargets.filter(
-        (t) => !t.rules.includes("CL-03") && !t.rules.includes("CL-08"),
+      // Structured-output slot Khuyên (đăng ký C-3 mục 1): model điền
+      // trường theo schema enum, render xác định, pipeline nhận giữ nguyên.
+      // Parse/schema/validate lỗi tính vào vòng, phản hồi theo ID vòng sau;
+      // không fallback văn bản tự do.
+      const structuredTargets = proxyTargets.map((t) =>
+        structuredTargetFromClTarget(
+          t,
+          pha5ContextFor(bestGateCand.text, t),
+          params.verifyOptions.sectionId,
+        ),
       );
-      const proxyPrompt = [
-        "[SỬA CÂU RÕ NGHĨA & HÀNH ĐỘNG ĐỜI SỐNG SAU CỔNG CUỐI — " + (params.verifyOptions.sectionId ?? params.chapterMode) + "]:",
-        "Hãy viết lại CHỈ các câu dưới đây, giữ nguyên mọi câu đạt. Trả về đúng ID theo định dạng [clt-...] ... cho từng câu:",
-        "- CẤM thêm số năm 4 chữ số hoặc số kèm 'tuổi'. Giữ nguyên thẻ [Nguồn: ...], sao/cung, Tứ Hóa, độ sáng, Can Chi và hướng biến chuyển nếu có.",
-        "- Dòng Khuyên/Tóm lại khóa mẫu: đúng một hành động + một đối tượng cụ thể + một mốc số/đơn vị, tối đa 20 từ; cấm dấu chấm phẩy nối hai hành động; cấm động từ chung chung gắn mốc bề mặt.",
-        ...(cl03Targets.length > 0
-          ? [
-              "",
-              "[KHUÔN CL-03 — hành động/đối tượng/mốc]: mở đầu bằng động từ hành vi cụ thể (ghi, hỏi, kiểm tra, đọc lại, ký, đặt, dành, hẹn, chốt, lập, ngủ, tập, đi bộ, đo, ăn, uống, gọi, gặp, nộp, thanh toán, tiết kiệm, rà soát, soạn); kèm tân ngữ đời sống cụ thể VÀ mốc số/đơn vị; mệnh đề <= 25 từ, tổng câu <= 35 từ; cấm mở đầu bằng duy trì/theo dõi/lưu ý/chú ý/phân biệt/cân nhắc/chuẩn bị/giữ.",
-              ...cl03Targets.map(targetLine),
-            ]
-          : []),
-        ...(cl08Targets.length > 0
-          ? [
-              "",
-              "[KHUÔN CL-08 — hướng/miền/biểu hiện quan sát được]: giữ nguyên hướng biến chuyển + miền đời sống của câu gốc, bổ sung biểu hiện quan sát được (sự kiện/đối tượng cụ thể) ngay trong câu; giữ nguyên 100% năm/số/thẻ nguồn/sao/cung/Hóa, không bịa dự kiện mới, không đổi hướng.",
-              ...cl08Targets.map(targetLine),
-            ]
-          : []),
-        ...(otherTargets.length > 0
-          ? [
-              "",
-              "[KHUÔN CÂU TƯ VẤN KHÁC]: động từ hành vi cụ thể + tân ngữ đời sống + mốc số/đơn vị, câu <= 35 từ.",
-              ...otherTargets.map(targetLine),
-            ]
-          : []),
-        ...(hadPrevFeedback
-          ? ["", "[PHẢN HỒI LỖI LƯỢT TRƯỚC THEO ID — HÃY SỬA ĐÚNG CÁC LỖI NÀY]:", ...prevProxyFeedback]
-          : []),
-      ].join("\n");
+      const proxyPrompt = buildStructuredClPrompt({
+        sectionLabel: params.verifyOptions.sectionId ?? params.chapterMode,
+        sectionId: params.verifyOptions.sectionId,
+        targets: structuredTargets,
+        feedback: prevProxyFeedback,
+      });
 
       const pIdx = llmCallCount;
       llmCallCount += 1;
@@ -8632,6 +8627,12 @@ export async function generateWithRetry<TMeta = unknown>(
           prompt: proxyPrompt,
           attemptIndex: pIdx,
           reason: "clarity_sentence_rewrite",
+          structured: {
+            responseSchema: buildStructuredClSchema(),
+            responseMimeType: "application/json",
+            temperature: STRUCTURED_CL_TEMPERATURE,
+            maxContinuations: 0,
+          },
         });
       } catch (err) {
         pAttempt = { rawText: "", wasInterrupted: true, error: err };
@@ -8661,31 +8662,36 @@ export async function generateWithRetry<TMeta = unknown>(
       if (pAttempt.wasInterrupted || pAttempt.error !== undefined || !pAttempt.rawText.trim()) {
         proxyRejections.push("try" + proxyTry + ":empty_or_error");
         auditTurn("empty_or_error");
-        prevProxyFeedback = proxyTargets.map(
-          (t) => "[" + t.id + "] Lượt trước rỗng/lỗi — hãy viết lại theo khuôn của mã luật.",
+        prevProxyFeedback = proxyTargets.map((t) =>
+          structuredFeedbackLine(t.id, ["json_parse"]),
         );
         continue;
       }
-      const cleanedP = stripRewriteFences(pAttempt.rawText);
+      const parsedStructured = parseStructuredClPayload(pAttempt.rawText);
+      if (!parsedStructured.ok) {
+        proxyRejections.push("try" + proxyTry + ":" + parsedStructured.code);
+        auditTurn(parsedStructured.code);
+        prevProxyFeedback = proxyTargets.map((t) =>
+          structuredFeedbackLine(t.id, [parsedStructured.code]),
+        );
+        continue;
+      }
       const replacementsById = new Map<string, string>();
-      {
-        const blockRe = /\[(clt-[^\]]+|\d+)\]\s*([\s\S]*?)(?=\[(?:clt-[^\]]+|\d+)\]|$)/g;
-        let bm: RegExpExecArray | null;
-        while ((bm = blockRe.exec(cleanedP)) !== null) {
-          const key = bm[1];
-          const body = bm[2].trim();
-          if (!body) continue;
-          if (key.startsWith("clt-")) {
-            replacementsById.set(key, body);
-          } else {
-            const idx = Number(key) - 1;
-            if (idx >= 0 && idx < proxyTargets.length) {
-              replacementsById.set(proxyTargets[idx].id, body);
-            }
+      const structuredKindById = new Map<string, "advice" | "manifestation">();
+      const structuredMilestoneById = new Map<string, string>();
+      const structuredRejectById = new Map<string, string[]>();
+      for (const resolution of resolveStructuredPayload(
+        parsedStructured.payload,
+        structuredTargets,
+      )) {
+        structuredKindById.set(resolution.id, resolution.kind);
+        if (resolution.ok && resolution.rendered) {
+          replacementsById.set(resolution.id, resolution.rendered);
+          if (resolution.kind === "advice" && resolution.item && "milestone" in resolution.item) {
+            structuredMilestoneById.set(resolution.id, resolution.item.milestone);
           }
-        }
-        if (replacementsById.size === 0 && proxyTargets.length === 1 && cleanedP.trim()) {
-          replacementsById.set(proxyTargets[0].id, cleanedP.trim());
+        } else {
+          structuredRejectById.set(resolution.id, resolution.codes);
         }
       }
       let proxyAppliedInTurn = 0;
@@ -8698,11 +8704,22 @@ export async function generateWithRetry<TMeta = unknown>(
           nextProxyFeedback.push("[" + target.id + "] " + feedback);
         };
         if (!rep) {
-          reject("repair_null", "Bỏ trống — hãy viết lại theo khuôn của mã luật.");
+          const codes = structuredRejectById.get(target.id) ?? ["item_missing"];
+          proxyRejections.push("try" + proxyTry + ":" + target.id + ":" + codes.join("+"));
+          nextProxyFeedback.push(structuredFeedbackLine(target.id, codes));
           continue;
         }
         if (rep === orig) {
-          reject("no_progress", "Không đổi — hãy viết lại theo khuôn của mã luật.");
+          reject("no_progress", "Không đổi — hãy điền trường structured theo schema.");
+          continue;
+        }
+        // Ngoại lệ diff whitelist duy nhất của manifestation: giữ nguyên
+        // câu gốc, chỉ chèn câu biểu hiện tại biên câu đích.
+        if (
+          structuredKindById.get(target.id) === "manifestation" &&
+          !rep.startsWith(orig.replace(/[.!?…]+$/u, ""))
+        ) {
+          reject("diff_whitelist_manifestation", "Bị loại (manifestation không giữ nguyên câu gốc) — chỉ chèn câu biểu hiện sau câu gốc.");
           continue;
         }
         if (target.isConclusionLine && rep.includes(";")) {
@@ -8726,9 +8743,13 @@ export async function generateWithRetry<TMeta = unknown>(
           reject("tuoi_added", "Bị loại (thêm số kèm 'tuổi') — cấm thêm tuổi.");
           continue;
         }
-        const factCheck = clFactTokensPreserved(orig, rep, {
-          strict: target.rules.includes("CL-08"),
-        });
+        // Bảo toàn token structured: miễn trừ riêng số trong milestone;
+        // manifestation giữ nguyên câu gốc nên token gốc còn đủ.
+        const factCheck = structuredFactTokensPreserved(
+          orig,
+          rep,
+          structuredMilestoneById.get(target.id) ?? "",
+        );
         if (!factCheck.ok) {
           reject(
             "fact_token_mismatch:" + [...factCheck.missing, ...factCheck.extra].join("+"),
@@ -8736,9 +8757,9 @@ export async function generateWithRetry<TMeta = unknown>(
           );
           continue;
         }
-        // Mục 6.3: cấm readerProxyPass làm cổng nhận CL-08; CL-08 nhận theo
-        // lint toàn văn + bảo toàn token dự kiện ở dưới.
-        if (!target.rules.includes("CL-08")) {
+        // Mục 6.3: cấm readerProxyPass làm cổng nhận manifestation CL-08;
+        // advice (kể cả câu đồng thời CL-03+CL-08) vẫn qua proxy.
+        if (structuredKindById.get(target.id) !== "manifestation") {
           const proxyChk = readerProxyPass(rep, { isConclusionLine: target.isConclusionLine });
           if (!proxyChk.passed) {
             reject(
@@ -8811,7 +8832,7 @@ export async function generateWithRetry<TMeta = unknown>(
       }
       auditTurn("applied_" + proxyAppliedInTurn);
       prevProxyFeedback = nextProxyFeedback;
-      if (proxyAppliedInTurn === 0 && (hadPrevFeedback || prevProxyFeedback.length === 0)) break;
+      if (proxyAppliedInTurn === 0 && proxyTry >= PHA5_REWRITE_MAX_TURNS) break;
     }
     // Post-LLM deterministic fallback for remaining proxy/CL failures (per-sentence)
     {
@@ -8863,8 +8884,14 @@ export async function generateWithRetry<TMeta = unknown>(
           const postFb = runDeterministicGatePass(repRes.text);
           const postFbProxyCount = auditProxyClarity(postFb.text, clarityOpts).failedCount;
           const clReduced = postFb.styleAudit.clarityViolations.length < bestGateCand.styleAudit.clarityViolations.length;
+          // Fallback xác định sau structured: đa tập CL không xấu đi (1.5).
+          const fbMultisetOk = violationMultisetNonRegressing(
+            bestGateCand.styleAudit.clarityViolations,
+            postFb.styleAudit.clarityViolations,
+          ).ok;
           const progressOk =
-            postFbProxyCount < curProxyCount || (rt.isClTarget && clReduced && postFbProxyCount <= curProxyCount);
+            fbMultisetOk &&
+            (postFbProxyCount < curProxyCount || (rt.isClTarget && clReduced && postFbProxyCount <= curProxyCount));
           const gateRes = checkHardGatesNonRegressing(bestGateCand, postFb, { chapterMode: params.chapterMode });
           const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
           const ratioCapOk = postFb.styleAudit.starPalaceSentenceWordRatio <= ratioLimit;
@@ -8920,6 +8947,11 @@ export async function generateWithRetry<TMeta = unknown>(
               postTrim6.styleAudit.starPalaceSentenceWordRatio <= bestGateCand.styleAudit.starPalaceSentenceWordRatio
             : true;
         if (
+          // Trim Pha 6 sau structured: đa tập CL không xấu đi (mục 1.5).
+          violationMultisetNonRegressing(
+            bestGateCand.styleAudit.clarityViolations,
+            postTrim6.styleAudit.clarityViolations,
+          ).ok &&
           checkHardGatesNonRegressing(bestGateCand, postTrim6, { chapterMode: params.chapterMode }).ok &&
           ratioOk6 &&
           bandDistance(postTrim6.styleAudit.wordCount) <= bandDistance(bestGateCand.styleAudit.wordCount)
