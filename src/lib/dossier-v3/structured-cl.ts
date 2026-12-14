@@ -1327,6 +1327,7 @@ const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
   [/tổng\s+tiền\s+50\s+triệu\s+đồng,\s+hạn\s+6\s+tháng,\s+điều\s+kiện\s+phạt\s+cọc\s+trên\s+giấy\s+tờ/giu, "ghi rõ trên giấy tờ tổng tiền 50 triệu đồng, hạn 6 tháng, điều kiện phạt cọc"],
   [/dòng\s+tiền\s+đầu\s+tư\s+cần\s+kiểm\s+soát\s+chặt\s+chẽ/giu, "đương số kiểm soát sát dòng tiền đầu tư"],
   [/tuy\s+nhiên\s+các\s+khoản\s+chi\s+lớn\s+cần\s+có\s+kế\s+hoạch\s+dự\s+phòng/giu, "đương số lên phương án dự phòng cho các khoản chi lớn"],
+  [/Hít\s+thở\s+sâu\s+(\d+)\s+phút\s+mỗi\s+sáng(?:\s+sớm)?/giu, "Đương số hít thở sâu $1 phút mỗi sáng và ghi nhịp thở vào sổ sức khỏe"],
 ];
 
 function cl03HasTrueAdvisoryMarker(sentence: string): boolean {

@@ -80,9 +80,9 @@ export function collectGateTargets(params: {
       kind: "opening",
       sentence: s,
       words: countWords(s),
-      maxWords: 40,
+      maxWords: 32,
       instruction:
-        "Viết lại thành 1–2 câu, câu ĐẦU tối đa 25 từ, mỗi câu tối đa 40 từ, tổng tối đa 40 từ. Mở bằng kết luận đời sống, giữ nguyên mọi tên sao/cung/Hóa/số/năm trong câu gốc, không thêm dữ kiện mới.",
+        "Viết lại thành 1–2 câu, câu ĐẦU tối đa 25 từ, TỔNG tối đa 32 từ (tự đếm từ trước khi xuất). Mở bằng kết luận đời sống, giữ nguyên mọi tên sao/cung/Hóa/số/năm/thẻ [Nguồn: ...] trong câu gốc, không thêm dữ kiện mới.",
     });
   }
 
@@ -142,6 +142,28 @@ export function deterministicSplitCandidate(sentence: string): string | null {
     return left + ". " + rightCap + ".";
   }
   return null;
+}
+
+/**
+ * Rút câu mở xác định: bỏ cụm cường điệu, tách mệnh đề chứng sao
+ * "do/nhờ sao X ..." thành câu chứng ngắn riêng. Chỉ là ứng viên;
+ * caller nhận theo audit tiến bộ, không hồi quy.
+ */
+export function deterministicOpeningShorten(sentence: string): string | null {
+  let s = sentence.trim();
+  const orig = s;
+  s = s
+    .replace(/\s+nhiều\s+giai\s+đoạn(?=\s)/giu, "")
+    .replace(/\s+(?:mạnh\s+mẽ|cao\s+độ|sâu\s+xa|rõ\s+rệt|đáng\s+kể|toàn\s+diện|chặt\s+chẽ)(?=[\s,.])/giu, "")
+    .replace(/\s{2,}/gu, " ");
+  const m = s.match(/^(.+?)\s+(?:do|nhờ)\s+sao\s+(.+)$/iu);
+  if (m && countWords(m[1]) >= 8 && countWords(m[1]) <= 25) {
+    const witness = m[2].trim().replace(/\s+gây\s+ra(?=\s*\[Nguồn:|\s*[.!?…]*$)/iu, "");
+    s = m[1].trim().replace(/[.!?…]+$/u, "") + ". " +
+      witness.charAt(0).toUpperCase() + witness.slice(1);
+    if (!/[.!?…]$/u.test(s)) s += ".";
+  }
+  return s !== orig && countWords(s) < countWords(orig) ? s : null;
 }
 
 export function buildGateRepairPrompt(

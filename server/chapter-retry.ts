@@ -100,6 +100,7 @@ import {
 import {
   buildGateRepairPrompt,
   collectGateTargets,
+  deterministicOpeningShorten,
   deterministicSplitCandidate,
   numbersPreservedSubset,
   parseGateRepairPayload,
@@ -9574,7 +9575,10 @@ export async function generateWithRetry<TMeta = unknown>(
     for (let round = 0; round < 3 && chosenStyleAudit && !chosenStyleAudit.passed; round += 1) {
       let progressed = false;
       for (const t of gateTargetsNow()) {
-        const cand = deterministicSplitCandidate(t.sentence);
+        const cand =
+          t.kind === "opening"
+            ? deterministicOpeningShorten(t.sentence) ?? deterministicSplitCandidate(t.sentence)
+            : deterministicSplitCandidate(t.sentence);
         if (!cand || !chosenBodyText.includes(t.sentence)) continue;
         const accepted = gateAccept(
           chosenBodyText,

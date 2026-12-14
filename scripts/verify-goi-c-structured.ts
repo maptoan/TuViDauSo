@@ -60,6 +60,7 @@ import { generateWithRetry, MAX_CHAPTER_LLM_CALLS } from '../server/chapter-retr
 import {
   buildGateRepairPrompt,
   collectGateTargets,
+  deterministicOpeningShorten,
   deterministicSplitCandidate,
   numbersPreservedSubset,
   parseGateRepairPayload,
@@ -1378,7 +1379,7 @@ async function main(): Promise<void> {
       openingWords: 45,
       ratioExceeded: true,
     });
-    assert.ok(targets.some((t) => t.kind === 'opening' && t.maxWords === 40), JSON.stringify(targets));
+    assert.ok(targets.some((t) => t.kind === 'opening' && t.maxWords === 32), JSON.stringify(targets));
     assert.ok(targets.some((t) => t.kind === 'ratio'), JSON.stringify(targets));
     assert.ok(!targets.some((t) => t.sentence.startsWith('Căn cứ') || t.sentence.startsWith('Khuyên')));
     const split = deterministicSplitCandidate(
@@ -1391,6 +1392,13 @@ async function main(): Promise<void> {
     assert.equal(parsed?.get('g-opening'), 'Đương số cần cẩn trọng khi đầu tư.');
     assert.equal(parseGateRepairPayload('không phải json'), null);
     assert.ok(numbersPreservedSubset('Năm 2027 đương số 51 tuổi.', 'Năm 2027 đương số cần ghi sổ.'));
+    const famOpen = 'Hôn nhân của đương số trải qua nhiều giai đoạn thử thách và khoảng cách tình cảm do sao Thái Dương thế yếu tọa thủ hãm địa hội cùng Giải Thần gây ra [Nguồn: NH-STAR-012].';
+    const shortened = deterministicOpeningShorten(famOpen);
+    assert.ok(shortened && shortened.split('.')[0].split(/\s+/).length <= 25, String(shortened));
+    assert.deepEqual(lintClarity(shortened!, { sectionId: 'palaces_family' }).violations, []);
+    const breath = applyCl03DescriptiveFix('Khuyên: Hít thở sâu 15 phút mỗi sáng sớm.', 'quick_conclusion');
+    assert.deepEqual(lintClarity(breath.text, { sectionId: 'quick_conclusion' }).violations, [], breath.text);
+    assert.ok(breath.text.includes('15 phút') && breath.fixes.length > 0, breath.text);
     assert.ok(!numbersPreservedSubset('Năm 2027 đương số 51 tuổi.', 'Năm 2028 đương số cần ghi sổ.'));
   });
 
