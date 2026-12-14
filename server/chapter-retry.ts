@@ -8874,6 +8874,20 @@ export async function generateWithRetry<TMeta = unknown>(
       prevProxyFeedback = nextProxyFeedback;
       if (proxyAppliedInTurn === 0 && proxyTry >= PHA5_REWRITE_MAX_TURNS) break;
     }
+    // Bù mẫu đời sống trong trần band trước khi xét cổng của bước cắt/sửa.
+    const fillPostClStep = (candidate: GateCandidateSnapshot, ratioLimit: number): GateCandidateSnapshot => {
+      const maxWords = params.expectedMaxWords;
+      if (candidate.styleAudit.starPalaceSentenceWordRatio <= ratioLimit ||
+          typeof maxWords !== "number" || candidate.styleAudit.wordCount >= maxWords) return candidate;
+      const goal = computeRatioFillGoal(candidate.styleAudit.wordCount, candidate.styleAudit.starPalaceSentenceWordRatio, ratioLimit, maxWords);
+      const filled = applyDeterministicLifeFillers(candidate.text, candidate.styleAudit, goal, maxWords, styleAuditOptions, { targetWords: goal });
+      if (!filled.changed) return candidate;
+      return {
+        text: filled.text,
+        audit: verifyAcademicCitationsAndClaims(filled.text, params.allowedEntries, params.verifyOptions),
+        styleAudit: filled.styleAudit,
+      };
+    };
     // Chu kỳ mới panel mục 1: ngân sách structured ≤2 vòng đã cạn mà còn
     // CL-08 thì cắt câu chung chung xác định (trần 3/chương, rào Khuyên/
     // Tóm lại/Căn cứ/bullet/dự kiện duy nhất trong applyCl08Cuts), qua
@@ -8882,14 +8896,14 @@ export async function generateWithRetry<TMeta = unknown>(
       const cutResult = applyCl08Cuts(bestGateCand.text, params.verifyOptions.sectionId);
       for (const r of cutResult.rejections) proxyRejections.push("cut:" + r);
       if (cutResult.cuts.length > 0 && cutResult.text !== bestGateCand.text) {
-        const postCut: GateCandidateSnapshot = {
+        const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
+        const postCut = fillPostClStep({
           text: cutResult.text,
           audit: verifyAcademicCitationsAndClaims(cutResult.text, params.allowedEntries, params.verifyOptions),
           styleAudit: auditChapterStyle(cutResult.text, styleAuditOptions),
-        };
+        }, ratioLimit);
         const postCutProxy = auditProxyClarity(postCut.text, clarityOpts).failedCount;
         const gateRes = checkHardGatesNonRegressing(bestGateCand, postCut, { chapterMode: params.chapterMode });
-        const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
         const ratioOk = postCut.styleAudit.starPalaceSentenceWordRatio <= ratioLimit;
         const bandOk = bandDistance(postCut.styleAudit.wordCount) <= prePha5BandDist + 60;
         if (gateRes.ok && ratioOk && bandOk && postCutProxy <= curProxyCount) {
@@ -8921,14 +8935,14 @@ export async function generateWithRetry<TMeta = unknown>(
         for (const r of fixResult.rejections) proxyRejections.push("cl03fix:" + r);
         if (fixResult.fixes.length === 0 || fixResult.text === bestGateCand.text) break;
         if (fixResult.fixes.length > 0 && fixResult.text !== bestGateCand.text) {
-          const postFix: GateCandidateSnapshot = {
+          const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
+          const postFix = fillPostClStep({
             text: fixResult.text,
             audit: verifyAcademicCitationsAndClaims(fixResult.text, params.allowedEntries, params.verifyOptions),
             styleAudit: auditChapterStyle(fixResult.text, styleAuditOptions),
-          };
+          }, ratioLimit);
           const postFixProxy = auditProxyClarity(postFix.text, clarityOpts).failedCount;
           const gateRes = checkHardGatesNonRegressing(bestGateCand, postFix, { chapterMode: params.chapterMode });
-          const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
           const ratioOk = postFix.styleAudit.starPalaceSentenceWordRatio <= ratioLimit;
           const bandOk = bandDistance(postFix.styleAudit.wordCount) <= prePha5BandDist + 60;
           if (gateRes.ok && ratioOk && bandOk && postFixProxy <= curProxyCount) {

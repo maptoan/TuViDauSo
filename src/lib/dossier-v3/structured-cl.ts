@@ -1226,6 +1226,7 @@ const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
   [/đòi\s+hỏi\s+đương\s+số\s+phải/giu, "gắn với việc đương số"],
   [/cần\s+được\s+ưu\s+tiên\s+hàng\s+đầu/giu, "cần tập thể chất 20 phút mỗi ngày"],
   [/cần\s+được\s+ưu\s+tiên\s+chăm\s+sóc\s+đúng\s+mức/giu, "cần chăm sóc đúng mức 20 phút mỗi ngày"],
+  [/cần\s+được\s+quan\s+tâm\s+đúng\s+mức/giu, "cần chăm sóc đúng mức 20 phút mỗi ngày"],
   [/cần\s+đặc\s+biệt\s+lưu\s+ý/giu, "đáng chú ý"],
 ];
 
@@ -1328,12 +1329,16 @@ export function applyCl03DescriptiveFix(
           [/bàn\s+bạc/iu, "trao đổi"], [/thảo\s+luận/iu, "trao đổi"], [/lắng\s+nghe/iu, "trao đổi"],
           [/quản\s+lý/iu, "kiểm tra"], [/trò\s+chuyện/iu, "trao đổi"], [/kết\s+hợp/iu, "kiểm tra"],
           [/chăm\s+sóc/iu, "tập"], [/kiểm\s+soát/iu, "kiểm soát"],
+          [/(?<!\p{L})rà\s+soát(?!\p{L})/iu, "kiểm tra"],
+          [/(?<!\p{L})đề\s+phòng(?!\p{L})/iu, "kiểm tra"],
+          [/(?<!\p{L})tích\s+lũy(?!\p{L})/iu, "kiểm tra"],
+          [/(?<!\p{L})quan\s+tâm(?!\p{L})/iu, "tập"],
         ];
         const verbHit = VERB_MAP.find(([re]) => re.test(target.sentence));
         const enumVerb = CL_ACTION_VERBS.find((v) =>
           new RegExp("(?<!\\p{L})" + v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(target.sentence));
         const verb = verbHit?.[1] ?? enumVerb;
-        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS, "vợ", "chồng", "con cái", "thể chất", "dòng tiền", "đối tác", "đồng nghiệp", "công việc", "tài chính", "hợp tác"]
+        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS, "vợ", "chồng", "con cái", "thể chất", "dòng tiền", "đối tác", "đồng nghiệp", "công việc", "tài chính", "hợp tác", "hóa đơn", "biên lai", "gia đạo", "pháp lý", "tranh chấp", "điền sản", "giấy tờ", "sức khỏe"]
           .filter((n) => n.trim().split(/\s+/u).length >= 2 || ["vợ", "chồng"].includes(n))
           .filter((n) => lower(target.sentence).includes(lower(n)))
           .sort((a, b) => b.length - a.length);
@@ -1345,7 +1350,9 @@ export function applyCl03DescriptiveFix(
           const docSuffix = /giấy tờ|biên bản|hợp đồng|văn bản/iu.test(objects[0]) ? ", số tiền và người ký" : "";
           const withObj = (objects[0] === "vợ" || objects[0] === "chồng") ? "với " + objects[0] : objects[0];
           const rendered = prefix + (prefix ? "" : "Đương số ") + verb + " " + withObj + docSuffix + " " + (origMs ?? cl03MilestoneFor(target.sentence)) + ".";
-          if (readerProxyPass(rendered, { isConclusionLine: false }).passed &&
+          const ageFacts = target.sentence.match(/\d+\s+tuổi/giu) ?? [];
+          if (ageFacts.every((age) => rendered.includes(age)) &&
+              readerProxyPass(rendered, { isConclusionLine: false }).passed &&
               tryReplace(rendered, "template")) { progressed = true; break; }
         }
       }

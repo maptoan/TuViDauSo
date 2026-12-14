@@ -1114,6 +1114,38 @@ async function main(): Promise<void> {
     assert.ok(result.fixes.every((f) => f.route !== 'template'), result.text);
   });
 
+  await check('Run14: bốn câu hồi quy và âm tính ánh xạ', () => {
+    const sentences = [
+      'Tóm lại: Rà soát lại tất cả 10 hóa đơn chi tiêu trong tháng, giữ lại các biên lai quan trọng trước ngày 5 hàng tháng.',
+      'Việc tích lũy điền sản và quản lý gia đạo có nền móng vững chắc nhưng cần đề phòng tranh chấp pháp lý nhỏ.',
+      'Năm hai nghìn không trăm hai mươi chín, công việc chuyên môn đòi hỏi sự tập trung cao độ để tránh sai sót giấy tờ; sức khỏe cá nhân cần được quan tâm đúng mức.',
+    ];
+    for (const sentence of sentences) {
+      const before = lintClarity(sentence, { sectionId: 'horizon_10y' }).violations;
+      const result = applyCl03DescriptiveFix(sentence, 'horizon_10y');
+      const after = lintClarity(result.text, { sectionId: 'horizon_10y' }).violations;
+      assert.ok(before.length > 0, sentence);
+      assert.ok(result.fixes.length > 0, sentence);
+      assert.equal(after.length, 0, result.text);
+      assert.ok(violationMultisetNonRegressing(before, after).ok, result.text);
+    }
+    const trend = 'Cơ hội công việc và tài lộc của đương số trong dài hạn này biến động đan xen giữa tích lũy điền sản và ngoại giao xã.';
+    const paragraph = NEIGHBOR + ' ' + trend + ' ' + NEIGHBOR;
+    const before = lintClarity(paragraph, { sectionId: 'horizon_10y' }).violations;
+    assert.ok(before.some((v) => v.sentence.includes('tích lũy điền sản')));
+    const cut = applyCl08Cuts(paragraph, 'horizon_10y');
+    const fixed = applyCl03DescriptiveFix(cut.text, 'horizon_10y');
+    const after = lintClarity(fixed.text, { sectionId: 'horizon_10y' }).violations;
+    assert.ok(cut.cuts.length + fixed.fixes.length > 0);
+    assert.equal(after.length, 0, fixed.text);
+    assert.ok(violationMultisetNonRegressing(before, after).ok);
+    const control = 'Tóm lại: Đương số kiểm soát chi tiêu gia đình và ghi chép mỗi tối 15 phút.';
+    const controlResult = applyCl03DescriptiveFix(control, 'palaces_core');
+    assert.ok(!controlResult.fixes.some((f) => f.route === 'template') || controlResult.text.includes('kiểm soát'), controlResult.text);
+    const vague = 'Tóm lại: Đương số rà soát kỹ lưỡng mọi việc mỗi tuần.';
+    assert.ok(applyCl03DescriptiveFix(vague, 'palaces_core').fixes.every((f) => f.route !== 'template'));
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);
