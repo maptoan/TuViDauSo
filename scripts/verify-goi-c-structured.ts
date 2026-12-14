@@ -1319,6 +1319,19 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('Run24 tách Khuyên đa hành động social_health', () => {
+    const cases = [
+      'Khuyên: Giữ lại toàn bộ biên lai giấy tờ và hồ sơ nhà đất của gia đình trong tủ khóa có chìa riêng, lập bảng kê chi tiết các khoản giao dịch tài chính với trưởng bối trước ngày 15 hàng tháng.',
+      'Khuyên: Lập danh sách 5 người thân thiết để giữ liên lạc định kỳ qua điện thoại vào ngày cuối tuần, không vay mượn tiền bạc với người ngoài mà không có giấy cam kết trả nợ trong 30 ngày.',
+      'Khuyên: Rà soát lại danh sách đối tác làm ăn trước ngày 20 hằng tháng, chấm dứt hợp tác với 2 cá nhân có biểu hiện gian dối tài chính hoặc chậm trễ bàn giao công việc quá 7 ngày.',
+    ];
+    for (const sentence of cases) {
+      const result = applyCl03DescriptiveFix(sentence, 'palaces_social_health');
+      assert.deepEqual(lintClarity(result.text, { sectionId: 'palaces_social_health' }).violations, [], result.text);
+      assert.ok(result.fixes.length > 0, sentence);
+    }
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);
