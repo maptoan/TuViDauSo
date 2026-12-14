@@ -1117,6 +1117,14 @@ export function applyCl08Cuts(
       cutsInChapter: cutsAlreadyInChapter + cuts.length,
     });
     if (!eligibility.eligible) {
+      if (eligibility.code === "cut_sole_fact" || eligibility.code === "cut_conclusion_line") {
+        const repaired = applyCl08BlockedManifestation(text, target, sectionId);
+        if (repaired) {
+          text = repaired;
+          cuts.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules] });
+          continue;
+        }
+      }
       rejections.push(target.id + ":" + eligibility.code);
       // Không cắt được câu này thì thử câu CL-08 kế tiếp bằng cách tạm
       // loại nó khỏi danh sách xét trong lượt này: dừng nếu chỉ còn nó.
@@ -1149,6 +1157,35 @@ export function applyCl08Cuts(
   return { text, cuts, rejections };
 }
 
+/** Giữ câu gốc, nối biểu hiện từ miền có ngay trong câu bị chặn cắt. */
+function applyCl08BlockedManifestation(
+  text: string,
+  target: ClRewriteTarget,
+  sectionId: string | undefined,
+): string | null {
+  const loc = locateSentenceOccurrence(text, target.sentence, target.occurrenceIndex);
+  if (!loc) return null;
+  const original = text.slice(loc.start, loc.start + loc.length);
+  const before = lintClarity(text, { sectionId }).violations;
+  const { domainIds } = cl08DomainsInSentence(original);
+  for (const domain of CL08_BANK_DOMAINS) {
+    if (!domainIds.includes(domain.domainId)) continue;
+    for (const variant of domain.variants) {
+      if (validateCl08BankVariant(domain.domainId, variant).length) continue;
+      const clause = variant.replace(/^(?:Điều này biểu hiện ở|Điều này hiện rõ qua|Việc này hiện rõ qua)\s+/u, "");
+      if (clause === variant) continue;
+      const ending = /[.!?…]+$/u.exec(original);
+      const stem = ending ? original.slice(0, -ending[0].length) : original;
+      const inserted = ", thể hiện qua " + clause.replace(/[.!?…]+$/u, "");
+      const candidate = text.slice(0, loc.start) + stem + inserted + (ending?.[0] ?? "") + text.slice(loc.start + loc.length);
+      const after = lintClarity(candidate, { sectionId }).violations;
+      const progress = violationMultisetNonRegressing(before, after);
+      if (progress.ok && progress.removedCount > 0) return candidate;
+    }
+  }
+  return null;
+}
+
 function applyCl08CutsSingle(
   text: string,
   target: ClRewriteTarget,
@@ -1174,7 +1211,11 @@ function applyCl08CutsSingle(
     paragraph,
     cutsInChapter,
   });
-  if (!eligibility.eligible) return null;
+  if (!eligibility.eligible) {
+    if (eligibility.code !== "cut_sole_fact" && eligibility.code !== "cut_conclusion_line") return null;
+    const repaired = applyCl08BlockedManifestation(text, target, sectionId);
+    return repaired ? { text: repaired, cut: { targetId: target.id, sentence: target.sentence, rules: [...target.rules] } } : null;
+  }
   let end = loc.start + loc.length;
   // Nuốt dấu kết câu + khoảng trắng kề để không để lại " ." hay hai dấu cách.
   while (end < text.length && /[.!?…]/u.test(text[end])) end += 1;

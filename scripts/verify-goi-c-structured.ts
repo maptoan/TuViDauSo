@@ -954,6 +954,26 @@ async function main(): Promise<void> {
     }).code, 'cut_not_cl08');
   });
 
+  await check('Run15 CL-08 giữ dự kiện và nối biểu hiện đúng miền', () => {
+    const samples = [
+      '(Sự Kiện Trong Năm) Năm 2027 mở trục biến động mạnh mẽ tại nơi Cung Lưu Mệnh Cung tọa thủ, tác động trực tiếp đến nhịp sống nghề nghiệp và các mối quan hệ xã giao của đương số.',
+      'Năm 2027 sức khỏe có xu hướng biến động mạnh mẽ trong giai đoạn này.',
+      'Năm 2027 tài chính có xu hướng biến động mạnh mẽ trong giai đoạn này.',
+    ];
+    for (const original of samples) {
+      const before = lintClarity(original, { sectionId: 'period_next' }).violations;
+      assert.ok(before.some((v) => v.rule === 'CL-08'), JSON.stringify(before));
+      const res = applyCl08Cuts(original, 'period_next');
+      assert.equal(res.cuts.length, 1, JSON.stringify(res));
+      assert.ok(res.text.includes(original.slice(0, -1)), res.text);
+      assert.ok(res.text.includes(', thể hiện qua '), res.text);
+      assert.ok(lintClarity(res.text, { sectionId: 'period_next' }).violations.length < before.length, res.text);
+      assert.equal(applyCl08Cuts(original, 'period_next', 3).text, original);
+    }
+    const noDomain = 'Năm 2027 xu hướng biến chuyển rõ rệt.';
+    assert.equal(applyCl08Cuts(noDomain, 'period_next').text, noDomain);
+  });
+
   await check('Chu kỳ mới indicatorId enum + gợi ý miền ngữ cảnh + fallback hash', () => {
     const schema = JSON.stringify(buildStructuredClSchema());
     assert.ok(schema.includes('indicatorId') && schema.includes('cong_viec#0'), 'schema thiếu indicatorId enum');
