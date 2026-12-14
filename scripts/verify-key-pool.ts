@@ -608,6 +608,34 @@ async function runTests() {
       console.log('  -> Đạt: 503 got status: UNAVAILABLE được phân loại MODEL_UNAVAILABLE và bảo toàn 100 điểm cho key.');
     }
 
+    {
+      for (const model of ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']) {
+        const mgr = new KeyPoolManager(fs.mkdtempSync(path.join(tmpDir, 'run12-daily-')));
+        mgr.confirmBatchImport(mgr.previewBatchImport(fakeKey('Run12Daily')).previewSessionId);
+        mgr.updateModelConfig({ defaultModel: 'gemini-3.5-flash-lite', fallbackModel: 'gemini-4-hydrogen' });
+        try {
+          await mgr.executeStream({
+            prompt: 'daily quota', preferredModel: model, disableJitter: true,
+            sleepFn: async () => {}, onChunk: () => {},
+            clientFactory: () => ({ models: {
+              async generateContentStream() { throw Object.assign(new Error('429 GenerateRequestsPerDayPerProjectPerModel exhausted'), { status: 429 }); },
+              async generateContent() { return { text: 'OK' }; },
+            } }),
+          });
+        } catch (e) { assert.ok(e instanceof PoolExhaustedError); }
+        const rec = mgr._findKeyRecord(mgr._getRawKeyIdsForVerification()[0])!;
+        if (model === 'gemini-4-hydrogen') {
+          assert.strictEqual(rec.status, 'ready');
+          assert.strictEqual(rec.healthScore, 100);
+          assert.ok((rec.modelCooldowns?.[model] ?? 0) > Date.now());
+          assert.ok(!(rec.modelCooldowns?.['gemini-3.5-flash-lite'] ?? 0));
+        } else {
+          assert.strictEqual(rec.status, 'cooldown');
+          assert.strictEqual(rec.cooldownReason, 'QUOTA_DAILY_EXHAUSTED');
+        }
+      }
+    }
+
     // ── BÀI 9: Tự động Tiếp Nối Luồng (Seamless Continuation) ───────────────
     {
       console.log('\n[9/12] Kiểm thử Tự động Tiếp Nối Luồng (3.5-flash-lite -> 3.8-flash)...');

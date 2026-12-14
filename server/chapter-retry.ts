@@ -8916,32 +8916,36 @@ export async function generateWithRetry<TMeta = unknown>(
     // Chu kỳ tiếp run5 panel 5/5: CL-03/CL-05 câu mô tả (trung hòa thành
     // ngữ/fallback mốc/cắt thuần mô tả), cùng cổng như cắt CL-08.
     {
-      const fixResult = applyCl03DescriptiveFix(bestGateCand.text, params.verifyOptions.sectionId);
-      for (const r of fixResult.rejections) proxyRejections.push("cl03fix:" + r);
-      if (fixResult.fixes.length > 0 && fixResult.text !== bestGateCand.text) {
-        const postFix: GateCandidateSnapshot = {
-          text: fixResult.text,
-          audit: verifyAcademicCitationsAndClaims(fixResult.text, params.allowedEntries, params.verifyOptions),
-          styleAudit: auditChapterStyle(fixResult.text, styleAuditOptions),
-        };
-        const postFixProxy = auditProxyClarity(postFix.text, clarityOpts).failedCount;
-        const gateRes = checkHardGatesNonRegressing(bestGateCand, postFix, { chapterMode: params.chapterMode });
-        const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
-        const ratioOk = postFix.styleAudit.starPalaceSentenceWordRatio <= ratioLimit;
-        const bandOk = bandDistance(postFix.styleAudit.wordCount) <= prePha5BandDist + 60;
-        if (gateRes.ok && ratioOk && bandOk && postFixProxy <= curProxyCount) {
-          bestGateCand = postFix;
-          curProxyCount = postFixProxy;
-          pha5RewriteAudit.push({
-            turn: PHA5_REWRITE_MAX_TURNS,
-            targetIds: fixResult.fixes.map((c) => c.targetId),
-            overflowTargetIds: [],
-            modelUsed: null,
-            outcome: "cl03_fix_" + fixResult.fixes.length,
-            cuts: fixResult.fixes.map((c) => ({ targetId: c.targetId, rules: c.rules })),
-          });
-        } else {
-          proxyRejections.push("cl03fix:gate_rejected:" + [!gateRes.ok ? "hard_gate:" + gateRes.reasons.join("+") : "", !ratioOk ? "ratio" : "", !bandOk ? "band" : "", postFixProxy > curProxyCount ? "proxy:" + postFixProxy + ">" + curProxyCount : ""].filter(Boolean).join("+"));
+      for (let accepted = 0; accepted < 3; accepted += 1) {
+        const fixResult = applyCl03DescriptiveFix(bestGateCand.text, params.verifyOptions.sectionId, accepted, 1);
+        for (const r of fixResult.rejections) proxyRejections.push("cl03fix:" + r);
+        if (fixResult.fixes.length === 0 || fixResult.text === bestGateCand.text) break;
+        if (fixResult.fixes.length > 0 && fixResult.text !== bestGateCand.text) {
+          const postFix: GateCandidateSnapshot = {
+            text: fixResult.text,
+            audit: verifyAcademicCitationsAndClaims(fixResult.text, params.allowedEntries, params.verifyOptions),
+            styleAudit: auditChapterStyle(fixResult.text, styleAuditOptions),
+          };
+          const postFixProxy = auditProxyClarity(postFix.text, clarityOpts).failedCount;
+          const gateRes = checkHardGatesNonRegressing(bestGateCand, postFix, { chapterMode: params.chapterMode });
+          const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
+          const ratioOk = postFix.styleAudit.starPalaceSentenceWordRatio <= ratioLimit;
+          const bandOk = bandDistance(postFix.styleAudit.wordCount) <= prePha5BandDist + 60;
+          if (gateRes.ok && ratioOk && bandOk && postFixProxy <= curProxyCount) {
+            bestGateCand = postFix;
+            curProxyCount = postFixProxy;
+            pha5RewriteAudit.push({
+              turn: PHA5_REWRITE_MAX_TURNS,
+              targetIds: fixResult.fixes.map((c) => c.targetId),
+              overflowTargetIds: [],
+              modelUsed: null,
+              outcome: "cl03_fix_" + fixResult.fixes.length,
+              cuts: fixResult.fixes.map((c) => ({ targetId: c.targetId, rules: c.rules })),
+            });
+          } else {
+            proxyRejections.push("cl03fix:gate_rejected:" + [!gateRes.ok ? "hard_gate:" + gateRes.reasons.join("+") : "", !ratioOk ? "ratio" : "", !bandOk ? "band" : "", postFixProxy > curProxyCount ? "proxy:" + postFixProxy + ">" + curProxyCount : ""].filter(Boolean).join("+"));
+            break;
+          }
         }
       }
     }

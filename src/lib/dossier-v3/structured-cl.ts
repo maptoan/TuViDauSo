@@ -1253,12 +1253,13 @@ export function applyCl03DescriptiveFix(
   inputText: string,
   sectionId?: string,
   fixesAlreadyInChapter = 0,
+  maxFixes = CL08_CUT_MAX_PER_CHAPTER,
 ): Cl03FixResult {
   let text = inputText;
   const fixes: Cl03FixRecord[] = [];
   const rejections: string[] = [];
   for (;;) {
-    if (fixesAlreadyInChapter + fixes.length >= CL08_CUT_MAX_PER_CHAPTER) break;
+    if (fixesAlreadyInChapter + fixes.length >= CL08_CUT_MAX_PER_CHAPTER || fixes.length >= maxFixes) break;
     const violations = lintClarity(text, { sectionId }).violations;
     const built = buildClRewriteTargets(text, violations, { maxTargets: 12 });
     const candidates = built.targets.filter(
@@ -1319,6 +1320,8 @@ export function applyCl03DescriptiveFix(
       if (trueAdvice) {
         const VERB_MAP: ReadonlyArray<readonly [RegExp, string]> = [
           [/sắp\s+xếp/iu, "xếp"], [/phân\s+tách/iu, "tách"],
+          [/phân\s+định/iu, "tách"], [/kiểm\s+chứng/iu, "kiểm tra"],
+          [/tự\s+lập/iu, "kiểm tra"], [/giao\s+phó/iu, "kiểm tra"],
           [/lên\s+lịch/iu, "lập"], [/kiểm\s+tra/iu, "kiểm tra"],
           [/trao\s+đổi/iu, "trao đổi"], [/đối\s+chiếu/iu, "đối chiếu"],
           [/quản\s+lý/iu, "kiểm tra"], [/trò\s+chuyện/iu, "trao đổi"], [/kết\s+hợp/iu, "kiểm tra"],
@@ -1328,7 +1331,7 @@ export function applyCl03DescriptiveFix(
         const enumVerb = CL_ACTION_VERBS.find((v) =>
           new RegExp("(?<!\\p{L})" + v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(target.sentence));
         const verb = verbHit?.[1] ?? enumVerb;
-        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS, "vợ", "chồng", "con cái", "thể chất", "dòng tiền"]
+        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS, "vợ", "chồng", "con cái", "thể chất", "dòng tiền", "đối tác", "đồng nghiệp", "công việc", "tài chính", "hợp tác"]
           .filter((n) => n.trim().split(/\s+/u).length >= 2 || ["vợ", "chồng"].includes(n))
           .filter((n) => lower(target.sentence).includes(lower(n)))
           .sort((a, b) => b.length - a.length);

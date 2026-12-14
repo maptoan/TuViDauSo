@@ -834,7 +834,8 @@ export class GeminiStreamExecutor {
               // Ghi nhận lỗi đúng bản chất — KHÔNG ép MODEL_UNAVAILABLE sang NETWORK_OR_5XX
               if (
                 classified.category === 'MODEL_UNAVAILABLE' ||
-                classified.category === 'RATE_LIMIT_RPM'
+                classified.category === 'RATE_LIMIT_RPM' ||
+                (classified.category === 'QUOTA_DAILY_EXHAUSTED' && modelToUse !== state.modelConfig.defaultModel)
               ) {
                 const { keyEscalatedToCooldown } = this.allocator.recordModelIssue(
                   lease.keyId,
@@ -842,7 +843,7 @@ export class GeminiStreamExecutor {
                   classified,
                   errNow,
                   options.disableJitter,
-                  defaultModel,
+                  classified.category === 'QUOTA_DAILY_EXHAUSTED' ? state.modelConfig.defaultModel : defaultModel,
                   effectiveFallbackModel ?? configuredFallbackModel,
                 );
                 if (keyEscalatedToCooldown && classified.projectNumber) {

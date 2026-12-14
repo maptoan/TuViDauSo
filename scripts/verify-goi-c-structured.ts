@@ -1072,6 +1072,27 @@ async function main(): Promise<void> {
     assert.ok(r2.fixes.length >= 1);
   });
 
+  await check('Run12: ba câu An và âm tính object miền', () => {
+    const sentences = [
+      'Khuyên: Đương số tự lập tài chính, không nhờ người thân đứng tên văn bản.',
+      'Đương số cần phân định rõ rệt giới hạn công việc và tài chính khi hợp tác chung.',
+      'Đương số cần kiểm chứng kỹ năng lực và uy tín của đối tác trước khi giao phó công việc trong dài.',
+    ];
+    for (const sentence of sentences) {
+      const before = lintClarity(sentence, { sectionId: 'palaces_core' }).violations;
+      const result = applyCl03DescriptiveFix(sentence, 'palaces_core');
+      const after = lintClarity(result.text, { sectionId: 'palaces_core' }).violations;
+      assert.ok(result.fixes.some((f) => f.route === 'template' || f.route === 'milestone'), sentence);
+      assert.ok(result.fixes.every((f) => f.route !== 'cut'), sentence);
+      assert.equal(after.length, 0, result.text);
+      assert.ok(violationMultisetNonRegressing(before, after).ok);
+      if (sentence.startsWith('Khuyên:')) assert.ok(result.text.startsWith('Khuyên:'));
+    }
+    const vague = 'Khuyên: Đương số cần cân nhắc kỹ lưỡng mọi việc.';
+    const result = applyCl03DescriptiveFix(vague, 'palaces_core');
+    assert.ok(result.fixes.every((f) => f.route !== 'template'));
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);

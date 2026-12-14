@@ -867,6 +867,20 @@ export class KeyAllocator {
       key.modelCooldowns = {};
     }
 
+    if (classified.category === 'QUOTA_DAILY_EXHAUSTED' && modelName !== (defaultModel || state.modelConfig.defaultModel)) {
+      const cooldownMs = computeCooldownDurationMs('QUOTA_DAILY_EXHAUSTED', 1, classified.retryDelaySec, now, disableJitter) ?? 0;
+      key.modelCooldowns[modelName] = now + cooldownMs;
+      key.stats.totalCalls += 1;
+      key.stats.errorCalls += 1;
+      key.stats.lastErrorType = classified.category;
+      key.stats.lastErrorMessage = classified.sanitizedSummary;
+      key.stats.lastErrorAt = now;
+      key.updatedAt = now;
+      this.appendLog({ timestamp: now, keyId: key.id, maskedKey: key.maskedKey, fromStatus: key.status, toStatus: key.status, reason: `QUOTA_DAILY_EXHAUSTED (${modelName}, model-cooldown)` });
+      this.onStateMutated(false);
+      return { keyEscalatedToCooldown: false };
+    }
+
     if (classified.category === 'MODEL_UNAVAILABLE') {
       key.stats.totalCalls += 1;
       key.stats.errorCalls += 1;
