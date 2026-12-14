@@ -1325,6 +1325,8 @@ const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
   [/Rà\s+soát\s+lại\s+danh\s+sách\s+đối\s+tác\s+làm\s+ăn\s+trước\s+ngày\s+20\s+hằng\s+tháng,\s+chấm\s+dứt\s+hợp\s+tác\s+với\s+2\s+cá\s+nhân\s+có\s+biểu\s+hiện\s+gian\s+dối\s+tài\s+chính\s+hoặc\s+chậm\s+trễ\s+bàn\s+giao\s+công\s+việc\s+quá\s+7\s+ngày/giu, "Rà soát lại danh sách đối tác làm ăn trước ngày 20 hằng tháng. Khuyên: Gửi thông báo chấm dứt hợp tác tới 2 cá nhân có biểu hiện gian dối tài chính hoặc chậm trễ bàn giao công việc quá 7 ngày"],
   [/Khi\s+đối\s+diện\s+với\s+các\s+tranh\s+chấp\s+họ\s+hàng,\s+đương\s+số\s+ghi\s+rõ\s+2\s+nguyên\s+tắc\s+ứng\s+xử\s+và\s+giới\s+hạn\s+thời\s+gian\s+giải\s+quyết\s+trong\s+7\s+ngày\s+để\s+tránh\s+tranh\s+cãi\s+kéo\s+dài/giu, "Khi có tranh chấp họ hàng, đương số ghi rõ 2 nguyên tắc ứng xử vào sổ, giải quyết trong 7 ngày"],
   [/tổng\s+tiền\s+50\s+triệu\s+đồng,\s+hạn\s+6\s+tháng,\s+điều\s+kiện\s+phạt\s+cọc\s+trên\s+giấy\s+tờ/giu, "ghi rõ trên giấy tờ tổng tiền 50 triệu đồng, hạn 6 tháng, điều kiện phạt cọc"],
+  [/dòng\s+tiền\s+đầu\s+tư\s+cần\s+kiểm\s+soát\s+chặt\s+chẽ/giu, "đương số kiểm soát sát dòng tiền đầu tư"],
+  [/tuy\s+nhiên\s+các\s+khoản\s+chi\s+lớn\s+cần\s+có\s+kế\s+hoạch\s+dự\s+phòng/giu, "đương số lên phương án dự phòng cho các khoản chi lớn"],
 ];
 
 function cl03HasTrueAdvisoryMarker(sentence: string): boolean {
@@ -1381,7 +1383,7 @@ export function applyCl03DescriptiveFix(
     const violations = lintClarity(text, { sectionId }).violations;
     const built = buildClRewriteTargets(text, violations, { maxTargets: 12 });
     const candidates = built.targets.filter(
-      (t) => (t.rules.includes("CL-03") || t.rules.includes("CL-05")) && t.rules.every((r) => r === "CL-02" || r === "CL-03" || r === "CL-05" || r === "CL-07" || r === "CL-08"),
+      (t) => (t.rules.includes("CL-03") || t.rules.includes("CL-05")) && t.rules.every((r) => r === "CL-01" || r === "CL-02" || r === "CL-03" || r === "CL-05" || r === "CL-07" || r === "CL-08"),
     );
     if (candidates.length === 0) break;
     let progressed = false;

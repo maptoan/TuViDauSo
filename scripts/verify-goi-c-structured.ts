@@ -1344,6 +1344,19 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('Run26 CL-01 kèm CL-03 vào ứng viên + idiom horizon', () => {
+    const cases = [
+      ['palaces_core', 'Điểm cần lưu ý là sự xuất hiện của Thiên Đồng tự hóa Kỵ, khiến cho các kế hoạch tài chính dễ bị thay đổi vào phút chót.'],
+      ['horizon_5y', 'Năm 2031 (Tân Hợi, 55 tuổi) quan hệ xã giao và hợp tác bên ngoài mở rộng nhưng tiềm ẩn rủi ro tranh chấp giấy tờ, dòng tiền đầu tư cần kiểm soát chặt chẽ.'],
+      ['horizon_5y', 'Năm 2033 (Quý Sửu, 57 tuổi) công việc và tài chính có chiều hướng khởi sắc nhờ sự hỗ trợ từ người thân, tuy nhiên các khoản chi lớn cần có kế hoạch dự phòng.'],
+    ];
+    for (const [sectionId, sentence] of cases) {
+      const result = applyCl03DescriptiveFix(sentence, sectionId);
+      assert.deepEqual(lintClarity(result.text, { sectionId }).violations, [], result.text);
+      assert.ok(result.fixes.length > 0, sentence);
+    }
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);
