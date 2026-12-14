@@ -1225,6 +1225,8 @@ const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
   [/cần\s+được\s+chăm\s+sóc\s+kỹ\s+lưỡng/giu, "cần chăm sóc kỹ lưỡng 20 phút mỗi ngày"],
   [/đòi\s+hỏi\s+đương\s+số\s+phải/giu, "gắn với việc đương số"],
   [/cần\s+được\s+ưu\s+tiên\s+hàng\s+đầu/giu, "cần tập thể chất 20 phút mỗi ngày"],
+  [/cần\s+được\s+ưu\s+tiên\s+chăm\s+sóc\s+đúng\s+mức/giu, "cần chăm sóc đúng mức 20 phút mỗi ngày"],
+  [/cần\s+đặc\s+biệt\s+lưu\s+ý/giu, "đáng chú ý"],
 ];
 
 function cl03HasTrueAdvisoryMarker(sentence: string): boolean {
@@ -1292,7 +1294,7 @@ export function applyCl03DescriptiveFix(
       const trueAdvice = cl03HasTrueAdvisoryMarker(target.sentence);
       // Tuyến tách câu CL-05 dài tại ranh giới mệnh đề dấu phẩy.
       if (target.rules.includes("CL-05")) {
-        const parts = target.sentence.split(/,\s+/u);
+        const parts = target.sentence.split(/,\s+(?=(?:khiến|tuy nhiên)\s)/iu).length > 1 ? target.sentence.split(/,\s+(?=(?:khiến|tuy nhiên)\s)/iu) : target.sentence.split(/,\s+/u);
         if (parts.length >= 2) {
           for (let i = 1; i < parts.length; i += 1) {
             const head = parts.slice(0, i).join(", ");
