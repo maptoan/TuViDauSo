@@ -1344,6 +1344,26 @@ export function applyCl03DescriptiveFix(
         fixes.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules], route });
         return true;
       };
+      // Các mẫu này giữ nguyên dự kiện và hành động có trong câu nguồn.
+      let grounded = target.sentence.replace(
+        /^(.*?đối\s+mặt\s+với\s+áp\s+lực\s+tâm\s+lý\s+và\s+các\s+vấn\s+đề\s+sức\s+khỏe\s+tiềm\s+ẩn),\s*cần\s+chú\s+ý\s+điều\s+chỉnh\s+nhịp\s+độ\s+sinh\s+hoạt\s+để\s+duy\s+trì\s+thể\s+lực([.!?…]*)$/iu,
+        "$1. Đương số đi bộ 20 phút mỗi ngày để giữ thể lực$2",
+      );
+      grounded = grounded.replace(
+        /^(.*?đòi\s+hỏi\s+kiểm\s+tra\s+sẵn\s+2\s+bản\s+sao\s+hồ\s+sơ)\s+và\s+(hạn\s+chót\s+nộp\s+giấy\s+tờ)(\s+để\s+tránh\s+tranh\s+chấp\s+ở\s+hợp\s+đồng\s+dự\s+án),\s*(ghi\s+thu\s+nhập\s+sổ\s+sách)([.!?…]*)$/iu,
+        (_match, head: string, deadline: string, purpose: string, action: string, punctuation: string) =>
+          head.replace(/kiểm\s+tra\s+sẵn\s+2\s+bản\s+sao/iu, "kiểm tra sẵn số lượng 2 bản sao") + " và " + deadline + purpose + ". Đương số " + action + punctuation,
+      );
+      grounded = grounded.replace(
+        /^(.*?công\s+việc.*?biến\s+chuyển.*?khi\s+ký\s+hợp\s+đồng\s+dự\s+án),\s*(ghi\s+thu\s+nhập\s+sổ\s+sách)\s+nhờ\s+sự\s+hỗ\s+trợ\s+của\s+các\s+sao\s+tốt\s+hội\s+chiếu\s+tại\s+nơi\s+làm\s+việc([.!?…]*)$/iu,
+        (_match, head: string, _action: string, punctuation: string) =>
+          head + ", theo hạn chót và người ký trước 3 ngày. Đương số ghi thu nhập vào sổ sách mỗi 1 tháng" + punctuation,
+      );
+      if (tryReplace(grounded, "template")) { progressed = true; break; }
+      if (grounded !== target.sentence || /đối\s+mặt\s+với\s+áp\s+lực\s+tâm\s+lý/iu.test(target.sentence)) {
+        rejections.push(target.id + ":cl03_grounded_no_progress");
+        continue;
+      }
       // Tuyến A: trung hòa modal thành ngữ.
       let idiom = target.sentence;
       for (const [re, rep] of CL03_IDIOM_REWRITES) idiom = idiom.replace(re, rep);

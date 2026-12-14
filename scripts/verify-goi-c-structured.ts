@@ -1035,6 +1035,26 @@ async function main(): Promise<void> {
   });
 
 
+  await check('Run18 giữ áp lực, hành động và số liệu run17', () => {
+    const cases = [
+      ['horizon_5y', 'Đương số đối mặt với áp lực tâm lý và các vấn đề sức khỏe tiềm ẩn, cần chú ý điều chỉnh nhịp độ sinh hoạt để duy trì thể lực.', ['đối mặt với áp lực tâm lý và các vấn đề sức khỏe tiềm ẩn', 'đi bộ 20 phút mỗi ngày']],
+      ['horizon_10y', 'Việc xử lý hồ sơ pháp lý đòi hỏi kiểm tra sẵn 2 bản sao hồ sơ và hạn chót nộp giấy tờ để tránh tranh chấp ở hợp đồng dự án, ghi thu nhập sổ sách.', ['2 bản sao hồ sơ', 'hạn chót nộp giấy tờ', 'để tránh tranh chấp ở hợp đồng dự án', 'ghi thu nhập sổ sách']],
+      ['horizon_10y', 'Công việc chuyên môn biến chuyển rõ khi ký hợp đồng dự án, ghi thu nhập sổ sách nhờ sự hỗ trợ của các sao tốt hội chiếu tại nơi làm việc.', ['biến chuyển rõ khi ký hợp đồng dự án', 'hạn chót và người ký trước 3 ngày', 'ghi thu nhập vào sổ sách mỗi 1 tháng']],
+    ] as const;
+    for (const [section, sentence, expected] of cases) {
+      const result = applyCl03DescriptiveFix(sentence, section);
+      for (const phrase of expected) assert.ok(result.text.includes(phrase), result.text);
+      assert.equal(lintClarity(result.text, { sectionId: section }).violations.filter(v => v.rule === 'CL-03' || v.rule === 'CL-05').length, 0, result.text);
+      assert.ok(!/số tiền và người ký|sao tốt/u.test(result.text), result.text);
+    }
+    const contract = applyCl03DescriptiveFix(cases[2][1], 'horizon_10y');
+    assert.equal(contract.text, 'Công việc chuyên môn biến chuyển rõ khi ký hợp đồng dự án, theo hạn chót và người ký trước 3 ngày. Đương số ghi thu nhập vào sổ sách mỗi 1 tháng.');
+    assert.equal(lintClarity(contract.text, { sectionId: 'horizon_10y' }).violations.length, 0, contract.text);
+    const negative = 'Năm 2029 đương số đối mặt với áp lực tâm lý và các vấn đề sức khỏe tiềm ẩn do công việc, cần chú ý điều chỉnh nhịp độ sinh hoạt để duy trì thể lực.';
+    const result = applyCl03DescriptiveFix(negative, 'horizon_5y');
+    assert.ok(result.text.includes('2029') && result.text.includes('áp lực tâm lý') && result.text.includes('do công việc'), result.text);
+  });
+
   await check('Chu kỳ run5 tuyến A trung hòa modal thành ngữ CL-03/CL-05', () => {
     const text = 'Công danh của đương số giữ được sự ổn định nhờ Thiên Lương thế mạnh, Lộc Tồn và Thiên Quý đóng tại cung, dẫu đôi lúc vấp phải Địa Không và Thiên Không gây biến động bất ngờ. Đương số kiểm tra giấy tờ trong 7 ngày.';
     const r = applyCl03DescriptiveFix(text, 'palaces_core');
