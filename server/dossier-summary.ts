@@ -44,6 +44,7 @@ import {
   STRUCTURED_CL_REPAIR_MODEL,
   STRUCTURED_CL_TEMPERATURE,
   applyCl08Cuts,
+  applyCl03DescriptiveFix,
   buildStructuredClPrompt,
   buildStructuredClSchema,
   parseStructuredClPayload,
@@ -1903,6 +1904,34 @@ export async function convergeDossierSummaryBand(params: {
           modelUsed: null,
           outcome: 'cl08_cut_' + cutResult.cuts.length,
           cuts: cutResult.cuts.map((c) => ({ targetId: c.targetId, rules: c.rules })),
+        });
+      }
+    }
+  }
+  // Chu kỳ tiếp run5 panel 5/5: CL-03/CL-05 câu mô tả QC/ch.8.
+  if (currentAudit.clarityIssueCount > 0) {
+    const sectionId = params.kind === 'qc' ? 'quick_conclusion' : 'horizon_10y';
+    const fixResult = applyCl03DescriptiveFix(currentText, sectionId);
+    if (fixResult.fixes.length > 0 && fixResult.text !== currentText) {
+      const candText = applyCl00Normalize(params.normalizeBody(fixResult.text)).text;
+      const candAudit = auditDossierSummaryText(candText, params.chapters, params.kind);
+      if (
+        candAudit.clarityIssueCount < currentAudit.clarityIssueCount &&
+        candAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
+        candAudit.kyViolations <= currentAudit.kyViolations &&
+        clarityErrorsNonRegressing(currentText, candText, params.kind) &&
+        clMultisetOk(currentText, candText) &&
+        bandDist(candAudit.wordCount) <= bandDist(currentAudit.wordCount) + 60
+      ) {
+        currentText = candText;
+        currentAudit = candAudit;
+        clRewriteAudit.push({
+          round: 2,
+          targetIds: fixResult.fixes.map((c) => c.targetId),
+          overflowTargetIds: [],
+          modelUsed: null,
+          outcome: 'cl03_fix_' + fixResult.fixes.length,
+          cuts: fixResult.fixes.map((c) => ({ targetId: c.targetId, rules: c.rules })),
         });
       }
     }

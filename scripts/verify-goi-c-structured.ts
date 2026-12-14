@@ -37,6 +37,7 @@ import {
   STRUCTURED_CL_REPAIR_MODEL,
   STRUCTURED_CL_TEMPERATURE,
   applyCl08Cuts,
+  applyCl03DescriptiveFix,
   cl08CutEligibility,
   buildStructuredClPrompt,
   buildStructuredClSchema,
@@ -1011,6 +1012,34 @@ async function main(): Promise<void> {
     assert.ok(!res.chosenBodyText.includes('xu hướng biến chuyển rõ rệt'), 'câu CL-08 phải bị cắt sau repair thất bại');
     const cuts = (res.pha5RewriteAudit ?? []).flatMap((a) => a.cuts ?? []);
     assert.ok(cuts.length >= 1, 'audit cuts thiếu');
+  });
+
+
+  await check('Chu kỳ run5 tuyến A trung hòa modal thành ngữ CL-03/CL-05', () => {
+    const text = 'Công danh của đương số giữ được sự ổn định nhờ Thiên Lương thế mạnh, Lộc Tồn và Thiên Quý đóng tại cung, dẫu đôi lúc vấp phải Địa Không và Thiên Không gây biến động bất ngờ. Đương số kiểm tra giấy tờ trong 7 ngày.';
+    const r = applyCl03DescriptiveFix(text, 'palaces_core');
+    assert.equal(r.fixes.length, 1);
+    assert.equal(r.fixes[0].route, 'idiom');
+    assert.ok(r.text.includes('gặp Địa Không'));
+    assert.ok(r.text.includes('Thiên Lương'));
+  });
+
+  await check('Chu kỳ run5 tuyến C fallback mốc câu khuyên thật thiếu mốc', () => {
+    const text = 'Đương số cần phân tách rõ việc nội bộ gia đình và việc xã hội để tránh rối trí.';
+    const r = applyCl03DescriptiveFix(text, 'horizon_5y');
+    assert.equal(r.fixes.length, 1);
+    assert.equal(r.fixes[0].route, 'milestone');
+    assert.ok(r.text.includes('trong 7 ngày'));
+  });
+
+  await check('Chu kỳ run5 âm tính: câu khuyên thật không bị cắt, Khuyên không sửa', () => {
+    const advice = 'Đương số cần cân nhắc kỹ lưỡng mọi việc trong đời sống hằng ngày của mình.';
+    const r1 = applyCl03DescriptiveFix(advice, 'palaces_core');
+    assert.ok(r1.fixes.every((f) => f.route !== 'cut'), 'không cắt câu khuyên thật');
+    const khuyen = 'Khuyên: Đương số cần cân nhắc kỹ lưỡng mọi việc.';
+    const r2 = applyCl03DescriptiveFix(khuyen, 'palaces_core');
+    assert.equal(r2.fixes.length, 0);
+    assert.equal(r2.text, khuyen);
   });
 
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');

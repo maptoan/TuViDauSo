@@ -26,6 +26,7 @@ import {
 } from '../src/lib/dossier-v3/cl-repair.ts';
 import {
   applyCl08Cuts,
+  applyCl03DescriptiveFix,
   buildStructuredClPrompt,
   buildStructuredClSchema,
   classifyCl08Route,
@@ -44,7 +45,7 @@ import { generateChart } from '../src/lib/ziwei/algorithm.ts';
 import { buildStrictDossierSectionPrompt } from '../server.ts';
 
 const WORK = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b';
-const OUT_DIR = `${WORK}/live-goic/chuky-thietkelai-holdout`;
+const OUT_DIR = process.env.GOI_C_HOLDOUT_DIR ?? `${WORK}/live-goic/chuky-thietkelai-holdout`;
 const REPO = '/home/hatch/workspace/ziwei-app-src-v39';
 const sha = (x: string | Buffer): string => createHash('sha256').update(x).digest('hex');
 const GEN_MODEL = 'gemini-3.5-flash-lite';
@@ -75,7 +76,16 @@ const FICTITIOUS_EXPANSION = Array.from({ length: 20 }, (_, i) => ({
   hour: (i * 7 + 2) % 12,
   gender: i % 2 === 0 ? 'male' as const : 'female' as const,
 }));
-const ALL_FICTITIOUS = [...FICTITIOUS, ...FICTITIOUS_EXPANSION];
+const SEED = Number(process.env.GOI_C_HOLDOUT_SEED ?? 0);
+const ALL_FICTITIOUS = SEED === 0 ? [...FICTITIOUS, ...FICTITIOUS_EXPANSION]
+  : Array.from({ length: 24 }, (_, i) => ({
+      name: 'Hư Cấu Run5 ' + (i + 1),
+      year: 1978 + ((i * 13 + SEED * 7) % 28),
+      month: 1 + ((i * 7 + SEED * 3) % 12),
+      day: 1 + ((i * 19 + SEED * 5) % 28),
+      hour: (i * 5 + SEED) % 12,
+      gender: i % 2 === 0 ? 'male' as const : 'female' as const,
+    }));
 const TRIAL_SECTIONS = ['chapter_overview', 'palaces_core', 'palaces_social_health', 'horizon_5y'] as const;
 
 // ─── Model ─────────────────────────────────────────────────────────────────
@@ -203,7 +213,7 @@ function extractFromSections(sections: SectionRec[]): {
     const built = buildClRewriteTargets(sec.text, cl.violations, { maxTargets: 1000 });
     const targetSentences = built.targets.map((t) => normalizeClSentenceKey(t.sentence));
     for (const t of built.targets) {
-      if (!t.rules.includes('CL-08')) continue;
+      if (!t.rules.includes('CL-08') && !t.rules.includes('CL-03')) continue;
       const ctx: StructuredTargetContext = {
         id: t.id, sentence: t.sentence, rules: t.rules, reasons: t.reasons,
         isConclusionLine: t.isConclusionLine, sectionId: sec.sectionId,
@@ -289,7 +299,7 @@ async function doExtract(): Promise<void> {
   }
   const manifest = {
     at: new Date().toISOString(),
-    registration: 'DANG-KY-BO-SUNG-CHU-KY-CHATGPT-GOI-C + PANEL-BIEU-QUYET-CHU-KY-CHATGPT-GOI-C',
+    registration: process.env.GOI_C_REGISTRATION ?? 'DANG-KY-BO-SUNG-CHU-KY-CHATGPT-GOI-C + PANEL-BIEU-QUYET-CHU-KY-CHATGPT-GOI-C',
     source: 'lá hư cấu fixture, không người thật, không live18-21/22-25/mẫu vàng',
     sections: sections.map((s) => ({ sectionKey: s.sectionKey, sectionId: s.sectionId, textSha256: s.textSha256 })),
     items: extracted.items.map((i) => ({
@@ -352,7 +362,7 @@ async function replaySection(
   for (let round = 1; round <= 2; round += 1) {
     const cl = lintClarity(text, { sectionId: sec.sectionId });
     const builtAll = buildClRewriteTargets(text, cl.violations, { maxTargets: 1000 });
-    const targets = builtAll.targets.filter((t) => t.rules.includes('CL-08')).slice(0, 12);
+    const targets = builtAll.targets.filter((t) => t.rules.includes('CL-08') || t.rules.includes('CL-03')).slice(0, 12);
     if (targets.length === 0) break;
     const bankState = cl08BankStateInText(text);
     const sTargets: StructuredTargetContext[] = targets.map((t) => ({
@@ -432,6 +442,12 @@ async function replaySection(
     rejections.push('cut:band');
   }
   for (const r of cutResult.rejections) rejections.push('cut:' + r);
+  const fixResult = applyCl03DescriptiveFix(text, sec.sectionId);
+  if (fixResult.fixes.length > 0 && bandDist(fixResult.text) <= initialBandDist + 60) {
+    text = fixResult.text;
+    for (const f of fixResult.fixes) appliedSentences.push(normalizeClSentenceKey(f.sentence));
+  } else if (fixResult.fixes.length > 0) rejections.push('cl03fix:band');
+  for (const r of fixResult.rejections) rejections.push('cl03fix:' + r);
   const afterViolations = lintClarity(text, { sectionId: sec.sectionId }).violations;
   const multisetFinal = violationMultisetNonRegressing(beforeViolations, afterViolations);
   let cleanBroken = 0;
@@ -534,7 +550,11 @@ async function doRun(runNo: string): Promise<void> {
             paragraph: item.paragraph, cutsInChapter: 0,
           });
           if (elig.eligible) { ok = true; cut = true; }
-          else codes.push(elig.code ?? 'cut_ineligible');
+          else {
+            const fx = applyCl03DescriptiveFix(item.paragraph, item.sectionId);
+            if (fx.fixes.length > 0) { ok = true; cut = true; }
+            else codes.push(elig.code ?? 'cut_ineligible');
+          }
         }
         indepResults.set(item.id, {
           ok, codes, rendered: cut ? '[CUT]' : res.rendered, route: res.route, cut,

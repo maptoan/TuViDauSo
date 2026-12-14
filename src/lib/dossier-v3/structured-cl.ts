@@ -1196,6 +1196,139 @@ function applyCl08CutsSingle(
   };
 }
 
+
+// ─── Chu kỳ tiếp run5: CL-03/CL-05 câu mô tả (panel 5/5 14/12/2026) ──────
+// Câu mô tả chứa modal thành ngữ (vấp phải/điểm cần lưu ý/việc phải bận
+// tâm) bị detector bắt CL-03/CL-05. Tuyến A trung hòa thành ngữ xác định
+// giữ nguyên dự kiện; tuyến C câu khuyên thật thiếu mốc chèn mốc fallback
+// theo miền; tuyến B cắt câu thuần mô tả đủ rào. Mọi tuyến chỉ nhận khi
+// re-lint đa tập vi phạm giảm và không phát sinh mới. Detector không đổi.
+
+export interface Cl03FixRecord {
+  targetId: string;
+  sentence: string;
+  rules: string[];
+  route: "idiom" | "milestone" | "cut";
+}
+export interface Cl03FixResult {
+  text: string;
+  fixes: Cl03FixRecord[];
+  rejections: string[];
+}
+
+const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/vấp\s+phải/giu, "gặp"],
+  [/điểm\s+cần\s+lưu\s+ý/giu, "điểm đáng chú ý"],
+  [/việc\s+phải\s+bận\s+tâm/giu, "việc gây bận tâm"],
+  [/cần\s+lưu\s+ý/giu, "đáng chú ý"],
+];
+
+function cl03HasTrueAdvisoryMarker(sentence: string): boolean {
+  const s = norm(sentence);
+  if (/^(?:Khuyên|Tóm lại):/iu.test(s)) return true;
+  // Modal ngoài thành ngữ đã trung hòa.
+  let probe = s;
+  for (const [re, rep] of CL03_IDIOM_REWRITES) probe = probe.replace(re, rep);
+  if (CL_MODAL_VERBS.some((m) => new RegExp("(?<!\\p{L})" + m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(probe))) return true;
+  const startsVerb = [...CL_ACTION_VERBS, ...CL_ABSTRACT_ATTITUDE_VERBS].some((v) =>
+    new RegExp("^" + v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(s),
+  );
+  return startsVerb;
+}
+
+function cl03MilestoneFor(sentence: string): string {
+  const t = lower(sentence);
+  if (/sức khỏe|giấc ngủ|tập luyện|thể lực|ăn uống|khám|bệnh/u.test(t)) return "20 phút mỗi ngày";
+  if (/hợp đồng|giấy tờ|văn bản|biên bản|chữ ký|hồ sơ/u.test(t)) return "trước 3 ngày";
+  return "trong 7 ngày";
+}
+
+export function applyCl03DescriptiveFix(
+  inputText: string,
+  sectionId?: string,
+  fixesAlreadyInChapter = 0,
+): Cl03FixResult {
+  let text = inputText;
+  const fixes: Cl03FixRecord[] = [];
+  const rejections: string[] = [];
+  for (;;) {
+    if (fixesAlreadyInChapter + fixes.length >= CL08_CUT_MAX_PER_CHAPTER) break;
+    const violations = lintClarity(text, { sectionId }).violations;
+    const built = buildClRewriteTargets(text, violations, { maxTargets: 12 });
+    const candidates = built.targets.filter(
+      (t) => t.rules.length > 0 && t.rules.every((r) => r === "CL-03" || r === "CL-05"),
+    );
+    if (candidates.length === 0) break;
+    let progressed = false;
+    for (const target of candidates) {
+      const loc = locateSentenceOccurrence(text, target.sentence, target.occurrenceIndex);
+      if (!loc) { rejections.push(target.id + ":cl03_sentence_not_found"); continue; }
+      const lineStart = text.lastIndexOf("\n", loc.start) + 1;
+      const linePrefix = text.slice(lineStart, loc.start);
+      if (
+        target.isConclusionLine ||
+        /^(?:Khuyên|Tóm lại|Căn cứ|Căn cứ ngắn):/iu.test(norm(target.sentence)) ||
+        /^\s*(?:[-*•]|\d+[.)])\s/u.test(linePrefix + target.sentence) ||
+        /^#{1,6}\s/u.test(norm(target.sentence))
+      ) { rejections.push(target.id + ":cl03_conclusion_or_bullet"); continue; }
+      const before = lintClarity(text, { sectionId }).violations;
+      const tryReplace = (replacement: string, route: Cl03FixRecord["route"]): boolean => {
+        if (replacement === target.sentence) return false;
+        const cand = text.slice(0, loc.start) + replacement + text.slice(loc.start + loc.length);
+        const after = lintClarity(cand, { sectionId }).violations;
+        const ms = violationMultisetNonRegressing(before, after);
+        if (!ms.ok || ms.removedCount <= 0) return false;
+        text = cand;
+        fixes.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules], route });
+        return true;
+      };
+      // Tuyến A: trung hòa modal thành ngữ.
+      let idiom = target.sentence;
+      for (const [re, rep] of CL03_IDIOM_REWRITES) idiom = idiom.replace(re, rep);
+      if (tryReplace(idiom, "idiom")) { progressed = true; break; }
+      const trueAdvice = cl03HasTrueAdvisoryMarker(target.sentence);
+      // Tuyến C: câu khuyên thật thiếu mốc số.
+      if (trueAdvice && !/\d+\s*(?:phút|giờ|ngày|tuần|tháng|lần)/iu.test(target.sentence)) {
+        const ms = cl03MilestoneFor(target.sentence);
+        const withMs = /\s+để\s+/iu.test(target.sentence)
+          ? target.sentence.replace(/\s+để\s+/iu, " " + ms + " để ")
+          : target.sentence.replace(/[.!?…]*\s*$/u, " " + ms + ".");
+        if (tryReplace(withMs, "milestone")) { progressed = true; break; }
+      }
+      // Tuyến B: cắt câu thuần mô tả, dự kiện cứng còn ở phần còn lại chương.
+      if (!trueAdvice) {
+        const rest = norm(text).replace(norm(target.sentence), " ");
+        const restTokens = extractClFactTokens(rest);
+        let soleFact = false;
+        for (const [key, count] of extractClFactTokens(norm(target.sentence)).entries()) {
+          if (!isHardFactKey(key)) continue;
+          if ((restTokens.get(key) ?? 0) < count) { soleFact = true; break; }
+        }
+        if (soleFact) { rejections.push(target.id + ":cl03_cut_sole_fact"); continue; }
+        let end = loc.start + loc.length;
+        while (end < text.length && /[.!?…]/u.test(text[end])) end += 1;
+        let start = loc.start;
+        if (end < text.length && text[end] === " ") end += 1;
+        else if (start > 0 && text[start - 1] === " ") start -= 1;
+        let cand = text.slice(0, start) + text.slice(end);
+        cand = cand.replace(/\n{3,}/g, "\n\n");
+        const after = lintClarity(cand, { sectionId }).violations;
+        const msr = violationMultisetNonRegressing(before, after);
+        if (msr.ok && msr.removedCount > 0) {
+          text = cand;
+          fixes.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules], route: "cut" });
+          progressed = true; break;
+        }
+        rejections.push(target.id + ":cl03_cut_no_progress");
+        continue;
+      }
+      rejections.push(target.id + ":cl03_true_advice_no_fix");
+    }
+    if (!progressed) break;
+  }
+  return { text, fixes, rejections };
+}
+
 // ─── Prompt ────────────────────────────────────────────────────────────────
 
 function samplePoolForSection(sectionId?: string): readonly string[] {
