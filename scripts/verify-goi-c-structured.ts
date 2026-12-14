@@ -1093,6 +1093,27 @@ async function main(): Promise<void> {
     assert.ok(result.fixes.every((f) => f.route !== 'template'));
   });
 
+  await check('Run13: template đối thoại và biến thể có object miền', () => {
+    const sentences = [
+      'Tóm lại: Đương số đối thoại trực tiếp với vợ mỗi tối 15 phút về chi tiêu gia đình.',
+      'Tóm lại: Đương số tâm sự trực tiếp với vợ mỗi tối 15 phút về chi tiêu gia đình.',
+      'Tóm lại: Đương số bàn bạc trực tiếp với vợ mỗi tối 15 phút về chi tiêu gia đình.',
+    ];
+    for (const sentence of sentences) {
+      const before = lintClarity(sentence, { sectionId: 'palaces_core' }).violations;
+      const result = applyCl03DescriptiveFix(sentence, 'palaces_core');
+      const after = lintClarity(result.text, { sectionId: 'palaces_core' }).violations;
+      assert.ok(before.length > 0, sentence);
+      assert.equal(result.fixes[0]?.route, 'template', sentence);
+      assert.ok(result.text.startsWith('Tóm lại:'), result.text);
+      assert.equal(after.length, 0, result.text);
+      assert.ok(violationMultisetNonRegressing(before, after).ok);
+    }
+    const vague = 'Tóm lại: Đương số đối thoại trực tiếp mỗi tối 15 phút.';
+    const result = applyCl03DescriptiveFix(vague, 'palaces_core');
+    assert.ok(result.fixes.every((f) => f.route !== 'template'), result.text);
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);

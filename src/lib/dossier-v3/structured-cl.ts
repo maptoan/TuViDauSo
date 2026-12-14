@@ -1324,6 +1324,8 @@ export function applyCl03DescriptiveFix(
           [/tự\s+lập/iu, "kiểm tra"], [/giao\s+phó/iu, "kiểm tra"],
           [/lên\s+lịch/iu, "lập"], [/kiểm\s+tra/iu, "kiểm tra"],
           [/trao\s+đổi/iu, "trao đổi"], [/đối\s+chiếu/iu, "đối chiếu"],
+          [/đối\s+thoại/iu, "trao đổi"], [/tâm\s+sự/iu, "trao đổi"],
+          [/bàn\s+bạc/iu, "trao đổi"], [/thảo\s+luận/iu, "trao đổi"], [/lắng\s+nghe/iu, "trao đổi"],
           [/quản\s+lý/iu, "kiểm tra"], [/trò\s+chuyện/iu, "trao đổi"], [/kết\s+hợp/iu, "kiểm tra"],
           [/chăm\s+sóc/iu, "tập"], [/kiểm\s+soát/iu, "kiểm soát"],
         ];
