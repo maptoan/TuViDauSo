@@ -1350,6 +1350,25 @@ export function applyCl03DescriptiveFix(
   const fixes: Cl03FixRecord[] = [];
   const rejections: string[] = [];
   const reused = new Set<string>();
+  // Run22 panel: khử câu vi phạm trùng nguyên văn (giữ bản đầu), chỉ khi
+  // lint không thoái lui và giảm vi phạm; không đổi nghĩa, không filler.
+  for (;;) {
+    if (fixesAlreadyInChapter + fixes.length >= CL08_CUT_MAX_PER_CHAPTER || fixes.length >= maxFixes) break;
+    const before = lintClarity(text, { sectionId }).violations;
+    const counts = new Map<string, number>();
+    for (const v of before) counts.set(v.sentence, (counts.get(v.sentence) ?? 0) + 1);
+    const dup = before.find((v) => (counts.get(v.sentence) ?? 0) > 1);
+    if (!dup) break;
+    const loc = locateSentenceOccurrence(text, dup.sentence, 1);
+    if (!loc) break;
+    let end = loc.start + loc.length;
+    if (text[end] === " ") end += 1;
+    const cand = (text.slice(0, loc.start) + text.slice(end)).replace(/\n{3,}/gu, "\n\n");
+    const ms = violationMultisetNonRegressing(before, lintClarity(cand, { sectionId }).violations);
+    if (!ms.ok || ms.removedCount <= 0) break;
+    text = cand;
+    fixes.push({ targetId: "run22-dedupe", sentence: dup.sentence, rules: [dup.rule], route: "cut" });
+  }
   for (;;) {
     if (fixesAlreadyInChapter + fixes.length >= CL08_CUT_MAX_PER_CHAPTER || fixes.length >= maxFixes) break;
     const violations = lintClarity(text, { sectionId }).violations;

@@ -1294,6 +1294,19 @@ async function main(): Promise<void> {
     assert.equal(applyCl03DescriptiveFix('Tóm lại: Đương số cân nhắc mọi việc thật kỹ lưỡng.', 'period_next', 3).fixes.length, 0);
   });
 
+  await check('Run22 khử câu CL-08 trùng nguyên văn, giữ bản đầu', () => {
+    const dup = 'Đương số bước vào giai đoạn chuyển dịch bước ngoặt khi Đại Hạn dần khép lại để bước sang Đại Hạn mới tại Tật Ách.';
+    const text = dup + ' ' + dup;
+    const before = lintClarity(text, { sectionId: 'horizon_5y' }).violations;
+    const result = applyCl03DescriptiveFix(text, 'horizon_5y');
+    const after = lintClarity(result.text, { sectionId: 'horizon_5y' }).violations;
+    assert.equal(result.text.split(dup).length - 1, 1, result.text);
+    assert.ok(after.length < before.length, JSON.stringify({ before, after }));
+    assert.ok(result.fixes.some((f) => f.targetId === 'run22-dedupe'));
+    const clean = 'Đương số ghi 2 khoản chi vào sổ mỗi tuần.';
+    assert.equal(applyCl03DescriptiveFix(clean + ' ' + clean, 'horizon_5y').text, clean + ' ' + clean);
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);
