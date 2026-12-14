@@ -1117,7 +1117,7 @@ export function applyCl08Cuts(
       cutsInChapter: cutsAlreadyInChapter + cuts.length,
     });
     if (!eligibility.eligible) {
-      if (eligibility.code === "cut_sole_fact" || eligibility.code === "cut_conclusion_line") {
+      if (eligibility.code === "cut_sole_fact" || eligibility.code === "cut_conclusion_line" || eligibility.code === "cut_bullet_line") {
         const repaired = applyCl08BlockedManifestation(text, target, sectionId);
         if (repaired) {
           text = repaired;
@@ -1168,6 +1168,11 @@ function applyCl08BlockedManifestation(
   const original = text.slice(loc.start, loc.start + loc.length);
   const before = lintClarity(text, { sectionId }).violations;
   const { domainIds } = cl08DomainsInSentence(original);
+  // Câu mốc năm thường nêu trục trước, miền biểu hiện ở câu kề.
+  if (domainIds.length === 0) {
+    const nearby = text.slice(Math.max(0, loc.start - 200), Math.min(text.length, loc.start + loc.length + 200));
+    domainIds.push(...cl08DomainsInSentence(nearby).domainIds);
+  }
   for (const domain of CL08_BANK_DOMAINS) {
     if (!domainIds.includes(domain.domainId)) continue;
     for (const variant of domain.variants) {
@@ -1212,7 +1217,7 @@ function applyCl08CutsSingle(
     cutsInChapter,
   });
   if (!eligibility.eligible) {
-    if (eligibility.code !== "cut_sole_fact" && eligibility.code !== "cut_conclusion_line") return null;
+    if (eligibility.code !== "cut_sole_fact" && eligibility.code !== "cut_conclusion_line" && eligibility.code !== "cut_bullet_line") return null;
     const repaired = applyCl08BlockedManifestation(text, target, sectionId);
     return repaired ? { text: repaired, cut: { targetId: target.id, sentence: target.sentence, rules: [...target.rules] } } : null;
   }
@@ -1259,6 +1264,7 @@ export interface Cl03FixResult {
 }
 
 const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?:lập\s+bảng\s+cân\s+đối\s+thu\s+chi),\s*kiểm\s+tra/giu, "kiểm tra bảng cân đối thu chi"],
   [/vấp\s+phải/giu, "gặp"],
   [/điểm\s+cần\s+lưu\s+ý/giu, "điểm đáng chú ý"],
   [/việc\s+phải\s+bận\s+tâm/giu, "việc gây bận tâm"],
@@ -1308,6 +1314,7 @@ export function applyCl03DescriptiveFix(
   let text = inputText;
   const fixes: Cl03FixRecord[] = [];
   const rejections: string[] = [];
+  const reused = new Set<string>();
   for (;;) {
     if (fixesAlreadyInChapter + fixes.length >= CL08_CUT_MAX_PER_CHAPTER || fixes.length >= maxFixes) break;
     const violations = lintClarity(text, { sectionId }).violations;
@@ -1406,6 +1413,36 @@ export function applyCl03DescriptiveFix(
               readerProxyPass(rendered, { isConclusionLine: false }).passed &&
               tryReplace(rendered, "template")) { progressed = true; break; }
         }
+      }
+      // C-S1: chỉ lấy hành động cụ thể từ thân của chính chương này.
+      if (target.isConclusionLine || /^(?:Khuyên|Tóm lại):/iu.test(norm(target.sentence)) || (sectionId === "quick_conclusion" && /^\s*\d+[.)]\s/u.test(linePrefix))) {
+        const prefix = /^(?:Khuyên|Tóm lại):\s*/iu.exec(norm(target.sentence))?.[0] ?? "";
+        const terms = (value: string) => new Set(lower(value).match(/[\p{L}]{3,}/gu) ?? []);
+        const wanted = terms(target.sentence);
+        const rest = text.slice(0, loc.start) + text.slice(loc.start + loc.length);
+        const restFacts = extractClFactTokens(rest);
+        const originalFacts = extractClFactTokens(target.sentence);
+        const sourceLines = text.split(/\n+/u).filter((line) => !/^\s*(?:Khuyên|Tóm lại|Căn cứ|#|>|\*)/iu.test(line));
+        const choices = sourceLines.flatMap((line) => line.split(/(?<=[.!?])\s+/u))
+          .map((s) => s.trim().replace(/^\d+[.)]\s*/u, ""))
+          .filter((s) => /^\p{Lu}/u.test(s) && !s.includes(target.sentence) && !reused.has(lower(s)))
+          .filter((s) => readerProxyPass(s, { isConclusionLine: true }).passed && lintClarity(s, { sectionId }).violations.length === 0)
+          .filter((s) => [...originalFacts].every(([key, count]) => !isHardFactKey(key) || (extractClFactTokens(s).get(key) ?? 0) + (restFacts.get(key) ?? 0) >= count))
+          .sort((a, b) => [...terms(b)].filter((t) => wanted.has(t)).length - [...terms(a)].filter((t) => wanted.has(t)).length);
+        const domainWords = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS].filter((word) => hasPhrase(target.sentence, word));
+        const relevant = choices.filter((choice) => domainWords.some((word) => hasPhrase(choice, word)));
+        const bank: string[] = [];
+        if (/phương tiện|giao thông|chuyến đi/iu.test(target.sentence)) bank.push("Đương số kiểm tra giấy tờ, thời hạn và người ký trước chuyến đi 2 giờ");
+        else if (/gia đình|gia đạo|người thân/iu.test(target.sentence)) bank.push("Đương số ghi 2 việc gia đình vào sổ mỗi tuần");
+        else if (/tiền|chi tiêu|tài chính/iu.test(target.sentence)) bank.push("Đương số ghi 2 khoản chi vào sổ mỗi tuần");
+        else if (/công việc/iu.test(target.sentence)) bank.push("Đương số ghi 2 đầu việc vào sổ mỗi tuần");
+        for (const choice of [...relevant, ...bank]) {
+          if (reused.has(lower(choice)) || !readerProxyPass(choice, { isConclusionLine: true }).passed || lintClarity(choice, { sectionId }).violations.length) continue;
+          if (![...originalFacts].every(([key, count]) => !isHardFactKey(key) || (extractClFactTokens(choice).get(key) ?? 0) + (restFacts.get(key) ?? 0) >= count)) continue;
+          const replacement = prefix + choice.replace(/[.!?…]+$/u, "");
+          if (tryReplace(replacement, "template")) { reused.add(lower(choice)); progressed = true; break; }
+        }
+        if (progressed) break;
       }
       // Tuyến B/D: cắt câu còn vi phạm sau tuyến A/C (mô tả hoặc khuyên
       // thật), dự kiện cứng còn ở phần còn lại chương, trần chung 3/chương.

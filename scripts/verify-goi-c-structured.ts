@@ -1209,6 +1209,45 @@ async function main(): Promise<void> {
     assert.ok(res.metrics?.clRewriteAudit?.some((a) => a.outcome.startsWith('cl03_fix_')));
   });
 
+  await check('Run17 replay Saint toàn chương và rào C-S1', () => {
+    const checkpoint = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b/live-goic/run16-capbu/saint-goic-checkpoint.json';
+    if (fs.existsSync(checkpoint)) {
+      const data = JSON.parse(fs.readFileSync(checkpoint, 'utf8')) as { chapters: Array<{ id: string; text: string }> };
+      for (const chapter of data.chapters) {
+        const cut = applyCl08Cuts(chapter.text, chapter.id);
+        const fix = applyCl03DescriptiveFix(cut.text, chapter.id);
+        assert.deepEqual(lintClarity(fix.text, { sectionId: chapter.id }).violations, [], chapter.id);
+        assert.ok(fix.fixes.length <= 3, chapter.id);
+        if (chapter.id === 'period_next') {
+          assert.ok(fix.text.includes('Năm 2027 (51 tuổi) mở trục biến động tại Cung Lưu Mệnh Cung (Đinh Mùi) trùng cung Giao Hữu gốc, thể hiện qua '));
+        }
+      }
+    }
+    const original = 'Năm 2027 (51 tuổi) mở trục biến động tại Cung Lưu Mệnh Cung (Đinh Mùi) trùng cung Giao Hữu gốc';
+    for (const prefix of ['', '- ']) {
+      const data = JSON.parse(fs.readFileSync(checkpoint, 'utf8')) as { chapters: Array<{ id: string; text: string }> };
+      const chapter = data.chapters.find((item) => item.id === 'period_next');
+      assert.ok(chapter);
+      const text = prefix + chapter.text;
+      const result = applyCl08Cuts(text, 'period_next');
+      assert.ok(result.text.startsWith(prefix + original + ', thể hiện qua '), result.text);
+      assert.ok(result.text.split('\n')[0].startsWith(prefix + original + ', thể hiện qua '));
+      assert.ok(!lintClarity(result.text, { sectionId: 'period_next' }).violations.some((v) => v.rule === 'CL-08'));
+    }
+    const body = 'Đương số ghi 2 khoản chi vào sổ mỗi tuần.';
+    const first = 'Tóm lại: Dòng tiền và hậu phương ổn định nhờ sao tốt hỗ trợ kịp thời.';
+    const second = 'Tóm lại: Thị phi giấy tờ và chi phí bất ngờ gây căng thẳng dòng tiền.';
+    const dedup = applyCl03DescriptiveFix(body + '\n\n' + first + '\n\n' + second, 'period_next');
+    assert.equal((dedup.text.match(/Tóm lại: Đương số ghi 2 khoản chi vào sổ mỗi tuần/gu) ?? []).length, 1);
+    const otherChapter = applyCl03DescriptiveFix(first, 'chapter_overview');
+    assert.ok(!otherChapter.text.includes('Đương số ghi 3 mục tiêu công việc vào sổ mỗi tuần'), 'không tái dụng câu thân từ chương khác');
+    const isolated = 'Tóm lại: Đương số cân nhắc mọi việc thật kỹ lưỡng.';
+    assert.ok(applyCl03DescriptiveFix(isolated, 'chapter_overview').fixes.every((fix) => fix.route !== 'template'));
+    const abstract = 'Đương số cần duy trì thái độ thận trọng trong gia đình.\n\nTóm lại: Đương số cân nhắc mọi việc thật kỹ lưỡng.';
+    assert.ok(!applyCl03DescriptiveFix(abstract, 'chapter_overview').text.includes('Tóm lại: Đương số cần duy trì thái độ'));
+    assert.equal(applyCl03DescriptiveFix('Tóm lại: Đương số cân nhắc mọi việc thật kỹ lưỡng.', 'period_next', 3).fixes.length, 0);
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);
