@@ -20,10 +20,12 @@ const CODEX_BIN = process.env.GOI_C_CODEX_BIN
   ?? '/home/hatch/workspace/chatgpt-business-api/codex-cli/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex';
 const CODEX_HOME = process.env.GOI_C_CODEX_HOME
   ?? '/home/hatch/workspace/chatgpt-business-api/codex-home-nexora';
-const EXEC_CAP = Number(process.env.GOI_C_REPAIR_EXEC_CAP ?? 12);
+const EXEC_CAP = Number(process.env.GOI_C_REPAIR_EXEC_CAP ?? 24);
 const TIMEOUT_MS = 300_000;
 
 let execCount = 0;
+let chapterExecCount = 0;
+const CHAPTER_CAP = EXEC_CAP - 4; // reserve 4 cho QC/ch.8 summary (panel run20)
 
 export function codexRepairEnabled(structured?: StructuredRepairRequest): boolean {
   return process.env.GOI_C_REPAIR_ADAPTER === 'codex-sol'
@@ -33,8 +35,15 @@ export function codexRepairEnabled(structured?: StructuredRepairRequest): boolea
 export async function maybeCodexRepair(
   prompt: string,
   structured?: StructuredRepairRequest,
+  kind: 'chapter' | 'summary' = 'chapter',
 ): Promise<{ text: string; modelUsed: string } | null> {
   if (!codexRepairEnabled(structured)) return null;
+  if (kind === 'chapter') {
+    chapterExecCount += 1;
+    if (chapterExecCount > CHAPTER_CAP) {
+      throw new Error(`REPAIR_CHAPTER_CAP_EXCEEDED ${CHAPTER_CAP} reserve summary`);
+    }
+  }
   execCount += 1;
   if (execCount > EXEC_CAP) {
     throw new Error(`REPAIR_EXEC_CAP_EXCEEDED ${EXEC_CAP}`);

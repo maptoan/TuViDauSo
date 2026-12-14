@@ -2582,7 +2582,7 @@ export function registerApiRoutes(
           let rewriteInterrupted = false;
           let rewriteModelUsed: string | null = null;
           try {
-            const codexRepair = opts?.structured ? await maybeCodexRepair(rewritePrompt, opts.structured) : null;
+            const codexRepair = opts?.structured ? await maybeCodexRepair(rewritePrompt, opts.structured, 'summary') : null;
             if (codexRepair) return { text: codexRepair.text, modelUsed: codexRepair.modelUsed };
             const rewriteMeta = await keyPoolManager.executeStream({
               prompt: rewritePrompt,
