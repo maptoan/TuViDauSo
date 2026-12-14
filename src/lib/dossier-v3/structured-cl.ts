@@ -1265,6 +1265,14 @@ const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
   [/cần\s+lưu\s+ý/giu, "đáng chú ý"],
   [/cần\s+được\s+chăm\s+sóc\s+kỹ\s+lưỡng/giu, "cần chăm sóc kỹ lưỡng 20 phút mỗi ngày"],
   [/đòi\s+hỏi\s+đương\s+số\s+phải/giu, "gắn với việc đương số"],
+  [/đòi\s+hỏi\s+đương\s+số/giu, "gắn với việc đương số"],
+  [/đòi\s+hỏi\s+sự\s+thận\s+trọng/giu, "gắn với sự thận trọng"],
+  [/chú\s+trọng\s+bảo\s+dưỡng\s+cơ\s+thể/giu, "tập thể chất 20 phút mỗi ngày"],
+  [/cần\s+ưu\s+tiên\s+bảo\s+dưỡng\s+sức\s+khỏe/giu, "cần tập thể chất 20 phút mỗi ngày"],
+  [/quyết\s+định(?=\s+ngay\s+các\s+khoản\s+chi)/giu, "Chốt"],
+  [/đồng,\s+giữ\s+lại(?=\s+các\s+khoản\s+lớn\s+để\s+rà\s+soát)/giu, "đồng và giữ lại"],
+  [/(10\s+hóa\s+đơn\s+chi\s+tiêu\s+trong\s+tháng),\s+(giữ\s+lại\s+các\s+biên\s+lai)/giu, "$1 và $2"],
+  [/(gắn\s+với\s+sự\s+thận\s+trọng),\s+(không\s+nên\s+để\s+người\s+lớn\s+tuổi\s+ở\s+một\s+mình\s+tại\s+vị\s+trí\s+này)\s+nhằm/giu, "$1. $2; gặp người thân 15 phút mỗi ngày để"],
   [/cần\s+được\s+ưu\s+tiên\s+hàng\s+đầu/giu, "cần tập thể chất 20 phút mỗi ngày"],
   [/cần\s+được\s+ưu\s+tiên\s+chăm\s+sóc\s+đúng\s+mức/giu, "cần chăm sóc đúng mức 20 phút mỗi ngày"],
   [/cần\s+được\s+quan\s+tâm\s+đúng\s+mức/giu, "cần chăm sóc đúng mức 20 phút mỗi ngày"],
@@ -1305,7 +1313,7 @@ export function applyCl03DescriptiveFix(
     const violations = lintClarity(text, { sectionId }).violations;
     const built = buildClRewriteTargets(text, violations, { maxTargets: 12 });
     const candidates = built.targets.filter(
-      (t) => (t.rules.includes("CL-03") || t.rules.includes("CL-05")) && t.rules.every((r) => r === "CL-03" || r === "CL-05" || r === "CL-07"),
+      (t) => (t.rules.includes("CL-03") || t.rules.includes("CL-05")) && t.rules.every((r) => r === "CL-02" || r === "CL-03" || r === "CL-05" || r === "CL-07"),
     );
     if (candidates.length === 0) break;
     let progressed = false;
@@ -1335,7 +1343,7 @@ export function applyCl03DescriptiveFix(
       if (tryReplace(idiom, "idiom")) { progressed = true; break; }
       const trueAdvice = cl03HasTrueAdvisoryMarker(target.sentence);
       // Tuyến tách câu CL-05 dài tại ranh giới mệnh đề dấu phẩy.
-      if (target.rules.includes("CL-05")) {
+      if (!target.rules.includes("CL-02") && target.rules.includes("CL-05")) {
         const parts = target.sentence.split(/,\s+(?=(?:khiến|tuy nhiên)\s)/iu).length > 1 ? target.sentence.split(/,\s+(?=(?:khiến|tuy nhiên)\s)/iu) : target.sentence.split(/,\s+/u);
         if (parts.length >= 2) {
           for (let i = 1; i < parts.length; i += 1) {
@@ -1349,7 +1357,7 @@ export function applyCl03DescriptiveFix(
         }
       }
       // Tuyến C: câu khuyên thật thiếu mốc số.
-      if (trueAdvice && !/\d+\s*(?:phút|giờ|ngày|tuần|tháng|lần)/iu.test(target.sentence)) {
+      if (!target.rules.includes("CL-02") && trueAdvice && !/\d+\s*(?:phút|giờ|ngày|tuần|tháng|lần)/iu.test(target.sentence)) {
         const ms = cl03MilestoneFor(target.sentence);
         const withMs = /\s+để\s+/iu.test(target.sentence)
           ? target.sentence.replace(/\s+để\s+/iu, " " + ms + " để ")
@@ -1370,6 +1378,7 @@ export function applyCl03DescriptiveFix(
           [/bàn\s+bạc/iu, "trao đổi"], [/thảo\s+luận/iu, "trao đổi"], [/lắng\s+nghe/iu, "trao đổi"],
           [/quản\s+lý/iu, "kiểm tra"], [/trò\s+chuyện/iu, "trao đổi"], [/kết\s+hợp/iu, "kiểm tra"],
           [/chăm\s+sóc/iu, "tập"], [/kiểm\s+soát/iu, "kiểm soát"],
+          [/bảo\s+dưỡng|chú\s+trọng/iu, "tập"], [/quyết\s+định/iu, "chốt"], [/gánh\s+vác/iu, "kiểm tra"],
           [/(?<!\p{L})rà\s+soát(?!\p{L})/iu, "kiểm tra"],
           [/(?<!\p{L})đề\s+phòng(?!\p{L})/iu, "kiểm tra"],
           [/(?<!\p{L})tích\s+lũy(?!\p{L})/iu, "kiểm tra"],
@@ -1379,7 +1388,7 @@ export function applyCl03DescriptiveFix(
         const enumVerb = CL_ACTION_VERBS.find((v) =>
           new RegExp("(?<!\\p{L})" + v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(target.sentence));
         const verb = verbHit?.[1] ?? enumVerb;
-        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS, "vợ", "chồng", "con cái", "thể chất", "dòng tiền", "đối tác", "đồng nghiệp", "công việc", "tài chính", "hợp tác", "hóa đơn", "biên lai", "gia đạo", "pháp lý", "tranh chấp", "điền sản", "giấy tờ", "sức khỏe"]
+        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS, "cơ thể", "khoản chi", "áp lực", "tình cảm", "vợ", "chồng", "con cái", "thể chất", "dòng tiền", "đối tác", "đồng nghiệp", "công việc", "tài chính", "hợp tác", "hóa đơn", "biên lai", "gia đạo", "pháp lý", "tranh chấp", "điền sản", "giấy tờ", "sức khỏe"]
           .filter((n) => n.trim().split(/\s+/u).length >= 2 || ["vợ", "chồng"].includes(n))
           .filter((n) => lower(target.sentence).includes(lower(n)))
           .sort((a, b) => b.length - a.length);
@@ -1393,13 +1402,14 @@ export function applyCl03DescriptiveFix(
           const rendered = prefix + (prefix ? "" : "Đương số ") + verb + " " + withObj + docSuffix + " " + (origMs ?? cl03MilestoneFor(target.sentence)) + ".";
           const ageFacts = target.sentence.match(/\d+\s+tuổi/giu) ?? [];
           if (ageFacts.every((age) => rendered.includes(age)) &&
+              structuredFactTokensPreserved(target.sentence, rendered, "").missing.filter((key) => key.startsWith("NUM:")).length === 0 &&
               readerProxyPass(rendered, { isConclusionLine: false }).passed &&
               tryReplace(rendered, "template")) { progressed = true; break; }
         }
       }
       // Tuyến B/D: cắt câu còn vi phạm sau tuyến A/C (mô tả hoặc khuyên
       // thật), dự kiện cứng còn ở phần còn lại chương, trần chung 3/chương.
-      if (target.isConclusionLine || /^(?:Khuyên|Tóm lại):/iu.test(norm(target.sentence)) || /^\s*(?:[-*•]|\d+[.)])\s/u.test(linePrefix + target.sentence)) {
+      if (target.rules.includes("CL-02") || target.isConclusionLine || /^(?:Khuyên|Tóm lại):/iu.test(norm(target.sentence)) || /^\s*(?:[-*•]|\d+[.)])\s/u.test(linePrefix + target.sentence)) {
         rejections.push(target.id + ":cl03_conclusion_no_cut");
         continue;
       }

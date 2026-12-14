@@ -1166,6 +1166,49 @@ async function main(): Promise<void> {
     assert.ok(applyCl03DescriptiveFix(vague, 'palaces_core').fixes.every((f) => f.route !== 'template'));
   });
 
+  await check('Run16 replay năm câu run15 và ca âm', () => {
+    const cases = [
+      ['quick_conclusion', 'Thể trạng và sức khỏe duy trì ổn định nhưng đòi hỏi đương số chú trọng bảo dưỡng cơ thể khi bước sang chu kỳ mới của tuổi trung niên'],
+      ['chapter_overview', 'Tóm lại: Đương số sở hữu nội tâm sâu sắc, trí tuệ minh mẫn nhưng đôi khi tự gánh vác áp lực tình cảm thái quá'],
+      ['period_next', 'Khuyên: Quyết định ngay các khoản chi dưới 5 triệu đồng, giữ lại các khoản lớn để rà soát sau 3 ngày'],
+      ['horizon_5y', 'Tóm lại: Chuyển Đại Hạn sang Tật Ách, đương số cần ưu tiên bảo dưỡng sức khỏe'],
+      ['horizon_5y', 'Góc Tây Nam thuần âm đòi hỏi sự thận trọng, không nên để người lớn tuổi ở một mình tại vị trí này nhằm tránh cảm giác cô độc và hỗ trợ tốt cho các mối quan hệ H'],
+    ];
+    for (const [sectionId, sentence] of cases) {
+      const before = lintClarity(sentence, { sectionId }).violations;
+      const result = applyCl03DescriptiveFix(sentence, sectionId);
+      const after = lintClarity(result.text, { sectionId }).violations;
+      assert.ok(before.some((v) => v.rule === 'CL-03'), sentence);
+      assert.ok(result.fixes.length > 0, sentence);
+      assert.equal(after.length, 0, result.text);
+      assert.ok(violationMultisetNonRegressing(before, after).ok, result.text);
+      assert.ok(result.fixes.every((f) => f.route !== 'cut'), sentence);
+      if (sectionId === 'period_next') {
+        assert.match(result.text, /dưới 5 triệu đồng/);
+        assert.match(result.text, /sau 3 ngày/);
+        assert.match(result.text, /giữ lại các khoản lớn/);
+      }
+      if (sentence.startsWith('Góc Tây Nam')) assert.match(result.text, /không nên để người lớn tuổi ở một mình/iu);
+      if (sentence.startsWith('Tóm lại:')) assert.ok(result.text.startsWith('Tóm lại:'));
+    }
+    const negative = 'Tóm lại: Đương số cân nhắc mọi việc thật kỹ lưỡng.';
+    const result = applyCl03DescriptiveFix(negative, 'chapter_overview');
+    assert.ok(result.fixes.every((f) => f.route !== 'cut' && f.route !== 'template'));
+    const numeric = 'Khuyên: Quyết định các khoản chi dưới 5 triệu đồng và rà soát sau 3 ngày.';
+    const guarded = applyCl03DescriptiveFix(numeric, 'period_next');
+    assert.ok(guarded.text.includes('5 triệu') && guarded.text.includes('3 ngày'));
+  });
+
+  await check('Run16 QC áp dụng sửa mô tả CL-03', async () => {
+    const sentence = 'Thể trạng và sức khỏe duy trì ổn định nhưng đòi hỏi đương số chú trọng bảo dưỡng cơ thể khi bước sang chu kỳ mới của tuổi trung niên';
+    const res = await convergeDossierSummaryBand({
+      initialText: sentence + '.', chapters: [], kind: 'qc', systemInstruction: 'mock',
+      normalizeBody: (raw: string) => raw, generateRewrite: async () => null,
+    });
+    assert.ok(!res.text.includes(sentence), res.text);
+    assert.ok(res.metrics?.clRewriteAudit?.some((a) => a.outcome.startsWith('cl03_fix_')));
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);

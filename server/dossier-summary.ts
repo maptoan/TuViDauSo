@@ -1510,6 +1510,23 @@ export async function convergeDossierSummaryBand(params: {
       lintClarity(afterText, summarySectionOpts).violations,
     ).ok;
   const bandDist = (wc: number) => (wc < band.min ? band.min - wc : wc > band.max ? wc - band.max : 0);
+  // QC cũng chạy sửa CL mô tả trước các bước hội tụ có thể thay câu gốc.
+  if (params.kind === 'qc') {
+    const fix = applyCl03DescriptiveFix(currentText, summarySectionOpts.sectionId);
+    if (fix.fixes.length > 0 && fix.fixes.every((f) => f.route === 'idiom')) {
+      const candidate = applyCl00Normalize(params.normalizeBody(fix.text)).text;
+      const audit = auditDossierSummaryText(candidate, params.chapters, params.kind);
+      if (clMultisetOk(currentText, candidate) &&
+          audit.clarityIssueCount <= currentAudit.clarityIssueCount &&
+          audit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
+          audit.kyViolations <= currentAudit.kyViolations &&
+          bandDist(audit.wordCount) <= bandDist(currentAudit.wordCount) + 60) {
+        currentText = candidate;
+        currentAudit = audit;
+        clRewriteAudit.push({ round: 0, targetIds: fix.fixes.map((f) => f.targetId), overflowTargetIds: [], modelUsed: null, outcome: 'cl03_fix_' + fix.fixes.length });
+      }
+    }
+  }
   const markerNorm = normalizePalaceConclusionMarkers(currentText);
   if (markerNorm.changed) {
     const candText = applyCl00Normalize(params.normalizeBody(markerNorm.text)).text;
