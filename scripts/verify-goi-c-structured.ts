@@ -1042,6 +1042,15 @@ async function main(): Promise<void> {
     assert.equal(r2.text, khuyen);
   });
 
+
+  await check('Chu kỳ run6 tuyến template advice xác định', () => {
+    const text = 'Đương số nên chủ động sắp xếp lại không gian sống và bàn làm việc để tạo ra nguồn năng lượng tích cực, hỗ trợ tốt hơn cho công việc hằng ngày [Nguồn: NH-METH-03]. Câu kề giữ mạch chương này theo trình tự đã định sẵn.';
+    const r = applyCl03DescriptiveFix(text, 'year_2027');
+    assert.equal(r.fixes.length, 1);
+    assert.equal(r.fixes[0].route, 'template');
+    assert.ok(r.text.includes('trong 7 ngày'));
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);

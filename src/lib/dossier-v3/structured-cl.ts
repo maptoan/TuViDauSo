@@ -20,6 +20,7 @@ import {
   CL_ACTION_VERBS,
   CL_DOC_CHECK_ITEMS,
   CL_HEALTH_DURATION_RE,
+  CL_LIFE_DOMAIN_NOUNS,
   CL_MODAL_VERBS,
   CL08_BANK_DOMAINS,
   CL08_BANK_DOMAIN_IDS,
@@ -1208,7 +1209,7 @@ export interface Cl03FixRecord {
   targetId: string;
   sentence: string;
   rules: string[];
-  route: "idiom" | "milestone" | "cut";
+  route: "idiom" | "milestone" | "template" | "cut";
 }
 export interface Cl03FixResult {
   text: string;
@@ -1294,6 +1295,29 @@ export function applyCl03DescriptiveFix(
           ? target.sentence.replace(/\s+để\s+/iu, " " + ms + " để ")
           : target.sentence.replace(/[.!?…]*\s*$/u, " " + ms + ".");
         if (tryReplace(withMs, "milestone")) { progressed = true; break; }
+      }
+      // Tuyến template (panel run6): render câu khuyên ngắn xác định từ
+      // động từ ánh xạ enum + object miền trích nguyên văn + mốc miền;
+      // chỉ nhận khi re-lint giảm vi phạm và proxy đạt.
+      if (trueAdvice) {
+        const VERB_MAP: ReadonlyArray<readonly [RegExp, string]> = [
+          [/sắp\s+xếp/iu, "xếp"], [/phân\s+tách/iu, "tách"],
+          [/lên\s+lịch/iu, "lập"], [/kiểm\s+tra/iu, "kiểm tra"],
+          [/trao\s+đổi/iu, "trao đổi"], [/đối\s+chiếu/iu, "đối chiếu"],
+        ];
+        const verbHit = VERB_MAP.find(([re]) => re.test(target.sentence));
+        const enumVerb = CL_ACTION_VERBS.find((v) =>
+          new RegExp("(?<!\\p{L})" + v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(target.sentence));
+        const verb = verbHit?.[1] ?? enumVerb;
+        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS]
+          .filter((n) => n.trim().split(/\s+/u).length >= 2)
+          .filter((n) => lower(target.sentence).includes(lower(n)))
+          .sort((a, b) => b.length - a.length);
+        if (verb && objects.length > 0) {
+          const rendered = "Đương số " + verb + " " + objects[0] + " " + cl03MilestoneFor(target.sentence) + ".";
+          if (readerProxyPass(rendered, { isConclusionLine: false }).passed &&
+              tryReplace(rendered, "template")) { progressed = true; break; }
+        }
       }
       // Tuyến B/D: cắt câu còn vi phạm sau tuyến A/C (mô tả hoặc khuyên
       // thật), dự kiện cứng còn ở phần còn lại chương, trần chung 3/chương.
