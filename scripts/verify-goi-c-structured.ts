@@ -1307,6 +1307,18 @@ async function main(): Promise<void> {
     assert.equal(applyCl03DescriptiveFix(clean + ' ' + clean, 'horizon_5y').text, clean + ' ' + clean);
   });
 
+  await check('Run23 idiom sức khỏe tách hành động + đọc điều khoản trước khi ký', () => {
+    const cases = [
+      ['palaces_social_health', 'Đương số cần duy trì chế độ ăn uống đúng giờ, ngủ đủ 7 tiếng mỗi đêm và đi khám sức khỏe tổng quát định kỳ vào tháng 6 hằng năm để kiểm soát ổn định các chỉ số cơ thể.'],
+      ['horizon_5y', 'Năm 2033 (Quý Sửu, 57 tuổi) công việc nội bộ và giấy tờ liên quan đến nhà cửa tại cung Huynh Đệ (Sửu) cần kiểm tra kỹ các điều khoản cam kết.'],
+    ];
+    for (const [sectionId, sentence] of cases) {
+      const result = applyCl03DescriptiveFix(sentence, sectionId);
+      assert.deepEqual(lintClarity(result.text, { sectionId }).violations, [], result.text);
+      assert.ok(result.fixes.length > 0, sentence);
+    }
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);

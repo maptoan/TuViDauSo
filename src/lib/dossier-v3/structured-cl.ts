@@ -1318,6 +1318,8 @@ const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
   [/cần\s+đặc\s+biệt\s+lưu\s+ý/giu, "đáng chú ý"],
   [/nên\s+tập\s+trung\s+tối\s+ưu\s+hóa\s+các\s+mối\s+quan\s+hệ\s+hiện\s+có\s+thay\s+vì\s+mở\s+rộng\s+quá\s+mức\s+vào\s+những\s+nhóm\s+bạn\s+mới\s+chưa\s+rõ\s+mục\s+đích/giu, "gặp các mối quan hệ hiện có 1 lần mỗi tháng, chưa mở rộng vào những nhóm bạn mới chưa rõ mục đích"],
   [/Quan\s+hệ\s+vợ\s+chồng\s+cần\s+nhường\s+nhịn\s+để\s+hóa\s+giải\s+bất\s+đồng\s+nhỏ\s+nhặt/giu, "Vợ chồng gặp nhau bàn bạc 30 phút mỗi tuần để hóa giải bất đồng nhỏ nhặt"],
+  [/cần\s+duy\s+trì\s+chế\s+độ\s+ăn\s+uống\s+đúng\s+giờ,\s+ngủ\s+đủ\s+7\s+tiếng\s+mỗi\s+đêm\s+và\s+đi\s+khám\s+sức\s+khỏe\s+tổng\s+quát\s+định\s+kỳ\s+vào\s+tháng\s+6\s+hằng\s+năm\s+để\s+kiểm\s+soát\s+ổn\s+định\s+các\s+chỉ\s+số\s+cơ\s+thể/giu, "ăn uống đúng giờ mỗi ngày. Đương số ngủ đủ 7 tiếng mỗi đêm và đi khám sức khỏe tổng quát vào tháng 6 hằng năm, ghi lại các chỉ số cơ thể"],
+  [/cần\s+kiểm\s+tra\s+kỹ\s+các\s+điều\s+khoản\s+cam\s+kết/giu, "đọc kỹ các điều khoản cam kết trước khi ký"],
 ];
 
 function cl03HasTrueAdvisoryMarker(sentence: string): boolean {
