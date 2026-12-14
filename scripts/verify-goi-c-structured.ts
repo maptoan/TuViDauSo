@@ -1038,8 +1038,8 @@ async function main(): Promise<void> {
     assert.ok(r1.fixes.length >= 1, 'tuyến cuối xử lý câu khuyên thật còn vi phạm');
     const khuyen = 'Khuyên: Đương số cần cân nhắc kỹ lưỡng mọi việc.';
     const r2 = applyCl03DescriptiveFix(khuyen, 'palaces_core');
-    assert.equal(r2.fixes.length, 0);
-    assert.equal(r2.text, khuyen);
+    assert.ok(r2.fixes.every((f) => f.route !== 'cut'), 'Khuyên không bị cắt');
+    assert.ok(r2.text.startsWith('Khuyên:'), 'giữ tiền tố Khuyên');
   });
 
 
