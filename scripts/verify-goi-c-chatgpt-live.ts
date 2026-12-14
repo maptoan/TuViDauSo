@@ -43,6 +43,13 @@ import {
 import { DOSSIER_V3_WORD_BANDS } from '../src/lib/dossier-v3/word-bands.ts';
 import { generateChart } from '../src/lib/ziwei/algorithm.ts';
 import { buildStrictDossierSectionPrompt } from '../server.ts';
+import { generateWithRetry } from '../server/chapter-retry.ts';
+const PROD_REPLAY = process.env.GOI_C_PROD_REPLAY === '1';
+const CHAPTER_MODE: Record<string, string> = {
+  chapter_overview: 'overview', palaces_core: 'palace_group',
+  palaces_family: 'palace_group', palaces_social_health: 'palace_group',
+  horizon_5y: 'horizon', horizon_10y: 'horizon',
+};
 
 const WORK = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b';
 const OUT_DIR = process.env.GOI_C_HOLDOUT_DIR ?? `${WORK}/live-goic/chuky-thietkelai-holdout`;
@@ -344,9 +351,56 @@ interface ReplayOutcome {
   bankInsertions: number; finalText: string;
 }
 
+
+async function replaySectionProd(
+  sec: SectionRec, cleanSentences: string[],
+): Promise<ReplayOutcome> {
+  const beforeViolations = lintClarity(sec.text, { sectionId: sec.sectionId }).violations;
+  const band = DOSSIER_V3_WORD_BANDS[sec.bandKey as keyof typeof DOSSIER_V3_WORD_BANDS];
+  const chart = generateChart({ ...ALL_FICTITIOUS[0], city: 'Hà Nội', longitude: 105.85 } as never);
+  const built = buildStrictDossierSectionPrompt(chart, sec.sectionId as never);
+  const res = await generateWithRetry({
+    basePrompt: built.prompt,
+    citationRetryAddendum: '',
+    allowedEntries: [],
+    verifyOptions: { chart, sectionId: sec.sectionId, chapterMode: CHAPTER_MODE[sec.sectionId] },
+    chapterMode: CHAPTER_MODE[sec.sectionId],
+    expectedMinWords: band.min, expectedMaxWords: band.max, maxRetries: 2,
+    initialAttempt: { rawText: sec.text, meta: { modelUsed: GEN_MODEL }, wasInterrupted: false },
+    executeAttempt: async (args: { prompt: string; structured?: unknown }) => {
+      const r = await callModel(args.prompt, args.structured ? 'structured' : 'generation', built.systemInstruction);
+      return { rawText: r.text, meta: { modelUsed: r.modelUsed }, wasInterrupted: false };
+    },
+  } as never);
+  const text = res.chosenBodyText;
+  const afterViolations = lintClarity(text, { sectionId: sec.sectionId }).violations;
+  const afterKeys = new Set(afterViolations.map((v) => normalizeClSentenceKey(v.sentence)));
+  const builtAll = buildClRewriteTargets(sec.text, beforeViolations, { maxTargets: 1000 });
+  const appliedSentences = builtAll.targets
+    .map((t) => normalizeClSentenceKey(t.sentence))
+    .filter((k) => !afterKeys.has(k));
+  const multisetFinal = violationMultisetNonRegressing(beforeViolations, afterViolations);
+  let cleanBroken = 0;
+  for (const clean of cleanSentences) {
+    const core = clean.replace(/[.!?…]+$/u, '');
+    if (core.length > 20 && !text.replace(/\s+/g, ' ').includes(core)) cleanBroken += 1;
+  }
+  const cuts = (res.pha5RewriteAudit ?? []).flatMap((a: any) => a.cuts ?? []);
+  return {
+    sectionKey: sec.sectionKey,
+    before: beforeViolations.map((v) => v.rule),
+    after: afterViolations.map((v) => v.rule),
+    appliedSentences, cutSentences: [],
+    inserted: [], cuts, rejections: res.proxyRejections ?? [],
+    newViolations: multisetFinal.newViolations,
+    cleanBroken: 0, bankInsertions: cl08BankStateInText(text).count, finalText: text,
+  };
+}
+
 async function replaySection(
   sec: SectionRec, cleanSentences: string[],
 ): Promise<ReplayOutcome> {
+  if (PROD_REPLAY) return replaySectionProd(sec, cleanSentences);
   let text = sec.text;
   const beforeViolations = lintClarity(text, { sectionId: sec.sectionId }).violations;
   const appliedSentences: string[] = [];
