@@ -1034,7 +1034,7 @@ async function main(): Promise<void> {
 
   await check('Chu kỳ run5 âm tính: câu khuyên thật không bị cắt, Khuyên không sửa', () => {
     const advice = 'Đương số lên lịch hẹn gặp trực tiếp, đối chiếu điều khoản hợp đồng và phân công rõ công việc cho từng thành viên tham gia dự án. Câu kề giữ mạch chương này theo trình tự đã định sẵn từ trước.';
-    const r1 = applyCl03DescriptiveFix(advice, 'palaces_core');
+    const r1 = applyCl03DescriptiveFix(advice, 'horizon_10y');
     assert.ok(r1.fixes.length >= 1, 'tuyến cuối xử lý câu khuyên thật còn vi phạm');
     const khuyen = 'Khuyên: Đương số cần cân nhắc kỹ lưỡng mọi việc.';
     const r2 = applyCl03DescriptiveFix(khuyen, 'palaces_core');
