@@ -1295,8 +1295,10 @@ export function applyCl03DescriptiveFix(
           : target.sentence.replace(/[.!?…]*\s*$/u, " " + ms + ".");
         if (tryReplace(withMs, "milestone")) { progressed = true; break; }
       }
-      // Tuyến B: cắt câu thuần mô tả, dự kiện cứng còn ở phần còn lại chương.
-      if (!trueAdvice) {
+      // Tuyến B/D: cắt câu còn vi phạm sau tuyến A/C (mô tả hoặc khuyên
+      // thật), dự kiện cứng còn ở phần còn lại chương, trần chung 3/chương.
+      {
+        void trueAdvice;
         const rest = norm(text).replace(norm(target.sentence), " ");
         const restTokens = extractClFactTokens(rest);
         let soleFact = false;
@@ -1322,7 +1324,7 @@ export function applyCl03DescriptiveFix(
         rejections.push(target.id + ":cl03_cut_no_progress");
         continue;
       }
-      rejections.push(target.id + ":cl03_true_advice_no_fix");
+      rejections.push(target.id + ":cl03_no_fix");
     }
     if (!progressed) break;
   }
@@ -1368,6 +1370,7 @@ export function buildStructuredClPrompt(params: {
     (t.reasons && t.reasons.length > 0 ? ": " + t.reasons.join(" | ") : "") +
     (t.isConclusionLine ? "; dòng kết luận" : "") + ") " + t.sentence +
     (nums.length > 0 ? "\n    Số phải giữ nguyên trong object/milestone/condition: " + nums.join(", ") : "") +
+    (() => { const toks = [...extractClFactTokens(t.sentence).keys()].filter(isHardFactKey); return toks.length ? "\n    Token dự kiện cứng phải giữ nguyên văn trong câu render: " + toks.join(", ") : ""; })() +
     (t.context ? "\n    Ngữ cảnh đoạn kề: " + t.context : "") +
     (classifyCl08Route(t) === "domain_enum" && t.context
       ? (() => {
