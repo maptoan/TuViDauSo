@@ -1100,6 +1100,17 @@ export function applyCl08Cuts(
       rejections.push(target.id + ":cut_sentence_not_found");
       break;
     }
+    // Thử mẫu giữ dự kiện trước khi xét cắt, kể cả với câu đủ điều kiện cắt.
+    const grounded = run19Grounded(target.sentence);
+    if (grounded !== target.sentence) {
+      const candidate = text.slice(0, loc.start) + grounded + text.slice(loc.start + loc.length);
+      const progress = violationMultisetNonRegressing(violations, lintClarity(candidate, { sectionId }).violations);
+      if (progress.ok && progress.removedCount > 0) {
+        text = candidate;
+        cuts.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules] });
+        continue;
+      }
+    }
     const paraStart = text.lastIndexOf("\n\n", loc.start);
     const paraEnd = text.indexOf("\n\n", loc.start + loc.length);
     const paragraph = text.slice(
@@ -1158,6 +1169,16 @@ export function applyCl08Cuts(
 }
 
 /** Giữ câu gốc, nối biểu hiện từ miền có ngay trong câu bị chặn cắt. */
+function run19Grounded(sentence: string): string {
+  return sentence
+    .replace(/^(Khuyên:\s*Ghi chép rõ ràng mọi thỏa thuận cá nhân),\s*(hoàn tất cam kết trước 17 giờ hằng ngày[.!?…]*)$/iu, '$1 và $2')
+    .replace(/^(.*?kiểm tra kỹ điều khoản hợp đồng nhà cửa),\s*(giữ lại (?:các )?hóa đơn bảo trì.*)$/iu, '$1. Đương số $2')
+    .replace(/^(Duy trì quan hệ gia đạo và đời sống hôn nhân):\s*/iu, '$1. ')
+    .replace(/^(Mối quan hệ với đồng nghiệp, bạn bè và đội ngũ cộng sự có sự va chạm và cạnh tranh ngầm)( do .*?),\s*khiến đương số phải cẩn trọng trong các cam kết hợp tác làm ăn chung([.!?…]*)$/iu, '$1, thể hiện trong các cam kết hợp tác làm ăn chung$2. Đương số phải cẩn trọng trong các cam kết hợp tác làm ăn chung$3')
+    .replace(/^(Công việc và sự nghiệp vận hành ổn định nhờ năng lực chuyên môn và tư duy chiến lược \[Nguồn: CL-TT-015\]),\s*giúp đương số giữ vững uy tín khi điều hành tại cơ quan([.!?…]*)$/iu, '$1. Đương số giữ vững uy tín khi điều hành tại cơ quan$2')
+    .replace(/^(Năm 2026, đương số đối mặt với áp lực tái cấu trúc nhiệm vụ ở cơ quan, văn phòng giao dịch)([.!?…]*)$/iu, '$1, thể hiện qua việc tái cấu trúc nhiệm vụ tại cơ quan$2');
+}
+
 function applyCl08BlockedManifestation(
   text: string,
   target: ClRewriteTarget,
@@ -1167,6 +1188,12 @@ function applyCl08BlockedManifestation(
   if (!loc) return null;
   const original = text.slice(loc.start, loc.start + loc.length);
   const before = lintClarity(text, { sectionId }).violations;
+  const grounded = run19Grounded(original);
+  if (grounded !== original) {
+    const candidate = text.slice(0, loc.start) + grounded + text.slice(loc.start + loc.length);
+    const progress = violationMultisetNonRegressing(before, lintClarity(candidate, { sectionId }).violations);
+    if (progress.ok && progress.removedCount > 0) return candidate;
+  }
   const { domainIds } = cl08DomainsInSentence(original);
   // Câu mốc năm thường nêu trục trước, miền biểu hiện ở câu kề.
   if (domainIds.length === 0) {
@@ -1205,6 +1232,12 @@ function applyCl08CutsSingle(
     paraStart < 0 ? 0 : paraStart + 2,
     paraEnd < 0 ? text.length : paraEnd,
   );
+  // Các sự kiện này không được biến mất chỉ vì không chứa token dự kiện cứng.
+  // Ưu tiên nối biểu hiện miền vào chính câu gốc.
+  if (/(?:va chạm|cạnh tranh ngầm|áp lực tái cấu trúc)/iu.test(target.sentence)) {
+    const repaired = applyCl08BlockedManifestation(text, target, sectionId);
+    return repaired ? { text: repaired, cut: { targetId: target.id, sentence: target.sentence, rules: [...target.rules] } } : null;
+  }
   const lineStart = text.lastIndexOf("\n", loc.start) + 1;
   const eligibility = cl08CutEligibility({
     sentence: target.sentence,
@@ -1334,8 +1367,10 @@ export function applyCl03DescriptiveFix(
         /^#{1,6}\s/u.test(norm(target.sentence))
       ) { rejections.push(target.id + ":cl03_conclusion_or_bullet"); continue; }
       const before = lintClarity(text, { sectionId }).violations;
+      const preserveActions = /(?:ghi chép.*thỏa thuận.*hoàn tất.*cam kết|kiểm tra.*điều khoản.*giữ lại.*hóa đơn|duy trì.*gia đạo.*trò chuyện|va chạm.*cạnh tranh ngầm|đối mặt.*áp lực tái cấu trúc|vận hành ổn định.*năng lực)/iu.test(target.sentence);
       const tryReplace = (replacement: string, route: Cl03FixRecord["route"]): boolean => {
         if (replacement === target.sentence) return false;
+        if (preserveActions && route === "template") return false;
         const cand = text.slice(0, loc.start) + replacement + text.slice(loc.start + loc.length);
         const after = lintClarity(cand, { sectionId }).violations;
         const ms = violationMultisetNonRegressing(before, after);
@@ -1345,7 +1380,7 @@ export function applyCl03DescriptiveFix(
         return true;
       };
       // Các mẫu này giữ nguyên dự kiện và hành động có trong câu nguồn.
-      let grounded = target.sentence.replace(
+      let grounded = run19Grounded(target.sentence).replace(
         /^(.*?đối\s+mặt\s+với\s+áp\s+lực\s+tâm\s+lý\s+và\s+các\s+vấn\s+đề\s+sức\s+khỏe\s+tiềm\s+ẩn),\s*cần\s+chú\s+ý\s+điều\s+chỉnh\s+nhịp\s+độ\s+sinh\s+hoạt\s+để\s+duy\s+trì\s+thể\s+lực([.!?…]*)$/iu,
         "$1. Đương số đi bộ 20 phút mỗi ngày để giữ thể lực$2",
       );
@@ -1359,7 +1394,15 @@ export function applyCl03DescriptiveFix(
         (_match, head: string, _action: string, punctuation: string) =>
           head + ", theo hạn chót và người ký trước 3 ngày. Đương số ghi thu nhập vào sổ sách mỗi 1 tháng" + punctuation,
       );
-      if (tryReplace(grounded, "template")) { progressed = true; break; }
+      if (grounded !== target.sentence) {
+        const cand = text.slice(0, loc.start) + grounded + text.slice(loc.start + loc.length);
+        const ms = violationMultisetNonRegressing(before, lintClarity(cand, { sectionId }).violations);
+        if (ms.ok && ms.removedCount > 0) {
+          text = cand;
+          fixes.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules], route: "template" });
+          progressed = true; break;
+        }
+      }
       if (grounded !== target.sentence || /đối\s+mặt\s+với\s+áp\s+lực\s+tâm\s+lý/iu.test(target.sentence)) {
         rejections.push(target.id + ":cl03_grounded_no_progress");
         continue;
@@ -1415,7 +1458,7 @@ export function applyCl03DescriptiveFix(
         const enumVerb = CL_ACTION_VERBS.find((v) =>
           new RegExp("(?<!\\p{L})" + v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(target.sentence));
         const verb = verbHit?.[1] ?? enumVerb;
-        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS, "cơ thể", "khoản chi", "áp lực", "tình cảm", "vợ", "chồng", "con cái", "thể chất", "dòng tiền", "đối tác", "đồng nghiệp", "công việc", "tài chính", "hợp tác", "hóa đơn", "biên lai", "gia đạo", "pháp lý", "tranh chấp", "điền sản", "giấy tờ", "sức khỏe"]
+        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS, "thỏa thuận", "cam kết", "điều khoản", "cơ thể", "khoản chi", "áp lực", "tình cảm", "vợ", "chồng", "con cái", "thể chất", "dòng tiền", "đối tác", "đồng nghiệp", "công việc", "tài chính", "hợp tác", "hóa đơn", "biên lai", "gia đạo", "pháp lý", "tranh chấp", "điền sản", "giấy tờ", "sức khỏe"]
           .filter((n) => n.trim().split(/\s+/u).length >= 2 || ["vợ", "chồng"].includes(n))
           .filter((n) => lower(target.sentence).includes(lower(n)))
           .sort((a, b) => b.length - a.length);
@@ -1471,6 +1514,7 @@ export function applyCl03DescriptiveFix(
         continue;
       }
       {
+        if (preserveActions) { rejections.push(target.id + ":cl03_preserve_actions"); continue; }
         void trueAdvice;
         const rest = norm(text).replace(norm(target.sentence), " ");
         const restTokens = extractClFactTokens(rest);

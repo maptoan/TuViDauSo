@@ -1035,6 +1035,24 @@ async function main(): Promise<void> {
   });
 
 
+  await check('Run19 không xóa hành động và sự kiện trong checkpoint run18', () => {
+    const checkpoint = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b/live-goic/run18-capbu/saint-goic-checkpoint.json';
+    const data = JSON.parse(fs.readFileSync(checkpoint, 'utf8')) as { chapters: Array<{ id: string; text: string }> };
+    const cases: Array<[string, string[]]> = [
+      ['chapter_overview', ['Ghi chép rõ ràng mọi thỏa thuận cá nhân', 'hoàn tất cam kết trước 17 giờ']],
+      ['palaces_social_health', ['va chạm', 'cạnh tranh ngầm']],
+      ['horizon_10y', ['kiểm tra kỹ điều khoản hợp đồng nhà cửa', 'giữ lại các hóa đơn bảo trì', '30 phút mỗi ngày trò chuyện']],
+      ['quick_conclusion', ['vận hành ổn định nhờ năng lực', 'đối mặt với áp lực tái cấu trúc']],
+    ];
+    for (const [id, phrases] of cases) {
+      const chapter = data.chapters.find((item) => item.id === id);
+      assert.ok(chapter, id);
+      const cut = applyCl08Cuts(chapter.text, id);
+      const fix = applyCl03DescriptiveFix(cut.text, id);
+      for (const phrase of phrases) assert.ok(fix.text.includes(phrase), id + ': ' + phrase);
+    }
+  });
+
   await check('Run18 giữ áp lực, hành động và số liệu run17', () => {
     const cases = [
       ['horizon_5y', 'Đương số đối mặt với áp lực tâm lý và các vấn đề sức khỏe tiềm ẩn, cần chú ý điều chỉnh nhịp độ sinh hoạt để duy trì thể lực.', ['đối mặt với áp lực tâm lý và các vấn đề sức khỏe tiềm ẩn', 'đi bộ 20 phút mỗi ngày']],
@@ -1184,6 +1202,14 @@ async function main(): Promise<void> {
     assert.ok(!controlResult.fixes.some((f) => f.route === 'template') || controlResult.text.includes('kiểm soát'), controlResult.text);
     const vague = 'Tóm lại: Đương số rà soát kỹ lưỡng mọi việc mỗi tuần.';
     assert.ok(applyCl03DescriptiveFix(vague, 'palaces_core').fixes.every((f) => f.route !== 'template'));
+  });
+
+  await check('Run19 giữ hai hành động trong lời khuyên ghi chép', () => {
+    const original = 'Khuyên: Ghi chép rõ ràng mọi thỏa thuận cá nhân, hoàn tất cam kết trước 17 giờ hằng ngày.';
+    const result = applyCl03DescriptiveFix(original, 'chapter_overview');
+    assert.match(result.text, /Ghi chép rõ ràng mọi thỏa thuận cá nhân và hoàn tất cam kết trước 17 giờ hằng ngày/);
+    assert.deepEqual(lintClarity(result.text, { sectionId: 'chapter_overview' }).violations, []);
+    assert.ok(result.fixes.some((fix) => fix.route === 'template'));
   });
 
   await check('Run16 replay năm câu run15 và ca âm', () => {
