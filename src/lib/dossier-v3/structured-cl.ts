@@ -1222,6 +1222,8 @@ const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
   [/điểm\s+cần\s+lưu\s+ý/giu, "điểm đáng chú ý"],
   [/việc\s+phải\s+bận\s+tâm/giu, "việc gây bận tâm"],
   [/cần\s+lưu\s+ý/giu, "đáng chú ý"],
+  [/cần\s+được\s+chăm\s+sóc\s+kỹ\s+lưỡng/giu, "cần chăm sóc kỹ lưỡng 20 phút mỗi ngày"],
+  [/đòi\s+hỏi\s+đương\s+số\s+phải/giu, "gắn với việc đương số"],
 ];
 
 function cl03HasTrueAdvisoryMarker(sentence: string): boolean {
@@ -1257,7 +1259,7 @@ export function applyCl03DescriptiveFix(
     const violations = lintClarity(text, { sectionId }).violations;
     const built = buildClRewriteTargets(text, violations, { maxTargets: 12 });
     const candidates = built.targets.filter(
-      (t) => t.rules.length > 0 && t.rules.every((r) => r === "CL-03" || r === "CL-05"),
+      (t) => t.rules.includes("CL-03") && t.rules.every((r) => r === "CL-03" || r === "CL-05" || r === "CL-07"),
     );
     if (candidates.length === 0) break;
     let progressed = false;
@@ -1267,8 +1269,7 @@ export function applyCl03DescriptiveFix(
       const lineStart = text.lastIndexOf("\n", loc.start) + 1;
       const linePrefix = text.slice(lineStart, loc.start);
       if (
-        target.isConclusionLine ||
-        /^(?:Khuyên|Tóm lại|Căn cứ|Căn cứ ngắn):/iu.test(norm(target.sentence)) ||
+        /^(?:Căn cứ|Căn cứ ngắn):/iu.test(norm(target.sentence)) ||
         /^\s*(?:[-*•]|\d+[.)])\s/u.test(linePrefix + target.sentence) ||
         /^#{1,6}\s/u.test(norm(target.sentence))
       ) { rejections.push(target.id + ":cl03_conclusion_or_bullet"); continue; }
@@ -1304,23 +1305,33 @@ export function applyCl03DescriptiveFix(
           [/sắp\s+xếp/iu, "xếp"], [/phân\s+tách/iu, "tách"],
           [/lên\s+lịch/iu, "lập"], [/kiểm\s+tra/iu, "kiểm tra"],
           [/trao\s+đổi/iu, "trao đổi"], [/đối\s+chiếu/iu, "đối chiếu"],
+          [/quản\s+lý/iu, "kiểm tra"], [/trò\s+chuyện/iu, "trao đổi"],
+          [/chăm\s+sóc/iu, "tập"], [/kiểm\s+soát/iu, "kiểm soát"],
         ];
         const verbHit = VERB_MAP.find(([re]) => re.test(target.sentence));
         const enumVerb = CL_ACTION_VERBS.find((v) =>
           new RegExp("(?<!\\p{L})" + v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(target.sentence));
         const verb = verbHit?.[1] ?? enumVerb;
-        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS]
-          .filter((n) => n.trim().split(/\s+/u).length >= 2)
+        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS, "vợ", "chồng", "con cái", "thể chất", "dòng tiền"]
+          .filter((n) => n.trim().split(/\s+/u).length >= 2 || ["vợ", "chồng"].includes(n))
           .filter((n) => lower(target.sentence).includes(lower(n)))
           .sort((a, b) => b.length - a.length);
         if (verb && objects.length > 0) {
-          const rendered = "Đương số " + verb + " " + objects[0] + " " + cl03MilestoneFor(target.sentence) + ".";
+          const prefix = /^(Khuyên|Tóm lại):\s*/iu.exec(norm(target.sentence))?.[0] ?? "";
+          const origMs = /\d+\s*(?:phút|giờ|ngày|tuần|tháng|lần)(?:\s+mỗi\s+\S+)?/iu.exec(target.sentence)?.[0];
+          const docSuffix = /giấy tờ|biên bản|hợp đồng|văn bản/iu.test(objects[0]) ? ", số tiền và người ký" : "";
+          const withObj = (objects[0] === "vợ" || objects[0] === "chồng") ? "với " + objects[0] : objects[0];
+          const rendered = prefix + (prefix ? "" : "Đương số ") + verb + " " + withObj + docSuffix + " " + (origMs ?? cl03MilestoneFor(target.sentence)) + ".";
           if (readerProxyPass(rendered, { isConclusionLine: false }).passed &&
               tryReplace(rendered, "template")) { progressed = true; break; }
         }
       }
       // Tuyến B/D: cắt câu còn vi phạm sau tuyến A/C (mô tả hoặc khuyên
       // thật), dự kiện cứng còn ở phần còn lại chương, trần chung 3/chương.
+      if (target.isConclusionLine || /^(?:Khuyên|Tóm lại):/iu.test(norm(target.sentence))) {
+        rejections.push(target.id + ":cl03_conclusion_no_cut");
+        continue;
+      }
       {
         void trueAdvice;
         const rest = norm(text).replace(norm(target.sentence), " ");

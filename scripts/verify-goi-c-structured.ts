@@ -1051,6 +1051,17 @@ async function main(): Promise<void> {
     assert.ok(r.text.includes('trong 7 ngày'));
   });
 
+
+  await check('Chu kỳ run7 template Khuyên/Tóm lại + idiom sức khỏe', () => {
+    const t1 = 'Khuyên: Trò chuyện 30 phút mỗi tối với vợ.';
+    const r1 = applyCl03DescriptiveFix(t1, 'horizon_10y');
+    assert.equal(r1.fixes[0]?.route, 'template');
+    assert.ok(r1.text.startsWith('Khuyên:'));
+    const t2 = 'Thể chất và sức khỏe tạng phủ của đương số cần được chăm sóc kỹ lưỡng do Tả Phù, Văn Khúc.';
+    const r2 = applyCl03DescriptiveFix(t2, 'palaces_social_health');
+    assert.equal(r2.fixes[0]?.route, 'idiom');
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);
