@@ -220,7 +220,8 @@ function extractFromSections(sections: SectionRec[]): {
     const built = buildClRewriteTargets(sec.text, cl.violations, { maxTargets: 1000 });
     const targetSentences = built.targets.map((t) => normalizeClSentenceKey(t.sentence));
     for (const t of built.targets) {
-      if (!t.rules.includes('CL-08') && !t.rules.includes('CL-03')) continue;
+      const scopeCl08 = process.env.GOI_C_ITEM_SCOPE === 'cl08';
+      if (scopeCl08 ? !t.rules.includes('CL-08') : (!t.rules.includes('CL-08') && !t.rules.includes('CL-03'))) continue;
       const ctx: StructuredTargetContext = {
         id: t.id, sentence: t.sentence, rules: t.rules, reasons: t.reasons,
         isConclusionLine: t.isConclusionLine, sectionId: sec.sectionId,
@@ -269,6 +270,8 @@ async function doExtract(): Promise<void> {
   let extracted = extractFromSections(sections);
   const sufficient = () =>
     extracted.items.length >= 20 &&
+    (process.env.GOI_C_ITEM_SCOPE !== 'cl08' ||
+      extracted.items.filter((i) => i.rules.length === 1 && i.rules[0] === 'CL-08').length >= 10) &&
     extracted.items.some((i) => i.sectionId === 'horizon_5y') &&
     extracted.items.some((i) => i.sectionId === 'horizon_10y');
   for (let c = 0; c < ALL_FICTITIOUS.length && !sufficient(); c += 1) {
