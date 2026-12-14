@@ -97,6 +97,14 @@ import {
   type ChapterStyleAuditResult,
 } from "./knowledge-base/style-audit.ts";
 
+import {
+  buildGateRepairPrompt,
+  collectGateTargets,
+  deterministicSplitCandidate,
+  numbersPreservedSubset,
+  parseGateRepairPayload,
+} from "./gate-repair.ts";
+
 export const MAX_CHAPTER_LLM_CALLS = 14;
 /** Gói C mục 6.2: dành cứng 2 lượt rewrite Pha 5 trong trần 14 bằng hạ trần các pha trước xuống 12. */
 export const PHA5_REWRITE_MAX_TURNS = 2;
@@ -9468,6 +9476,227 @@ export async function generateWithRetry<TMeta = unknown>(
     } else {
       chosenStyleAudit = finalStyle;
       chosenWordCount = finalStyle.wordCount;
+    }
+  }
+
+  // Pha 7 (panel chiến lược run27 b+d): hội tụ cổng cứng cuối chương.
+  // Còn trượt r01/câu dài/ratio sau mọi pha trước thì sửa đích danh câu
+  // vi phạm: tách xác định trước (0 lượt), repair model tối đa 2 lượt
+  // ngoài trần 14 (trong trần exec repair của caller), nhận từng câu chỉ
+  // khi audit tiến bộ và không hồi quy clarity/omission/r03/proxy/band.
+  if (
+    styleEnabled &&
+    maxRetries > 0 &&
+    chosenStyleAudit &&
+    !chosenStyleAudit.passed &&
+    // Chỉ hồ sơ đăng ký run27: lỗi còn lại là r01/câu dài/ratio, các cổng
+    // khác sạch và đã trong band (không đổi hợp đồng retry/mock cũ).
+    chosenStyleAudit.clarityViolations.length === 0 &&
+    chosenStyleAudit.omissionViolations.length === 0 &&
+    chosenStyleAudit.missingPalaceSections.length === 0 &&
+    chosenStyleAudit.r03Violations === 0 &&
+    chosenStyleAudit.r05Violations === 0 &&
+    typeof params.expectedMinWords === "number" &&
+    typeof params.expectedMaxWords === "number" &&
+    chosenStyleAudit.wordCount >= params.expectedMinWords &&
+    chosenStyleAudit.wordCount <= params.expectedMaxWords &&
+    (chosenStyleAudit.r01Violations > 0 ||
+      chosenStyleAudit.longSentenceCount > 0 ||
+      chosenStyleAudit.longBulletSentenceCount > 0 ||
+      (chosenStyleAudit.starPalaceRatioThreshold != null &&
+        chosenStyleAudit.starPalaceSentenceWordRatio >
+          chosenStyleAudit.starPalaceRatioThreshold)) &&
+    !(params.isAborted?.() ?? false)
+  ) {
+    const gateBandDist = (wc: number) =>
+      typeof params.expectedMinWords === "number" && wc < params.expectedMinWords
+        ? params.expectedMinWords - wc
+        : typeof params.expectedMaxWords === "number" && wc > params.expectedMaxWords
+          ? wc - params.expectedMaxWords
+          : 0;
+    const gateHard = (st: ChapterStyleAuditResult) =>
+      st.r01Violations +
+      st.longSentenceCount +
+      st.longBulletSentenceCount +
+      st.r03Violations +
+      st.r05Violations +
+      st.clarityViolations.length +
+      st.omissionViolations.length +
+      st.missingPalaceSections.length +
+      (st.starPalaceRatioThreshold != null &&
+      st.starPalaceSentenceWordRatio > st.starPalaceRatioThreshold
+        ? 1
+        : 0) +
+      (gateBandDist(st.wordCount) > 0 ? 1 : 0);
+    const gateAccept = (
+      curText: string,
+      curStyle: ChapterStyleAuditResult,
+      candText: string,
+    ): { text: string; style: ChapterStyleAuditResult } | null => {
+      if (!candText || candText === curText) return null;
+      const candStyle = auditChapterStyle(candText, styleAuditOptions);
+      const ratioProgress =
+        candStyle.starPalaceSentenceWordRatio <
+        curStyle.starPalaceSentenceWordRatio - 0.0001;
+      const progress = gateHard(candStyle) < gateHard(curStyle) || ratioProgress;
+      if (!progress) return null;
+      if (candStyle.clarityViolations.length > curStyle.clarityViolations.length) return null;
+      if (candStyle.omissionViolations.length > curStyle.omissionViolations.length) return null;
+      if (candStyle.missingPalaceSections.length > curStyle.missingPalaceSections.length) return null;
+      if (candStyle.r03Violations > curStyle.r03Violations) return null;
+      if (candStyle.r05Violations > curStyle.r05Violations) return null;
+      if (candStyle.tuHoaViolations > curStyle.tuHoaViolations) return null;
+      if (candStyle.palaceR04MissingCount > curStyle.palaceR04MissingCount) return null;
+      if (candStyle.ch7R04Count < curStyle.ch7R04Count) return null;
+      if (gateBandDist(candStyle.wordCount) > gateBandDist(curStyle.wordCount)) return null;
+      if (candStyle.styleScore > curStyle.styleScore && gateHard(candStyle) >= gateHard(curStyle)) return null;
+      const secOpts = { sectionId: styleAuditOptions.sectionId };
+      if (
+        auditProxyClarity(candText, secOpts).failedCount >
+        auditProxyClarity(curText, secOpts).failedCount
+      )
+        return null;
+      return { text: candText, style: candStyle };
+    };
+    const gateTargetsNow = () => {
+      const span = locateOpeningSentenceSpan(chosenBodyText);
+      const st = chosenStyleAudit!;
+      return collectGateTargets({
+        text: chosenBodyText,
+        openingSentence: st.r01Violations > 0 ? span?.sentence ?? null : null,
+        openingWords: span?.words,
+        ratioExceeded:
+          st.starPalaceRatioThreshold != null &&
+          st.starPalaceSentenceWordRatio > st.starPalaceRatioThreshold,
+      });
+    };
+    // 7a: tách xác định (0 lượt LLM), lặp tới không tiến bộ.
+    for (let round = 0; round < 3 && chosenStyleAudit && !chosenStyleAudit.passed; round += 1) {
+      let progressed = false;
+      for (const t of gateTargetsNow()) {
+        const cand = deterministicSplitCandidate(t.sentence);
+        if (!cand || !chosenBodyText.includes(t.sentence)) continue;
+        const accepted = gateAccept(
+          chosenBodyText,
+          chosenStyleAudit,
+          chosenBodyText.replace(t.sentence, cand),
+        );
+        if (accepted) {
+          chosenBodyText = accepted.text;
+          chosenStyleAudit = accepted.style;
+          chosenWordCount = accepted.style.wordCount;
+          progressed = true;
+          if (accepted.style.passed) break;
+        }
+      }
+      if (!progressed) break;
+    }
+    // 7b: repair model đích danh, tối đa 2 lượt, feedback lý do từ chối.
+    let gateFeedback: string[] = [];
+    for (
+      let turn = 1;
+      turn <= 2 &&
+      chosenStyleAudit &&
+      !chosenStyleAudit.passed &&
+      !(params.isAborted?.() ?? false);
+      turn += 1
+    ) {
+      const targets = gateTargetsNow();
+      if (targets.length === 0) break;
+      const prompt = buildGateRepairPrompt(targets, gateFeedback);
+      const idx = llmCallCount;
+      llmCallCount += 1;
+      phaseCallCounts.proxy += 1;
+      let attempt: ChapterAttemptResult<TMeta>;
+      try {
+        attempt = await params.executeAttempt({
+          prompt,
+          attemptIndex: idx,
+          reason: "clarity_sentence_rewrite",
+          structured: {
+            responseSchema: {
+              type: "object",
+              properties: {
+                items: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      id: { type: "string" },
+                      replacement: { type: "string" },
+                    },
+                    required: ["id", "replacement"],
+                  },
+                },
+              },
+              required: ["items"],
+            },
+            responseMimeType: "application/json",
+            temperature: STRUCTURED_CL_TEMPERATURE,
+            maxContinuations: 0,
+            model: STRUCTURED_CL_REPAIR_MODEL,
+          },
+        });
+      } catch (err) {
+        attempt = { rawText: "", wasInterrupted: true, error: err };
+      }
+      if (attempt.wasInterrupted || attempt.error !== undefined || !attempt.rawText.trim()) {
+        proxyRejections.push("gate7:empty_or_error");
+        break;
+      }
+      const payload = parseGateRepairPayload(attempt.rawText);
+      if (!payload) {
+        proxyRejections.push("gate7:parse_fail");
+        gateFeedback = ["Bản trước không phải JSON đúng dạng {\"items\":[{\"id\":...,\"replacement\":...}]}."];
+        continue;
+      }
+      gateFeedback = [];
+      let applied = 0;
+      for (const t of targets) {
+        if (!chosenStyleAudit || chosenStyleAudit.passed) break;
+        const rep = payload.get(t.id)?.trim();
+        if (!rep) {
+          gateFeedback.push("[" + t.id + "] thiếu bản thay thế.");
+          continue;
+        }
+        if (countAuditWords(rep) > t.maxWords) {
+          gateFeedback.push(
+            "[" + t.id + "] bản thay thế " + countAuditWords(rep) + " từ, vượt trần " + t.maxWords + " từ; rút ngắn thêm, câu đầu tối đa 25 từ.",
+          );
+          continue;
+        }
+        if (!numbersPreservedSubset(t.sentence, rep)) {
+          gateFeedback.push("[" + t.id + "] bản thay thế chứa số không có trong câu gốc; bỏ số mới.");
+          continue;
+        }
+        if (!chosenBodyText.includes(t.sentence)) continue;
+        const accepted = gateAccept(
+          chosenBodyText,
+          chosenStyleAudit,
+          chosenBodyText.replace(t.sentence, rep),
+        );
+        if (accepted) {
+          chosenBodyText = accepted.text;
+          chosenStyleAudit = accepted.style;
+          chosenWordCount = accepted.style.wordCount;
+          applied += 1;
+        } else {
+          gateFeedback.push(
+            "[" + t.id + "] bản thay thế bị audit từ chối (không giảm lỗi cứng/ratio hoặc sinh lỗi clarity/proxy mới); viết ngắn hơn, câu đời sống rõ chủ thể + động từ cụ thể, giữ nguyên tên sao/cung/Hóa.",
+          );
+        }
+      }
+      proxyRejections.push("gate7:turn" + turn + ":applied_" + applied);
+      if (applied === 0 && gateFeedback.length === 0) break;
+    }
+    if (chosenStyleAudit) {
+      chosenAudit = verifyAcademicCitationsAndClaims(
+        chosenBodyText,
+        params.allowedEntries,
+        params.verifyOptions,
+      );
+      replacedFromInitial = true;
+      pendingAddendumToStream = "";
     }
   }
 

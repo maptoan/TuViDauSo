@@ -57,6 +57,13 @@ import {
   type StructuredTargetContext,
 } from '../src/lib/dossier-v3/structured-cl.ts';
 import { generateWithRetry, MAX_CHAPTER_LLM_CALLS } from '../server/chapter-retry.ts';
+import {
+  buildGateRepairPrompt,
+  collectGateTargets,
+  deterministicSplitCandidate,
+  numbersPreservedSubset,
+  parseGateRepairPayload,
+} from '../server/gate-repair.ts';
 import { convergeDossierSummaryBand } from '../server/dossier-summary.ts';
 import { generateChart } from '../src/lib/ziwei/algorithm.ts';
 import { KeyPoolManager } from '../server/key-pool/index.ts';
@@ -1355,6 +1362,36 @@ async function main(): Promise<void> {
       assert.deepEqual(lintClarity(result.text, { sectionId }).violations, [], result.text);
       assert.ok(result.fixes.length > 0, sentence);
     }
+  });
+
+  await check('Run27 Pha7 gate-repair: đích danh r01/long/ratio + tách xác định + parse', () => {
+    const text = [
+      'Sự nghiệp và tài chính của đương số trong đại hạn hiện tại chịu sự chi phối mạnh mẽ từ các biến động tiền bạc và sự hỗ trợ ngầm của bộ sao phúc thiện, đòi hỏi sự cẩn trọng cao độ trong đầu tư.',
+      '',
+      '1. Tại Tý và Phúc Đức tại Thìn phản ánh đời sống tình cảm và nội tâm dễ phát sinh bất hòa, lo nghĩ thái quá.',
+      'Căn cứ: Phúc Đức: Cự Môn (thế yếu, Kỵ).',
+      'Khuyên: Dành 15 phút trò chuyện trực tiếp mỗi tối với vợ.',
+    ].join('\n');
+    const targets = collectGateTargets({
+      text,
+      openingSentence: text.split('\n')[0],
+      openingWords: 45,
+      ratioExceeded: true,
+    });
+    assert.ok(targets.some((t) => t.kind === 'opening' && t.maxWords === 40), JSON.stringify(targets));
+    assert.ok(targets.some((t) => t.kind === 'ratio'), JSON.stringify(targets));
+    assert.ok(!targets.some((t) => t.sentence.startsWith('Căn cứ') || t.sentence.startsWith('Khuyên')));
+    const split = deterministicSplitCandidate(
+      'Tại Tý và Phúc Đức tại Thìn phản ánh đời sống tình cảm và nội tâm dễ phát sinh bất hòa, lo nghĩ thái quá.',
+    );
+    assert.ok(split && split.includes('. Lo nghĩ thái quá.'), String(split));
+    const prompt = buildGateRepairPrompt(targets, ['[g-opening] quá dài']);
+    assert.ok(prompt.includes('g-opening') && prompt.includes('PHẢN HỒI'));
+    const parsed = parseGateRepairPayload('{"items":[{"id":"g-opening","replacement":"Đương số cần cẩn trọng khi đầu tư."}]}');
+    assert.equal(parsed?.get('g-opening'), 'Đương số cần cẩn trọng khi đầu tư.');
+    assert.equal(parseGateRepairPayload('không phải json'), null);
+    assert.ok(numbersPreservedSubset('Năm 2027 đương số 51 tuổi.', 'Năm 2027 đương số cần ghi sổ.'));
+    assert.ok(!numbersPreservedSubset('Năm 2027 đương số 51 tuổi.', 'Năm 2028 đương số cần ghi sổ.'));
   });
 
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
