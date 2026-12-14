@@ -1332,6 +1332,18 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('Run25 idiom tranh chấp họ hàng + bullet điều khoản', () => {
+    const cases = [
+      ['chapter_overview', 'Khi đối diện với các tranh chấp họ hàng, đương số ghi rõ 2 nguyên tắc ứng xử và giới hạn thời gian giải quyết trong 7 ngày để tránh tranh cãi kéo dài [Nguồn: Nghê Hải Hạ].'],
+      ['horizon_10y', '3. Ghi rõ 3 điều khoản: tổng tiền 50 triệu đồng, hạn 6 tháng, điều kiện phạt cọc trên giấy tờ.'],
+    ];
+    for (const [sectionId, sentence] of cases) {
+      const result = applyCl03DescriptiveFix(sentence, sectionId);
+      assert.deepEqual(lintClarity(result.text, { sectionId }).violations, [], result.text);
+      assert.ok(result.fixes.length > 0, sentence);
+    }
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);
