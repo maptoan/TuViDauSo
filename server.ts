@@ -13,6 +13,7 @@ import {
   type TokenVerifyReason,
 } from './server/security/admin-auth.ts';
 import { auditLogger } from './server/security/audit-log.ts';
+import { maybeCodexRepair } from './server/codex-repair-adapter.ts';
 import {
   type AiRateCategory,
   type SecurityRateLimiter,
@@ -1725,6 +1726,10 @@ export function registerApiRoutes(
             let attemptInterrupted = false;
             let attemptMeta = finalMeta;
             try {
+              const codexRepair = structured ? await maybeCodexRepair(attemptPrompt, structured) : null;
+              if (codexRepair) {
+                return { rawText: codexRepair.text, meta: { ...(finalMeta as object), modelUsed: codexRepair.modelUsed } as typeof finalMeta, wasInterrupted: false };
+              }
               attemptMeta = await keyPoolManager.executeStream({
                 prompt: attemptPrompt,
                 systemInstruction,
@@ -2087,6 +2092,10 @@ export function registerApiRoutes(
             let attemptInterrupted = false;
             let attemptMeta = finalMeta;
             try {
+              const codexRepair = structured ? await maybeCodexRepair(attemptPrompt, structured) : null;
+              if (codexRepair) {
+                return { rawText: codexRepair.text, meta: { ...(finalMeta as object), modelUsed: codexRepair.modelUsed } as typeof finalMeta, wasInterrupted: false };
+              }
               attemptMeta = await keyPoolManager.executeStream({
                 prompt: attemptPrompt,
                 systemInstruction,
@@ -2573,6 +2582,8 @@ export function registerApiRoutes(
           let rewriteInterrupted = false;
           let rewriteModelUsed: string | null = null;
           try {
+            const codexRepair = opts?.structured ? await maybeCodexRepair(rewritePrompt, opts.structured) : null;
+            if (codexRepair) return { text: codexRepair.text, modelUsed: codexRepair.modelUsed };
             const rewriteMeta = await keyPoolManager.executeStream({
               prompt: rewritePrompt,
               systemInstruction: sysInst,
