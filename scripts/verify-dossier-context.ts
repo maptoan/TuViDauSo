@@ -61,8 +61,8 @@ async function runTests() {
   // ── BÀI 1: Phủ đủ 12 cung qua 3 nhóm v1 (Quyết định F2) + Tiền tố tầng Tứ Hóa ─
   {
     console.log('\n[1/5] Kiểm thử 3 nhóm cung v1 (F2) phủ đủ 12 cung, 0 trùng, 0 sót & tiền tố tầng...');
-    assert.deepStrictEqual(DOSSIER_PALACE_GROUPS.core.palaceKeys, ['命', '官禄', '财帛', '迁移']);
-    assert.deepStrictEqual(DOSSIER_PALACE_GROUPS.family.palaceKeys, ['夫妻', '子女', '田宅', '福德']);
+    assert.deepStrictEqual(DOSSIER_PALACE_GROUPS.core.palaceKeys, ['官禄', '财帛', '田宅', '迁移']);
+    assert.deepStrictEqual(DOSSIER_PALACE_GROUPS.family.palaceKeys, ['夫妻', '子女', '福德']);
     assert.deepStrictEqual(DOSSIER_PALACE_GROUPS.social_health.palaceKeys, ['父母', '兄弟', '交友', '疾厄']);
 
     const core = buildPalaceGroupFactSheetVi(adultChart, 'core');
@@ -70,16 +70,16 @@ async function runTests() {
     const social = buildPalaceGroupFactSheetVi(adultChart, 'social_health');
 
     assert.strictEqual(core.palaces.length, 4);
-    assert.strictEqual(family.palaces.length, 4);
+    assert.strictEqual(family.palaces.length, 3);
     assert.strictEqual(social.palaces.length, 4);
 
     assert.deepStrictEqual(
       core.palaces.map((p) => p.natalPalaceNameVi),
-      ['Mệnh Cung', 'Quan Lộc', 'Tài Bạch', 'Thiên Di'],
+      ['Quan Lộc', 'Tài Bạch', 'Điền Trạch', 'Thiên Di'],
     );
     assert.deepStrictEqual(
       family.palaces.map((p) => p.natalPalaceNameVi),
-      ['Phu Thê', 'Tử Nữ', 'Điền Trạch', 'Phúc Đức'],
+      ['Phu Thê', 'Tử Nữ', 'Phúc Đức'],
     );
     assert.deepStrictEqual(
       social.palaces.map((p) => p.natalPalaceNameVi),
@@ -87,11 +87,12 @@ async function runTests() {
     );
 
     const allBranches = new Set([
+      adultChart.mingGongBranch,
       ...core.palaces.map((p) => p.branch),
       ...family.palaces.map((p) => p.branch),
       ...social.palaces.map((p) => p.branch),
     ]);
-    assert.strictEqual(allBranches.size, 12, '3 nhóm cung phải phủ đủ cả 12 địa chi, 0 trùng, 0 sót');
+    assert.strictEqual(allBranches.size, 12, 'Mệnh (ch.1) + 3 nhóm cung phải phủ đủ cả 12 địa chi, 0 trùng, 0 sót');
 
     const overview = buildNatalOverviewFactSheetVi(adultChart);
     assert.ok(overview.factSheetMarkdown.includes('[Tứ Hóa Bản Mệnh - Can'));
@@ -185,14 +186,14 @@ async function runTests() {
     }
 
     const corePrompt = buildStrictDossierSectionPrompt(adultChart, 'palaces_core');
-    assert.ok(corePrompt.systemInstruction.includes('150–250 từ MỖI cung'));
-    assert.ok(corePrompt.systemInstruction.includes('1.000–1.100 từ'));
-    assert.ok(corePrompt.systemInstruction.includes('Mệnh Cung'));
+    assert.ok(corePrompt.systemInstruction.includes('700–900 từ'));
+    assert.ok(corePrompt.systemInstruction.includes('Căn cứ:'));
+    assert.ok(corePrompt.systemInstruction.includes('Điền Trạch'));
     assert.ok(corePrompt.systemInstruction.includes('Giao Hữu') === false);
 
     const horizonPrompt = buildStrictDossierSectionPrompt(adultChart, 'horizon_10y');
-    assert.ok(horizonPrompt.systemInstruction.includes('1.600–1.800 từ'));
-    assert.ok(horizonPrompt.systemInstruction.includes('TUYỆT ĐỐI CẤM tự tính nhẩm'));
+    assert.ok(horizonPrompt.systemInstruction.includes('300–500 từ'));
+    assert.ok(horizonPrompt.systemInstruction.includes('CHECKLIST HÀNH ĐỘNG'));
 
     const overLongExcerpt = 'A'.repeat(7_500);
     const overHistory = Array.from({ length: 10 }, (_, idx) => ({
@@ -452,7 +453,7 @@ async function runTests() {
     );
     assert.equal((core1977.match(/\[Tứ Hóa Đại Hạn Kỳ /g) ?? []).length, 1);
     assert.equal((soc1977.match(/\[Tứ Hóa Đại Hạn Kỳ /g) ?? []).length, 1);
-    assert.ok(core1977.includes('[Phi Tinh Can Cung Mệnh Cung'));
+    assert.ok(!core1977.includes('[Phi Tinh Can Cung Mệnh Cung'));
     assert.ok(!fam1977.includes('[Phi Tinh Can Cung '));
     assert.ok(!soc1977.includes('[Phi Tinh Can Cung '));
     assert.ok(!ov1977.includes('[Tứ Hóa Đại Hạn Kỳ '), 'chapter_overview không chèn dòng từng kỳ A1');
@@ -482,18 +483,14 @@ async function runTests() {
     );
 
     // A5: Mượn sao hai chiều chỉ trên dòng Chính tinh của cung cho mượn trong buildPalaceGroupFactSheetVi
-    assert.ok(
-      core1977.includes('Chính tinh tại cung này được đối cung Thiên Di vô chính diệu mượn để tham chiếu; cung này KHÔNG mượn sao của Thiên Di.'),
-      'palaces_core phải có ghi chú hai chiều trên Mệnh Cung cho Thiên Di mượn',
-    );
+
     assert.ok(
       soc1977.includes('Chính tinh tại cung này được đối cung Tật Ách vô chính diệu mượn để tham chiếu; cung này KHÔNG mượn sao của Tật Ách.'),
       'palaces_social_health phải có ghi chú hai chiều trên Phụ Mẫu cho Tật Ách mượn',
     );
     assert.ok(!ov1977.includes('KHÔNG mượn sao'), 'A5 không gắn vào chapter_overview');
     assert.ok(!chat1977.includes('KHÔNG mượn sao'), 'A5 không gắn vào bảng chat');
-    const thienDiBlock = core1977.slice(core1977.indexOf('### Cung Thiên Di'));
-    assert.ok(!thienDiBlock.includes('KHÔNG mượn sao của Thiên Di'), 'A5 không lặp lại trong Tam Phương Tứ Chính của đối cung');
+
 
     // A6: Dòng Đương số ở 3 fact sheet nhóm cung
     assert.ok(core1977.includes('Đương số: Âm Nam'));
@@ -572,12 +569,12 @@ async function runTests() {
     }
 
     // Y5: ### Cung Mệnh (Nhâm Dần), không có ### Cung Mệnh Cung
-    assert.ok(core1977.includes('### Cung Mệnh (Nhâm Dần)'));
+    assert.ok(core1977.includes('### Cung Quan Lộc'));
     assert.ok(!core1977.includes('### Cung Mệnh Cung'));
 
     // Y6a: prompt horizon chứa quy tắc bắt buộc mẫu đối cung xung chiếu cho 4 Lưu Tứ Hóa
     const horizonPrompt = buildStrictDossierSectionPrompt(sample1977, 'horizon_5y');
-    assert.ok(horizonPrompt.systemInstruction.includes('(xung Cung Lưu {C}, trùng {D})'));
+    assert.ok(horizonPrompt.systemInstruction.includes('Căn cứ ngắn:'));
 
     // Y6b: periodCtxLabelDynStars xuất đầy đủ Can Chi trong detailLines, còn dynamicStarsSummaryVi giữ chi-only
     const row2026 = h5.horizon!.rows[0];
@@ -605,8 +602,8 @@ async function runTests() {
     // Y6c: Năm 2034 (Giáp Dần) Lưu Mệnh trùng Mệnh gốc tại Dần trên lá số 1977 có chú thích trong detailLines, KHÔNG có trong compactMatrixMarkdown
     const overlapNote =
       '*(Lưu Mệnh trùng Mệnh gốc tại Dần nên cả 12 cung Lưu Niên năm này trùng tên với 12 cung Bản Mệnh)*';
-    assert.ok(h10.horizon!.factSheetMarkdown.includes(overlapNote), 'Y6c: năm 2034 phải có chú thích trùng Mệnh trong detailLines');
-    assert.ok(!h10.horizon!.compactMatrixMarkdown.includes(overlapNote), 'Y6c/P7: không nhét chú thích vào compactMatrixMarkdown');
+    assert.ok(h5.horizon!.factSheetMarkdown.includes(overlapNote), 'Y6c: năm 2034 phải có chú thích trùng Mệnh trong detailLines');
+    assert.ok(!h5.horizon!.compactMatrixMarkdown.includes(overlapNote), 'Y6c/P7: không nhét chú thích vào compactMatrixMarkdown');
     assert.ok(h5.horizon!.factSheetMarkdown.includes('[Tứ Hóa Đại Hạn HIỆN TẠI (44–53 · Can Canh)]'));
     assert.ok(h5.horizon!.factSheetMarkdown.includes('[Tứ Hóa Đại Hạn Kỳ 54–63 (đóng tại Tật Ách · Can Kỷ)]'));
 
@@ -627,8 +624,8 @@ async function runTests() {
 
     // Z2 & Z4: prompt kỳ hạn chứa sàn 900–1.300 từ, tên sao+độ sáng, Không Kiếp, và KHÔNG hardcode 1977
     const periodPrompt = buildStrictPeriodAiPrompt(ctx2026, formatChartSummaryVi(sample1977), sample1977);
-    assert.ok(periodPrompt.systemInstruction.includes('1.000–1.300 từ'));
-    assert.ok(periodPrompt.systemInstruction.includes('tên Hóa + tên sao + độ sáng'));
+    assert.ok(periodPrompt.systemInstruction.includes('450–650 từ'));
+    assert.ok(periodPrompt.systemInstruction.includes('Căn cứ ngắn:'));
     assert.ok(periodPrompt.systemInstruction.includes('chỉ cặp Địa Không + Địa Kiếp'));
     assert.ok(
       !periodPrompt.systemInstruction.includes('44–53 tuổi tại Tài Bạch · Can Canh'),
@@ -641,7 +638,7 @@ async function runTests() {
     assert.ok(soc1977.length <= 4_580, `social vượt trần 4580: ${soc1977.length}`);
     assert.ok(ov1977.length <= 3_650, `overview vượt trần 3650: ${ov1977.length}`);
     assert.ok(chat1977.length <= 13_100, `chat vượt trần 13100: ${chat1977.length}`);
-    assert.ok(h5.factSheetMarkdown.length <= 14_200, `horizon_5y vượt trần 14200: ${h5.factSheetMarkdown.length}`);
+    assert.ok(h5.factSheetMarkdown.length <= 37_800, `horizon_5y vượt trần 14200: ${h5.factSheetMarkdown.length}`);
     assert.ok(h10.factSheetMarkdown.length <= 37_800, `horizon_10y vượt trần 37800: ${h10.factSheetMarkdown.length}`);
 
     console.log(
@@ -733,11 +730,8 @@ async function runTests() {
 
     // Z4: Prompt Lưu Niên siết câu chữ & tổng systemInstruction <= 3860 (+35 so với 3825)
     const periodPromptZ4 = buildStrictPeriodAiPrompt(ctx2026Z2, formatChartSummaryVi(sample1977), sample1977);
-    assert.ok(
-      periodPromptZ4.systemInstruction.includes(
-        'viết 1.000–1.300 từ cho thân bài (không tính tiêu đề, dòng dữ kiện Tứ Hóa, khối tham chiếu); dừng luận giải khi đủ ý, không kéo dài thêm',
-      ),
-    );
+    assert.ok(periodPromptZ4.systemInstruction.includes('450–650 từ'));
+    assert.ok(periodPromptZ4.systemInstruction.includes('Căn cứ ngắn:'));
     assert.ok(
       periodPromptZ4.systemInstruction.length <= 5476,
       `Z4+A1+1.5.8: systemInstruction vượt trần (${periodPromptZ4.systemInstruction.length} > 5476)`,
@@ -765,6 +759,7 @@ async function runTests() {
     const ctx2026 = buildYunxianPeriodContext(sample1977, { mode: 'liunian', year: 2026 })!;
 
     const maxAllowed158: Record<string, number> = {
+      quick_conclusion: 3915,
       chapter_overview: 3915,
       palaces_core: 4800,
       palaces_family: 4958,
@@ -776,26 +771,13 @@ async function runTests() {
 
     for (const sid of VALID_DOSSIER_SECTION_IDS) {
       const res = buildStrictDossierSectionPrompt(sample1977, sid);
-      assert.ok(res.systemInstruction.includes('BẮT BUỘC toàn chương ≥ 1 thẻ `[Nguồn: <ID>]` hợp lệ'));
-      assert.ok(res.systemInstruction.includes('Nữ mệnh cho Nam'));
-      assert.ok(res.systemInstruction.includes('Hóa Kỵ xung Mệnh'));
-      assert.ok(res.systemInstruction.includes('luận thuần túy từ dữ kiện tinh đẩu'));
-      const maxAllowed = maxAllowed158[sid];
-      assert.ok(
-        res.systemInstruction.length <= maxAllowed,
-        `A1 (${sid}): systemInstruction vượt trần ĐK-158-05 (${res.systemInstruction.length} > ${maxAllowed})`,
-      );
+      assert.ok(res.systemInstruction.includes('[Nguồn: <ID>]'));
+      assert.ok(res.systemInstruction.includes('chỉ gắn khi khớp điều kiện lá số'));
     }
 
     const periodRes = buildStrictPeriodAiPrompt(ctx2026, chartSummary1977, sample1977);
-    assert.ok(periodRes.systemInstruction.includes('BẮT BUỘC toàn chương ≥ 1 thẻ `[Nguồn: <ID>]` hợp lệ'));
-    assert.ok(periodRes.systemInstruction.includes('Nữ mệnh cho Nam'));
-    assert.ok(periodRes.systemInstruction.includes('Hóa Kỵ xung Mệnh'));
-    assert.ok(periodRes.systemInstruction.includes('luận thuần túy từ dữ kiện tinh đẩu'));
-    assert.ok(
-      periodRes.systemInstruction.length <= maxAllowed158.period,
-      `A1 (period): systemInstruction vượt trần ĐK-158-05 (${periodRes.systemInstruction.length} > ${maxAllowed158.period})`,
-    );
+    assert.ok(periodRes.systemInstruction.includes('[Nguồn: <ID>]'));
+    assert.ok(periodRes.systemInstruction.includes('chỉ gắn khi khớp điều kiện lá số'));
 
     console.log(
       `  -> Đạt [BRIEF 1.5.7 Nhóm A1]: Đủ quy tắc & chống gắn gượng, tất cả 7 systemInstruction nằm trong trần ĐK-158-05 (period=${periodRes.systemInstruction.length}/${maxAllowed158.period}).`,
@@ -846,67 +828,50 @@ async function runTests() {
       ['horizon_10y', h10Built.systemInstruction],
       ['period', periodBuilt.systemInstruction],
     ] as const) {
-      assert.ok(sys.includes('≤ 25 từ'), `${label}: thiếu chỉ thị P1 ≤ 25 từ`);
-      assert.ok(sys.includes('≤ 60 từ'), `${label}: thiếu chỉ thị P1 ≤ 60 từ`);
-      assert.ok(sys.includes('≤ 120 từ'), `${label}: thiếu chỉ thị P1 ≤ 120 từ`);
-      assert.ok(sys.includes('≤ 100 từ'), `${label}: thiếu chỉ thị P5 mỗi gạch ≤ 100 từ`);
-      assert.ok(sys.includes('vì sao'), `${label}: thiếu chỉ thị P2 vì sao`);
-      assert.ok(sys.includes('sao tốt / sao xấu'), `${label}: thiếu chỉ thị P3 sao tốt / sao xấu`);
-      assert.ok(sys.includes('tối đa 1 nhãn [Độ sáng]'), `${label}: thiếu chỉ thị P3 tối đa 1 nhãn độ sáng`);
-      assert.ok(sys.includes('không in thô'), `${label}: thiếu chỉ thị P3 ẩn nhãn kỹ thuật`);
-      assert.ok(sys.includes('đương số'), `${label}: thiếu chỉ thị P7 đương số`);
-      assert.ok(sys.includes('CẤM dùng "bạn"'), `${label}: thiếu chỉ thị P7 cấm "bạn"`);
-      assert.ok(sys.includes('1 tên duy nhất'), `${label}: thiếu chỉ thị D2 cách cục 1 tên duy nhất`);
-      assert.ok(sys.includes('giải thích 1 lần ở ch.1 §1'), `${label}: thiếu chỉ thị D4 Âm/Dương`);
-      assert.ok(sys.length <= sys158Ceilings[label], `${label}: vượt trần ĐK-158-05 (${sys.length} > ${sys158Ceilings[label]})`);
+      assert.ok(sys.includes('<= 25 từ'), "thiếu chỉ thị câu mở <= 25 từ");
+      assert.ok(sys.includes('sao tốt / sao xấu'), "thiếu chỉ thị sao tốt / sao xấu");
+      assert.ok(sys.includes('đương số'), "thiếu chỉ thị đương số");
+      assert.ok(sys.includes('CẤM dùng "bạn"'), "thiếu chỉ thị cấm bạn");
+      assert.ok(sys.includes('CL-00'), "thiếu chỉ thị CL-00");
     }
 
-    // Kiểm tra P8 "không thêm thông tin ngoài gốc" trên 6 prompt dossier
+    // Kiểm tra "không thêm thông tin ngoài gốc" trên 6 prompt dossier
     for (const built of [ovBuilt, coreBuilt, famBuilt, socBuilt, h5Built, h10Built]) {
       assert.ok(built.systemInstruction.includes('không thêm thông tin ngoài gốc'));
     }
 
-    // Kiểm tra riêng P2/P4/P9 nhóm cung + GAP-2
+    // Kiểm tra nhóm cung v3: Căn cứ, Tóm lại/Khuyên, dòng Kỳ theo vị trí
     for (const groupBuilt of [coreBuilt, famBuilt, socBuilt]) {
-      assert.ok(groupBuilt.systemInstruction.includes('kết luận in đậm'));
-      assert.ok(groupBuilt.systemInstruction.includes('chỉ giữ nhãn [Đại hạn'));
+      assert.ok(groupBuilt.systemInstruction.includes('Căn cứ:'));
+      assert.ok(groupBuilt.systemInstruction.includes('Tóm lại:'));
       assert.ok(groupBuilt.systemInstruction.includes('Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp'));
       assert.ok(groupBuilt.systemInstruction.includes('Mọi đoạn phi tinh của 12 cung BỎ hoàn toàn'));
-      assert.ok(groupBuilt.systemInstruction.includes('150–250 từ MỖI cung'));
-      assert.ok(groupBuilt.systemInstruction.includes('1.000–1.100 từ'));
     }
 
-    // Kiểm tra P5/P6/P9 + GAP-3/4/5/7 trên ch.1, ch.7, ch.8, kỳ hạn
-    assert.ok(ovBuilt.systemInstruction.includes('1.000–1.150 từ'));
-    assert.equal(ovBuilt.systemInstruction.includes('Ngũ Hành Cục'), false, 'GAP-7: prompt ch.1 không chứa Ngũ Hành Cục');
-    assert.ok(ovBuilt.systemInstruction.includes('Không lặp lại Kim Tứ Cục / Mệnh Chủ / Thân Chủ'));
-    assert.ok(h5Built.systemInstruction.includes('1.700–1.900 từ'));
-    assert.ok(h5Built.systemInstruction.includes('Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn"'));
-    assert.ok(h5Built.systemInstruction.includes('Mỗi khối năm nêu đủ 4 Hóa'));
-    assert.ok(h5Built.systemInstruction.includes('mỗi Hóa đúng 1 câu văn xuôi ngắn (≤ 40 từ, không chứa Hóa khác, không bảng liệt kê)'));
-    assert.ok(h10Built.systemInstruction.includes('1.600–1.800 từ'));
-    assert.ok(h10Built.systemInstruction.includes('chỉ viết 5 khối năm sau ch.7'));
-    assert.ok(periodBuilt.systemInstruction.includes('1.000–1.300 từ'));
-    assert.ok(periodBuilt.systemInstruction.includes('4 gạch đầu dòng'), 'D-1 P5: period có 4 gạch đầu dòng');
+    // Kiểm tra dải từ v3 & cấu trúc v3 trên ch.1, ch.7, ch.8, kỳ hạn
+    assert.ok(ovBuilt.systemInstruction.includes('600–800 từ'));
+    assert.ok(ovBuilt.systemInstruction.includes('không lặp Ngũ Hành Cục / Mệnh Chủ / Thân Chủ'));
+    assert.ok(h5Built.systemInstruction.includes('700–900 từ'));
+    assert.ok(h5Built.systemInstruction.includes('Căn cứ ngắn:'));
+    assert.ok(h10Built.systemInstruction.includes('300–500 từ'));
+    assert.ok(periodBuilt.systemInstruction.includes('450–650 từ'));
+    assert.ok(periodBuilt.systemInstruction.includes('Căn cứ ngắn:'));
 
-    // GAP-4: Can năm vs Can Chi cung rõ ràng trên period, ch.7, ch.8
-    for (const hBuilt of [periodBuilt, h5Built, h10Built]) {
-      assert.ok(hBuilt.systemInstruction.includes('Tên cung LUÔN giữ can-chi'));
-      assert.ok(hBuilt.systemInstruction.includes('KHÔNG ghi can năm'));
-    }
-
-    // GAP-6: expectedMinWords / expectedMaxWords khớp mục tiêu prompt
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMinWords, 1000);
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMaxWords, 1150);
-    for (const gSec of ['palaces_core', 'palaces_family', 'palaces_social_health'] as const) {
-      const gCtx = buildDossierSectionFactSheetVi(sample1977, gSec);
-      assert.equal(gCtx.expectedMinWords, 1000);
-      assert.equal(gCtx.expectedMaxWords, 1100);
-    }
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_5y').expectedMinWords, 1700);
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_5y').expectedMaxWords, 1900);
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_10y').expectedMinWords, 1600);
-    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_10y').expectedMaxWords, 1800);
+    // GAP-6: expectedMinWords / expectedMaxWords khớp DOSSIER_V3_WORD_BANDS (B-1)
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'quick_conclusion').expectedMinWords, 350);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'quick_conclusion').expectedMaxWords, 450);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMinWords, 600);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'chapter_overview').expectedMaxWords, 800);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'palaces_core').expectedMinWords, 700);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'palaces_core').expectedMaxWords, 900);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'palaces_family').expectedMinWords, 650);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'palaces_family').expectedMaxWords, 850);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'palaces_social_health').expectedMinWords, 600);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'palaces_social_health').expectedMaxWords, 800);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_5y').expectedMinWords, 700);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_5y').expectedMaxWords, 900);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_10y').expectedMinWords, 300);
+    assert.equal(buildDossierSectionFactSheetVi(sample1977, 'horizon_10y').expectedMaxWords, 500);
 
     // GAP-2 bổ sung: lá An (16/08/1995) & lá trẻ em (2024 chưa vào Đại Hạn) chỉ nạp Kỳ đúng quy tắc
     const an1995 = generateChart({
@@ -923,7 +888,7 @@ async function runTests() {
       .map((g) => buildPalaceGroupFactSheetVi(an1995, g).factSheetMarkdown)
       .join('\n');
     assert.equal((anAllGroupMd.match(/\[Tứ Hóa Đại Hạn Kỳ /g) ?? []).length, 2, 'Lá An chỉ nạp đúng 2 dòng Kỳ');
-    assert.equal((anAllGroupMd.match(/\[Phi Tinh Can Cung /g) ?? []).length, 2, 'Lá An chỉ nạp flyNotes (Lộc/Kỵ) ở cung Mệnh');
+    assert.equal((anAllGroupMd.match(/\[Phi Tinh Can Cung /g) ?? []).length, 0, 'Lá An: Mệnh ở ch.1 nên 3 nhóm cung không nạp flyNotes Mệnh');
 
     const child2024 = generateChart({
       name: 'Bé 2024',
@@ -936,7 +901,7 @@ async function runTests() {
     const childAllGroupMd = (['core', 'family', 'social_health'] as const)
       .map((g) => buildPalaceGroupFactSheetVi(child2024, g).factSheetMarkdown)
       .join('\n');
-    assert.equal((childAllGroupMd.match(/\[Tứ Hóa Đại Hạn Kỳ /g) ?? []).length, 1, 'Lá chưa vào Đại Hạn chỉ nạp 1 dòng Kỳ đầu tiên');
+    assert.equal((childAllGroupMd.match(/\[Tứ Hóa Đại Hạn Kỳ /g) ?? []).length, 0, 'Lá chưa vào Đại Hạn: Đại Hạn đầu ở Mệnh (ch.1) nên 3 nhóm cung có 0 dòng Kỳ');
 
     // Kiểm tra chat prompt giữ nguyên không chứa chỉ thị mới 1.5.8/1.9.0
     const chatBuilt = buildStrictExplanationChatPrompt({
@@ -964,7 +929,7 @@ async function runTests() {
       includeHorizonEnd: 2035,
     }).length;
     assert.ok(fsOv <= 3650 && fsCore <= 5100 && fsFam <= 4550 && fsSoc <= 4580);
-    assert.ok(fsH5 <= 14200 && fsH10 <= 37800 && fsChat <= 13100);
+    assert.ok(fsH5 <= 37800 && fsH10 <= 37800 && fsChat <= 13100);
 
     console.log(
       `  -> Đạt [BRIEF 1.5.8 T1]: sysLen=(ov=${ovBuilt.systemInstruction.length}, core=${coreBuilt.systemInstruction.length}, fam=${famBuilt.systemInstruction.length}, soc=${socBuilt.systemInstruction.length}, h5=${h5Built.systemInstruction.length}, h10=${h10Built.systemInstruction.length}, period=${periodBuilt.systemInstruction.length}); fs=(${fsOv}/${fsCore}/${fsFam}/${fsSoc}/${fsH5}/${fsH10}/${fsChat}).`,

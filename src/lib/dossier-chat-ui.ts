@@ -2,8 +2,10 @@ import type { Palace, SiHua, ZiweiChart } from './ziwei/types';
 import {
   buildDossierSectionFactSheetVi,
   buildMultiYearHorizonContext,
+  getDossierDynamicYears,
   type DossierSectionId,
 } from './ziwei/dossier-context';
+import { DOSSIER_V3_CHAPTER_MAP } from './dossier-v3/chapter-map';
 import {
   buildChartIdentityKey as buildCanonicalChartIdentityKey,
   buildYunxianPeriodContext,
@@ -42,6 +44,54 @@ import {
 import { hasValidCachedPeriodEntry } from './key-pool-ui';
 import { APP_VERSION } from './app-version';
 import { STAR_DESCRIPTIONS } from './ziwei/constants';
+import {
+  DOSSIER_TEMPLATE_VERSION_V3,
+  DOSSIER_PERIOD_PROMPT_VERSION_V3,
+  QC_SOURCE_CHAPTER_IDS,
+  CHECKLIST_SOURCE_CHAPTER_IDS,
+  computeDossierSourceHash,
+  classifyDossierRecord,
+  getDossierRecordKindLabel,
+  isQuickConclusionStale,
+  canGenerateQuickConclusion,
+  canGenerateChecklistChapter8,
+  getChapterTitleForRecordKind,
+  type DossierTemplateVersion,
+  type DossierRecordKind,
+  type SummaryAuditResult,
+  type StoredQuickConclusionState,
+} from './dossier-v3/migration';
+import {
+  renderAppendixMarkdown,
+  renderAppendixHtml,
+} from './dossier-v3/appendix-render';
+import {
+  buildAppendixB1,
+  buildAppendixB2,
+  buildAppendixB3Examples,
+  collectAppendixB4Ids,
+  type DossierAppendixPayload,
+} from './dossier-v3/appendix-builders';
+import { B3_TERMINOLOGY_TEMPLATE } from './dossier-v3/b3-terminology-template';
+
+export {
+  DOSSIER_TEMPLATE_VERSION_V3,
+  DOSSIER_PERIOD_PROMPT_VERSION_V3,
+  QC_SOURCE_CHAPTER_IDS,
+  CHECKLIST_SOURCE_CHAPTER_IDS,
+  computeDossierSourceHash,
+  classifyDossierRecord,
+  getDossierRecordKindLabel,
+  isQuickConclusionStale,
+  canGenerateQuickConclusion,
+  canGenerateChecklistChapter8,
+  getChapterTitleForRecordKind,
+  type DossierTemplateVersion,
+  type DossierRecordKind,
+  type SummaryAuditResult,
+  type StoredQuickConclusionState,
+  type DossierAppendixPayload,
+};
 
 export { APP_VERSION };
 
@@ -99,6 +149,7 @@ export interface AiPeriodEntry {
   deterministicRepairs?: DeterministicRepairRecord[];
   reauditedForVersion?: string;
   reauditedAt?: number;
+  templateVersion?: string;
   error?: string;
   errorCode?: string;
   errorCategory?: string;
@@ -113,7 +164,7 @@ export function buildChartIdentityKey(chart: ZiweiChart): string {
 }
 
 export function buildPeriodCacheKeyForYear(chart: ZiweiChart, year: number): string {
-  return `${buildChartIdentityKey(chart)}__liunian__liunian_${year}`;
+  return `${buildChartIdentityKey(chart)}__liunian__liunian_${year}__${DOSSIER_PERIOD_PROMPT_VERSION_V3}`;
 }
 
 export function buildDossierChapterCacheKey(
@@ -278,7 +329,8 @@ export function sanitizeDossierChapterText(
     (chapterId === 'year_2026' || chapterId === 'year_2027') &&
     cleaned.trim()
   ) {
-    const periodYear = chapterId === 'year_2026' ? 2026 : 2027;
+    const { currentYear, nextYear } = getDossierDynamicYears();
+    const periodYear = chapterId === 'year_2026' ? currentYear : nextYear;
     const periodCtx = buildYunxianPeriodContext(chart, {
       mode: 'liunian',
       year: periodYear,
@@ -716,6 +768,7 @@ export function saveDossierSectionToCache(
   const normalizedChapterState: DossierChapterState = {
     ...chapterState,
     chapterId,
+    templateVersion: chapterState.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
     text: sanitizedText,
     incompleteText: sanitizedIncomplete,
     updatedAt: chapterState.updatedAt ?? Date.now(),
@@ -745,7 +798,37 @@ export function saveDossierSectionToCache(
   const record: StoredDossierRecord = {
     chartIdentityKey,
     updatedAt: Date.now(),
+    templateVersion:
+      existing?.templateVersion ??
+      normalizedChapterState.templateVersion ??
+      DOSSIER_TEMPLATE_VERSION_V3,
+    ...(existing?.quickConclusion
+      ? { quickConclusion: existing.quickConclusion }
+      : {}),
     sections: nextSections,
+  };
+  return upsertLruSessionEntry(
+    storage,
+    DOSSIER_LRU_INDEX_KEY,
+    dossierStorageKey,
+    record,
+    MAX_DOSSIERS_IN_SESSION,
+  ).ok;
+}
+
+export function saveDossierQuickConclusionToCache(
+  storage: StorageLike | null,
+  dossierStorageKey: string,
+  quickConclusion: StoredQuickConclusionState,
+  chart?: ZiweiChart,
+): boolean {
+  const existing = readDossierCacheEntry(storage, dossierStorageKey, chart);
+  if (!existing) return false;
+  const record: StoredDossierRecord = {
+    ...existing,
+    updatedAt: Math.max(existing.updatedAt || 0, quickConclusion.updatedAt || Date.now()),
+    templateVersion: existing.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
+    quickConclusion,
   };
   return upsertLruSessionEntry(
     storage,
@@ -1107,76 +1190,90 @@ export interface DossierChapterSpec {
 
 export const DOSSIER_INTER_CHAPTER_PACING_MS = 1_200;
 
+const _dynamicYears = getDossierDynamicYears();
+const _v3Title = (v3Id: string, fallback: string): string =>
+  DOSSIER_V3_CHAPTER_MAP.find((c) => c.id === v3Id)?.title ?? fallback;
+
+export const DOSSIER_QUICK_CONCLUSION_SPEC = {
+  order: 0,
+  id: "quick_conclusion" as const,
+  shortLabelVi: "0. Kết Luận Nhanh",
+  titleVi: _v3Title("quick_conclusion", "Kết Luận Nhanh"),
+  descriptionVi: "Chương phụ thuộc, sinh sau cùng từ văn bản 8 chương.",
+  mode: "dossier_section" as const,
+  sectionId: "quick_conclusion" as DossierSectionId,
+};
+
 export const DOSSIER_CHAPTER_SPECS: readonly DossierChapterSpec[] = [
   {
     order: 1,
     id: 'chapter_overview',
-    shortLabelVi: '1. Tổng quan Mệnh cục',
-    titleVi: 'Chương 1 — Tổng Quan Mệnh Cục & Cách Cục Tiên Thiên',
-    descriptionVi: 'Ngũ Hành Cục, Âm Dương, Mệnh Thân, Cách cục & Dòng Tứ Hóa Tiên Thiên.',
+    shortLabelVi: "1. " + _v3Title("chapter_1", "Tổng Quan Mệnh Cục"),
+    titleVi: "Chương 1 — " + _v3Title("chapter_1", "Tổng Quan Mệnh Cục"),
+    descriptionVi: "Mệnh Cung, Thân Cung, trục Phúc Đức, Ngũ Hành Cục & Tứ Hóa Tiên Thiên.",
     mode: 'dossier_section',
     sectionId: 'chapter_overview',
   },
   {
     order: 2,
     id: 'palaces_core',
-    shortLabelVi: '2. Trục Mệnh · Quan · Tài · Di',
-    titleVi: 'Chương 2 — Nhóm Cung Cốt Lõi: Mệnh · Quan Lộc · Tài Bạch · Thiên Di',
-    descriptionVi: 'Phân tích chuyên sâu 4 cung trụ cột bản ngã, công danh, tài chính & xuất hành.',
+    shortLabelVi: "2. " + _v3Title("chapter_2", "Công Việc, Tiền Bạc và Di Chuyển"),
+    titleVi: "Chương 2 — " + _v3Title("chapter_2", "Công Việc, Tiền Bạc và Di Chuyển"),
+    descriptionVi: "Quan Lộc, Tài Bạch (kèm Điền Trạch lồng trong Tài Bạch) & Thiên Di.",
     mode: 'dossier_section',
     sectionId: 'palaces_core',
   },
   {
     order: 3,
     id: 'palaces_family',
-    shortLabelVi: '3. Trục Phu · Tử · Điền · Phúc',
-    titleVi: 'Chương 3 — Nhóm Cung Gia Đạo & Nội Lực: Phu Thê · Tử Nữ · Điền Trạch · Phúc Đức',
-    descriptionVi: 'Hôn nhân phối ngẫu, con cái hậu duệ, điền sản tích lũy và phúc phần tinh thần.',
+    shortLabelVi: "3. " + _v3Title("chapter_3", "Gia Đạo và Nội Lực"),
+    titleVi: "Chương 3 — " + _v3Title("chapter_3", "Gia Đạo và Nội Lực"),
+    descriptionVi: "Phu Thê, Tử Nữ và Phúc Đức theo trục gia đạo & nội lực.",
     mode: 'dossier_section',
     sectionId: 'palaces_family',
   },
   {
     order: 4,
     id: 'palaces_social_health',
-    shortLabelVi: '4. Trục Phụ · Huynh · Hữu · Tật',
-    titleVi: 'Chương 4 — Nhóm Cung Quan Hệ & Thể Chất: Phụ Mẫu · Huynh Đệ · Giao Hữu · Tật Ách',
-    descriptionVi: 'Trưởng bối, anh em đồng trang lứa, đội ngũ giao hữu và cơ địa sức khỏe.',
+    shortLabelVi: "4. " + _v3Title("chapter_4", "Quan Hệ và Sức Khỏe"),
+    titleVi: "Chương 4 — " + _v3Title("chapter_4", "Quan Hệ và Sức Khỏe"),
+    descriptionVi: "Phụ Mẫu, Huynh Đệ + Giao Hữu và Tật Ách.",
     mode: 'dossier_section',
     sectionId: 'palaces_social_health',
   },
   {
     order: 5,
     id: 'year_2026',
-    shortLabelVi: '5. Lưu Niên 2026',
-    titleVi: 'Chương 5 — Vận Hạn Lưu Niên Năm Hiện Tại (2026)',
-    descriptionVi: 'Dùng chung bộ nhớ đệm 2 chiều với tab Vận Hạn cho năm Bính Ngọ 2026.',
+    shortLabelVi: "5. Vận Hạn Năm " + _dynamicYears.currentYear,
+    titleVi: "Chương 5 — " + _v3Title("chapter_5", "Vận Hạn Năm Hiện Tại") + " (" + _dynamicYears.currentYear + ")",
+    descriptionVi: "Dùng chung bộ nhớ đệm 2 chiều với tab Vận Hạn cho năm hiện tại (" + _dynamicYears.currentYear + ").",
     mode: 'period',
-    year: 2026,
+    year: _dynamicYears.currentYear,
   },
   {
     order: 6,
     id: 'year_2027',
-    shortLabelVi: '6. Lưu Niên 2027',
-    titleVi: 'Chương 6 — Vận Hạn Lưu Niên Năm Sau (2027)',
-    descriptionVi: 'Dùng chung bộ nhớ đệm 2 chiều với tab Vận Hạn cho năm Đinh Mùi 2027.',
+    shortLabelVi: "6. Vận Hạn Năm " + _dynamicYears.nextYear,
+    titleVi: "Chương 6 — " + _v3Title("chapter_6", "Vận Hạn Năm Kế") + " (" + _dynamicYears.nextYear + ")",
+    descriptionVi: "Dùng chung bộ nhớ đệm 2 chiều với tab Vận Hạn cho năm kế (" + _dynamicYears.nextYear + ").",
     mode: 'period',
-    year: 2027,
+    year: _dynamicYears.nextYear,
   },
   {
     order: 7,
     id: 'horizon_5y',
-    shortLabelVi: '7. Mốc 5 Năm (2026–2030)',
-    titleVi: 'Chương 7 — Chiến Lược Trung Hạn 5 Năm (2026–2030)',
-    descriptionVi: 'Ma trận 5 năm xác định đủ 4 Lưu Hóa & Đại Hạn chủ quản từng năm.',
+    shortLabelVi: "7. Giai Đoạn " + _dynamicYears.horizonStartYear + "–" + _dynamicYears.horizonEndYear,
+    titleVi: "Chương 7 — Giai Đoạn Năm " + _dynamicYears.horizonStartYear + "–" + _dynamicYears.horizonEndYear + " và Mốc Chuyển Đại Hạn",
+    descriptionVi: "Các năm +2…+9 và mốc chuyển đại hạn lấy từ daXianTransitions.",
     mode: 'dossier_section',
     sectionId: 'horizon_5y',
   },
   {
     order: 8,
     id: 'horizon_10y',
-    shortLabelVi: '8. Mốc 10 Năm (2026–2035)',
-    titleVi: 'Chương 8 — Đại Cục Tầm Nhìn 10 Năm (2026–2035)',
-    descriptionVi: 'Toàn cảnh 10 năm kèm mốc chuyển giao Đại Hạn và điểm rơi cơ hội/rủi ro.',
+    shortLabelVi: "8. " + _v3Title("chapter_8", "Việc Nên Làm và Điều Cần Nhớ"),
+    titleVi: "Chương 8 — " + _v3Title("chapter_8", "Việc Nên Làm và Điều Cần Nhớ"),
+    descriptionVi: "Checklist hành động, chương phụ thuộc sinh từ chương 1–7.",
     mode: 'dossier_section',
     sectionId: 'horizon_10y',
   },
@@ -1218,14 +1315,18 @@ const ALL_TWELVE_PALACES_VI: readonly string[] = [
 /**
  * Ánh xạ tĩnh 8 chương -> phạm vi cung chuẩn hóa phục vụ kiểm KP-3 gợi ý (§3.4(b), ĐK-HD2-01).
  */
+const _v3Palaces = (v3Id: string, fallback: readonly string[]): readonly string[] =>
+  DOSSIER_V3_CHAPTER_MAP.find((c) => c.id === v3Id)?.palaces ?? fallback;
+
 export const DOSSIER_CHAPTER_SCOPE_PALACES_VI: Record<
-  DossierChapterId,
+  DossierChapterId | "quick_conclusion",
   readonly string[]
 > = {
-  chapter_overview: ALL_TWELVE_PALACES_VI,
-  palaces_core: ['Mệnh Cung', 'Quan Lộc', 'Tài Bạch', 'Thiên Di'],
-  palaces_family: ['Phu Thê', 'Tử Nữ', 'Điền Trạch', 'Phúc Đức'],
-  palaces_social_health: ['Phụ Mẫu', 'Huynh Đệ', 'Giao Hữu', 'Tật Ách'],
+  quick_conclusion: _v3Palaces("quick_conclusion", []),
+  chapter_overview: _v3Palaces("chapter_1", ["Mệnh Cung", "Thân Cung", "Phúc Đức"]),
+  palaces_core: _v3Palaces("chapter_2", ["Quan Lộc", "Tài Bạch", "Điền Trạch", "Thiên Di"]),
+  palaces_family: _v3Palaces("chapter_3", ["Phu Thê", "Tử Nữ", "Phúc Đức"]),
+  palaces_social_health: _v3Palaces("chapter_4", ["Phụ Mẫu", "Huynh Đệ", "Giao Hữu", "Tật Ách"]),
   year_2026: ALL_TWELVE_PALACES_VI,
   year_2027: ALL_TWELVE_PALACES_VI,
   horizon_5y: ALL_TWELVE_PALACES_VI,
@@ -1299,6 +1400,7 @@ export interface DossierChapterState {
   deterministicRepairs?: DeterministicRepairRecord[];
   reauditedForVersion?: string;
   reauditedAt?: number;
+  templateVersion?: string;
   sourceBadge?: DossierSourceBadge;
   updatedAt?: number;
 }
@@ -1308,7 +1410,12 @@ export function shouldAutoReauditChapter(params: {
   text?: string | null;
   reauditedForVersion?: string | null;
   currentVersion?: string;
+  templateVersion?: string | null;
 }): boolean {
+  // Mục 3 B-5: Chương legacy (không có templateVersion v3-2tier) miễn kiểm chứng lại khi APP_VERSION đổi
+  if (params.templateVersion !== DOSSIER_TEMPLATE_VERSION_V3) {
+    return false;
+  }
   const version = params.currentVersion ?? APP_VERSION;
   return (
     params.status === 'completed' &&
@@ -1760,6 +1867,8 @@ export async function runDossierSequentialWithDualFuse(
 export interface StoredDossierRecord {
   chartIdentityKey: string;
   updatedAt: number;
+  templateVersion?: DossierTemplateVersion | string;
+  quickConclusion?: StoredQuickConclusionState;
   sections: Partial<Record<DossierChapterId, DossierChapterState>>;
 }
 
@@ -1831,6 +1940,8 @@ export function resolveDossierChapterFromCaches(
         reauditedForVersion:
           periodEntry.reauditedForVersion ?? matchingLocal?.reauditedForVersion,
         reauditedAt: periodEntry.reauditedAt ?? matchingLocal?.reauditedAt,
+        templateVersion:
+          periodEntry.templateVersion ?? matchingLocal?.templateVersion,
         restoredFromLongerPartial: matchingLocal?.restoredFromLongerPartial,
         restoredNoticeVi: matchingLocal?.restoredNoticeVi,
         sourceBadge:
@@ -1860,6 +1971,8 @@ export function resolveDossierChapterFromCaches(
         reauditedForVersion:
           periodEntry.reauditedForVersion ?? matchingLocal?.reauditedForVersion,
         reauditedAt: periodEntry.reauditedAt ?? matchingLocal?.reauditedAt,
+        templateVersion:
+          periodEntry.templateVersion ?? matchingLocal?.templateVersion,
         sourceBadge: matchingLocal?.sourceBadge,
       };
     }
@@ -1880,6 +1993,8 @@ export function resolveDossierChapterFromCaches(
         reauditedForVersion:
           periodEntry.reauditedForVersion ?? matchingLocal?.reauditedForVersion,
         reauditedAt: periodEntry.reauditedAt ?? matchingLocal?.reauditedAt,
+        templateVersion:
+          periodEntry.templateVersion ?? matchingLocal?.templateVersion,
       };
     }
   }
@@ -2950,8 +3065,9 @@ export function buildMultiYearMatrixTableHtml(
   chart: ZiweiChart,
   span: 5 | 10,
 ): string {
-  const endYear = span === 5 ? 2030 : 2035;
-  const horizon = buildMultiYearHorizonContext(chart, 2026, endYear);
+  const { currentYear } = getDossierDynamicYears();
+  const endYear = span === 5 ? currentYear + 4 : currentYear + 9;
+  const horizon = buildMultiYearHorizonContext(chart, currentYear, endYear);
 
   const rowsHtml = horizon.rows
     .map((r) => {
@@ -3467,6 +3583,84 @@ export interface DossierExportOptions {
   includeManualFlagWarningsForChapters?:
     | ReadonlySet<DossierChapterId>
     | readonly DossierChapterId[];
+  templateVersion?: string;
+  recordKind?: DossierRecordKind;
+  quickConclusion?: StoredQuickConclusionState | null;
+  appendixPayload?: DossierAppendixPayload | null;
+}
+
+export type DossierExportBlockReason =
+  | 'non_v3'
+  | 'qc_missing_or_stale'
+  | 'appendix_missing';
+
+/**
+ * Gói C mục 6.7: tắt xuất non-v3 fail-closed mọi định dạng (HTML/MD/TXT/
+ * copy/print) tại builder. v3 chỉ xuất khi có QC tươi (khớp sourceHash của
+ * chương hiện tại) + appendix payload thật (B1 12 cung, B2 có dòng, B3/B4 đủ cấu trúc).
+ */
+export function checkDossierExportAllowed(
+  states: Record<DossierChapterId, DossierChapterState>,
+  options?: DossierExportOptions,
+): { ok: true } | { ok: false; reason: DossierExportBlockReason; messageVi: string } {
+  const isV3 =
+    options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 ||
+    options?.recordKind === 'v3-2tier';
+  if (!isV3 || options?.recordKind === 'legacy' || options?.recordKind === 'mixed') {
+    return {
+      ok: false,
+      reason: 'non_v3',
+      messageVi:
+        'Hồ sơ này không phải mẫu v3 (2 tầng) nên tạm tắt xuất mọi định dạng (HTML/MD/TXT/sao chép/in). Hãy sinh lại hồ sơ theo mẫu v3 để xuất bản đầy đủ kèm Kết Luận Nhanh và Phụ lục B1–B4.',
+    };
+  }
+  const qc = options?.quickConclusion;
+  const qcChapters = QC_SOURCE_CHAPTER_IDS.map((id) => ({
+    id,
+    text: states[id as DossierChapterId]?.text ?? '',
+  }));
+  if (
+    !qc?.text?.trim() ||
+    qc.templateVersion !== DOSSIER_TEMPLATE_VERSION_V3 ||
+    qc.sourceHash !== computeDossierSourceHash(qcChapters)
+  ) {
+    return {
+      ok: false,
+      reason: 'qc_missing_or_stale',
+      messageVi:
+        'Chưa xuất được: Kết Luận Nhanh (QC) chưa có hoặc đã cũ so với nội dung chương hiện tại. Hãy sinh lại Kết Luận Nhanh rồi xuất.',
+    };
+  }
+  const appendix = options?.appendixPayload;
+  const appendixOk =
+    Boolean(appendix) &&
+    Array.isArray(appendix!.b1?.rows) &&
+    appendix!.b1.rows.length >= 12 &&
+    Array.isArray(appendix!.b2?.rows) &&
+    appendix!.b2.rows.length > 0 &&
+    Boolean(appendix!.b3?.template) &&
+    Array.isArray(appendix!.b3?.examples) &&
+    Array.isArray(appendix!.b4?.ids) &&
+    Array.isArray(appendix!.b4?.items) &&
+    Array.isArray(appendix!.b4?.missingIds) &&
+    renderAppendixMarkdown(appendix!).trim().length > 0;
+  if (!appendixOk) {
+    return {
+      ok: false,
+      reason: 'appendix_missing',
+      messageVi:
+        'Chưa xuất được: Phụ lục B1–B4 chưa tải đủ dữ liệu thật. Hãy tải Phụ lục B1–B4 rồi xuất lại.',
+    };
+  }
+  return { ok: true };
+}
+
+export function assertDossierExportAllowed(
+  states: Record<DossierChapterId, DossierChapterState>,
+  options?: DossierExportOptions,
+): void {
+  const check = checkDossierExportAllowed(states, options);
+  if (!check.ok) throw new Error(check.messageVi);
 }
 
 export function collectCriticalChaptersForExport(
@@ -3672,6 +3866,7 @@ export function buildDossierMarkdownExport(
   exportedAt = new Date(),
   options?: DossierExportOptions,
 ): string {
+  assertDossierExportAllowed(states, options);
   const info = buildDossierHeaderMetadata(chart);
   const quickHeader = buildDossierQuickHeaderLines(chart);
   const summaryLines = buildDeterministicExecutiveSummaryVi(chart);
@@ -3697,9 +3892,14 @@ export function buildDossierMarkdownExport(
     `- **Tiến độ hoàn thiện**: ${completedCount}/8 chương · **Xuất lúc**: ${exportedAt.toLocaleString('vi-VN')}`,
   );
 
-  lines.push('\n## Kết Luận Nhanh — Cốt Tủy Lá Số (5 Câu)');
-  for (const sLine of summaryLines) {
-    lines.push(`- ${sLine}`);
+  if ((options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || options?.recordKind === "v3-2tier") && options?.quickConclusion?.text?.trim()) {
+    lines.push("\n## Kết Luận Nhanh (Tầng 1)");
+    lines.push(options.quickConclusion.text.trim());
+  } else {
+    lines.push("\n## Kết Luận Nhanh — Cốt Tủy Lá Số (5 Câu)");
+    for (const sLine of summaryLines) {
+      lines.push(`- ${sLine}`);
+    }
   }
 
   lines.push('\n' + buildBodyGlossaryMarkdown(chart));
@@ -3723,7 +3923,8 @@ export function buildDossierMarkdownExport(
     lines.push(item.bodyMarkdown);
   }
 
-  lines.push('\n---\n\n' + buildDossierAppendicesMarkdown(chart, allRefs));
+  const isV3Md = options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || options?.recordKind === "v3-2tier";
+  lines.push("\n---\n\n" + (isV3Md && options?.appendixPayload ? renderAppendixMarkdown(options.appendixPayload) : buildDossierAppendicesMarkdown(chart, allRefs)));
 
   lines.push(
     '\n---\n*Lưu ý: Hồ sơ phục vụ tham khảo nghiên cứu mệnh lý Tử Vi Đẩu Số theo hệ thống Thiên Kỷ.*',
@@ -3735,8 +3936,9 @@ export function buildDossierPlainTextExport(
   chart: ZiweiChart,
   states: Record<DossierChapterId, DossierChapterState>,
   exportedAt = new Date(),
+  options?: DossierExportOptions,
 ): string {
-  return buildDossierMarkdownExport(chart, states, exportedAt)
+  return buildDossierMarkdownExport(chart, states, exportedAt, options)
     .replace(/^#{1,4}\s+/gm, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1');
 }
@@ -3751,6 +3953,7 @@ export function buildDossierStandaloneHtmlExport(
   exportedAt = new Date(),
   options?: DossierExportOptions,
 ): string {
+  assertDossierExportAllowed(states, options);
   const info = buildDossierHeaderMetadata(chart);
   const { items, allRefs } = prepareAllChaptersForExport(chart, states, options);
   const completedCount = items.filter((item) => item.isDone).length;
@@ -3798,7 +4001,9 @@ export function buildDossierStandaloneHtmlExport(
     })
     .join('\n');
 
-  const appendicesHtml = `<section class="appendices-section">${simpleMarkdownToHtml(buildDossierAppendicesMarkdown(chart, allRefs))}</section>`;
+  const isV3Export = options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || options?.recordKind === "v3-2tier";
+  const qcHtml = isV3Export && options?.quickConclusion?.text?.trim() ? `<section class="qc-section"><h2>Kết Luận Nhanh (Tầng 1)</h2>${simpleMarkdownToHtml(options.quickConclusion.text.trim())}</section>` : "";
+  const appendicesHtml = isV3Export && options?.appendixPayload ? `<section class="appendices-section">${renderAppendixHtml(options.appendixPayload)}</section>` : `<section class="appendices-section">${simpleMarkdownToHtml(buildDossierAppendicesMarkdown(chart, allRefs))}</section>`;
 
   return `<!DOCTYPE html>
 <html lang="vi">
@@ -3831,6 +4036,7 @@ export function buildDossierStandaloneHtmlExport(
 </head>
 <body>
   <article class="sheet ziwei-editorial-root">
+    ${qcHtml}
     ${pageOneHtml}
     ${glossaryHtml}
     <nav class="toc">

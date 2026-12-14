@@ -72,6 +72,9 @@ export interface AiClientLike {
         thinkingConfig?: {
           thinkingLevel?: ModelThinkingLevel;
         };
+        responseSchema?: unknown;
+        responseMimeType?: string;
+        temperature?: number;
         abortSignal?: AbortSignal;
       };
     }): Promise<AsyncIterable<AiStreamChunk>>;
@@ -83,6 +86,9 @@ export interface AiClientLike {
         thinkingConfig?: {
           thinkingLevel?: ModelThinkingLevel;
         };
+        responseSchema?: unknown;
+        responseMimeType?: string;
+        temperature?: number;
         abortSignal?: AbortSignal;
       };
     }): Promise<{ text?: string }>;
@@ -145,6 +151,14 @@ export interface ExecuteStreamOptions {
   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
   disableJitter?: boolean;
   maxContinuations?: number;
+  /** Repair chu kỳ mới: cấm fallback lặng xuống model yếu hơn. */
+  disableFallback?: boolean;
+  /** Ngân sách primary riêng (repair model mạnh chậm hơn lượt sinh). */
+  primaryBudgetMs?: number;
+  /** Structured-output (Gói C): passthrough nguyên trạng vào config SDK. */
+  responseSchema?: unknown;
+  responseMimeType?: string;
+  temperature?: number;
 }
 
 export type PoolFailureCategory =
@@ -283,11 +297,13 @@ export class GeminiStreamExecutor {
     const configuredFallbackModel = state.modelConfig.fallbackModel;
     // ĐK-152-10: Vô hiệu hóa H2/H3 khi không có chân dự phòng tách biệt
     const hasDistinctFallback = Boolean(
-      configuredFallbackModel &&
+      !options.disableFallback &&
+        configuredFallbackModel &&
         configuredFallbackModel.trim().length > 0 &&
         configuredFallbackModel !== defaultModel &&
         options.preferredModel !== configuredFallbackModel,
     );
+    const primaryBudgetMs = options.primaryBudgetMs ?? TOTAL_FAILOVER_TIME_BUDGET_MS;
     const effectiveFallbackModel = hasDistinctFallback ? configuredFallbackModel : undefined;
 
     const excludedKeyIds = new Set<string>();
@@ -312,7 +328,10 @@ export class GeminiStreamExecutor {
     let firstChunkEverSent = false;
     let streamedTextSoFar = '';
     let continuationCount = 0;
-    const maxContinuations = options.maxContinuations ?? 2;
+    // Lượt structured cấm continuation văn xuôi nối JSON (đăng ký C-3 mục
+    // 1.4): có responseSchema thì ép maxContinuations=0 kể cả khi caller
+    // quên truyền; lượt thường giữ nguyên mặc định 2.
+    const maxContinuations = options.responseSchema ? 0 : options.maxContinuations ?? 2;
     let lastClassifiedError: ClassifiedGeminiError | null = null;
     let lastMeta: StreamExecutionMeta | null = null;
     let earlyKeepAliveFired = false;
@@ -338,7 +357,7 @@ export class GeminiStreamExecutor {
       !fallbackWaitUsed &&
       !tpmSkippedModels.has(defaultModel) &&
       primaryKeyAttemptsUsed < MAX_KEY_ATTEMPTS &&
-      primaryBudgetUsedMs < TOTAL_FAILOVER_TIME_BUDGET_MS &&
+      primaryBudgetUsedMs < primaryBudgetMs &&
       getAbsRemainingMs(now) > 0;
 
     const isFallbackLegAvailable = (now: number) =>
@@ -648,7 +667,7 @@ export class GeminiStreamExecutor {
             const profileFirstChunkTimeout = profile?.firstChunkTimeoutMs ?? FIRST_CHUNK_TIMEOUT_MS;
             const legRemainingRaw = isFallbackAttempt
               ? getFallbackRemainingMs(timeoutBaseNow)
-              : TOTAL_FAILOVER_TIME_BUDGET_MS - primaryBudgetUsedMs;
+              : primaryBudgetMs - primaryBudgetUsedMs;
             const absRemainingRaw = getAbsRemainingMs(timeoutBaseNow);
             const remainingLegBudgetMs = Math.max(
               1000,
@@ -672,6 +691,9 @@ export class GeminiStreamExecutor {
               thinkingConfig?: {
                 thinkingLevel?: ModelThinkingLevel;
               };
+              responseSchema?: unknown;
+              responseMimeType?: string;
+              temperature?: number;
               abortSignal: AbortSignal;
             } = {
               abortSignal: attemptAbort.signal,
@@ -684,6 +706,15 @@ export class GeminiStreamExecutor {
             }
             if (resolvedThinkingConfig !== undefined) {
               streamConfig.thinkingConfig = resolvedThinkingConfig;
+            }
+            if (options.responseSchema !== undefined) {
+              streamConfig.responseSchema = options.responseSchema;
+            }
+            if (options.responseMimeType !== undefined) {
+              streamConfig.responseMimeType = options.responseMimeType;
+            }
+            if (options.temperature !== undefined) {
+              streamConfig.temperature = options.temperature;
             }
 
             try {
@@ -967,7 +998,7 @@ export class GeminiStreamExecutor {
 
     const absExhausted = finalNowMs - requestStartMs >= ABSOLUTE_REQUEST_BUDGET_MS;
     const primaryExhausted =
-      primaryBudgetUsedMs >= TOTAL_FAILOVER_TIME_BUDGET_MS ||
+      primaryBudgetUsedMs >= primaryBudgetMs ||
       primaryKeyAttemptsUsed >= MAX_KEY_ATTEMPTS;
     const fallbackExhausted =
       !hasDistinctFallback ||

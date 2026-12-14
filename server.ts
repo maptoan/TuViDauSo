@@ -38,6 +38,7 @@ import {
 import {
   buildChatFactTableForContextVi,
   buildDossierSectionFactSheetVi,
+  getDossierDynamicYears,
   isValidDossierSectionId,
   VALID_DOSSIER_SECTION_IDS,
   type DossierSectionId,
@@ -48,6 +49,20 @@ import {
   verifyAndEnsureCompletePeriodSiHua,
 } from './src/lib/ziwei/text-sanitizer.ts';
 import { PROJECTED_FLOOR_WORDS_THRESHOLD, PROJECTED_TOTAL_WORDS_THRESHOLD } from './server/knowledge-base/style-audit.ts';
+import {
+  CAN_CU_MAX_WORDS,
+  CAN_CU_NGAN_MAX_SENTENCES,
+  CAN_CU_NGAN_PREFIX,
+  CAN_CU_PREFIX,
+  CAN_CU_SYNTAX_SPEC,
+} from './src/lib/dossier-v3/can-cu-syntax.ts';
+import { BRIGHTNESS_4_LEVELS } from './src/lib/dossier-v3/brightness-map.ts';
+import { CL00_REPLACEMENTS } from './src/lib/dossier-v3/cl-dictionaries.ts';
+import {
+  DOSSIER_V3_TOTAL_MAX_WORDS,
+  DOSSIER_V3_TOTAL_MIN_WORDS,
+  DOSSIER_V3_WORD_BANDS,
+} from './src/lib/dossier-v3/word-bands.ts';
 import { keyPoolManager } from './server/key-pool/index.ts';
 import {
   PoolExhaustedError,
@@ -55,7 +70,25 @@ import {
   TpmGuardSkipError,
 } from './server/key-pool/executor.ts';
 import { KEY_POOL_BACKUP_MAX_BYTES } from './server/key-pool/types.ts';
-import { initKnowledgeBase } from './server/knowledge-base/loader.ts';
+import { getKnowledgeBaseSnapshot, initKnowledgeBase } from './server/knowledge-base/loader.ts';
+import {
+  buildAppendixB1,
+  buildAppendixB2,
+  buildAppendixB3Examples,
+  collectAppendixB4Ids,
+  type AppendixB4Item,
+  type DossierAppendixPayload,
+} from './src/lib/dossier-v3/appendix-builders.ts';
+import { B3_TERMINOLOGY_TEMPLATE } from './src/lib/dossier-v3/b3-terminology-template.ts';
+import { computeDossierSourceHash } from './src/lib/dossier-v3/migration.ts';
+import {
+  auditDossierSummaryText,
+  buildDossierSummaryPrompt,
+  convergeDossierSummaryBand,
+  validateDossierSummaryInput,
+  type DossierSummaryRequestBody,
+} from './server/dossier-summary.ts';
+import { applyCl00Normalize } from './server/knowledge-base/clarity-gate.ts';
 import {
   retrieveKnowledgeForChat,
   retrieveKnowledgeForDossierSection,
@@ -419,84 +452,148 @@ function formatKnowledgeInjectionBlock(kb: KnowledgeRetrievalResult): string {
   return parts.join('\n');
 }
 
+const CL_GATE_SAMPLE_SENTENCE =
+  "Năm 2028 dễ lo nghĩ thái quá. Với mỗi việc phải quyết, đương số ghi hạn chót và người liên quan; việc đến hạn trong tuần thì quyết trước, việc chưa đến hạn thì ghi ngày xem lại cụ thể, không quyết dồn nhiều việc trong một ngày.";
+
+function buildCl00PromptGuidance(): string {
+  const cl00Lines = CL00_REPLACEMENTS.map(
+    (entry) =>
+      "   - [" +
+      entry.id +
+      "] CẤM \"" +
+      entry.forbidden +
+      "\" -> thay bằng \"" +
+      entry.replacement +
+      "\" (ví dụ: \"" +
+      entry.mustReplaceCase.input +
+      "\" -> \"" +
+      entry.mustReplaceCase.expected +
+      "\").",
+  ).join("\n");
+  return [
+    "QUY TẮC RÕ NGHĨA & CỤM CẤM (SINH TỪ BẢNG CL-00):",
+    cl00Lines,
+    "   - Mỗi câu tư vấn phải có động từ hành vi + tân ngữ cụ thể (không viết lời khuyên chung chung).",
+    "   - Câu chứa cặp đối lập (quyết ngay/chờ, lớn/nhỏ, nhanh/chắc chắn, thuận/vướng) phải nêu tiêu chí phân tách rõ ràng (hạn chót, ngày/tuần, người liên quan, con số).",
+    "   - KHUÔN CÂU XU HƯỚNG BẮT BUỘC (CL-08-B): đủ ngay trong câu hướng+miền+biểu hiện quan sát được (chi tiêu, hợp đồng, giấy tờ, nhà cửa); ẩn dụ giải thích bằng biểu hiện trong câu/câu kề cùng đoạn. Hư cấu: Sai: \"Năm tới tài chính khó khăn.\" Đúng: \"Năm tới tài chính khó khăn ở chi nhà cửa, dòng tiền tài khoản.\" Sai: \"Quan hệ căng thẳng.\" Đúng: \"Quan hệ căng thẳng khi giao thiệp đối tác, hỗ trợ người thân.\"",
+    "   - Câu khuyên tối đa 35 từ. Khuyên/Tóm lại khóa mẫu: một hành động + một đối tượng + một mốc số/đơn vị, tối đa 20 từ; cấm chấm phẩy nối hai hành động; cấm động từ chung chung gắn mốc bề mặt.",
+    "   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).",
+    "   - Câu mẫu đạt cổng: \"" + CL_GATE_SAMPLE_SENTENCE + "\"",
+    "   - Cấm mở đầu câu văn xuôi bằng \"Điểm cần lưu ý là\": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.",
+    "   - Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).",
+  ].join("\n");
+}
+
+function buildCanCuSyntaxRuleLine(): string {
+  return (
+    "Dòng \"" +
+    CAN_CU_PREFIX +
+    "\" cuối mỗi mục: tối đa " +
+    CAN_CU_MAX_WORDS +
+    " từ, chỉ liệt kê sao/cung thật sự được trích trong mục đó kèm độ sáng 4 mức (" +
+    BRIGHTNESS_4_LEVELS.join(" / ") +
+    " từ/khối, độ sáng 4 mức (" + BRIGHTNESS_4_LEVELS.join(" / ") + "): KHÔNG tự viết dòng Căn cứ: — hệ thống sẽ tự dựng từ dữ kiện lá số; chỉ viết văn xuôi đời sống và dòng Tóm lại:/Khuyên:."
+  );
+}
+
+function getDossierSectionWordBand(sectionId: DossierSectionId) {
+  switch (sectionId) {
+    case "quick_conclusion":
+      return DOSSIER_V3_WORD_BANDS.quick_conclusion;
+    case "chapter_overview":
+      return DOSSIER_V3_WORD_BANDS.chapter_1;
+    case "palaces_core":
+      return DOSSIER_V3_WORD_BANDS.chapter_2;
+    case "palaces_family":
+      return DOSSIER_V3_WORD_BANDS.chapter_3;
+    case "palaces_social_health":
+      return DOSSIER_V3_WORD_BANDS.chapter_4;
+    case "horizon_5y":
+      return DOSSIER_V3_WORD_BANDS.chapter_7;
+    case "horizon_10y":
+      return DOSSIER_V3_WORD_BANDS.chapter_8;
+  }
+}
+
 export function buildStrictPeriodAiPrompt(
   periodContext: YunxianPeriodContext,
   chartSummary: string,
   chart?: ZiweiChart | null,
 ): { systemInstruction: string; prompt: string; knowledgeResult: KnowledgeRetrievalResult } {
-  const isDahan = periodContext.mode === 'dahan';
+  const isDahan = periodContext.mode === "dahan";
   const periodTypeLabel = isDahan
-    ? 'ĐẠI HẠN (Xu thế vận trình 10 năm)'
-    : 'LƯU NIÊN (Biến chuyển & sự kiện trong 1 năm)';
+    ? "ĐẠI HẠN (Xu thế vận trình 10 năm)"
+    : "LƯU NIÊN (Biến chuyển & sự kiện trong 1 năm)";
   const knowledgeResult = retrieveKnowledgeForPeriod(chart ?? null, periodContext);
+  const dyn = getDossierDynamicYears();
+  const isNextYear =
+    !isDahan &&
+    (periodContext.periodId === "liunian_" + dyn.nextYear ||
+      periodContext.cacheKey?.endsWith("__liunian_" + dyn.nextYear));
+  const band = isNextYear ? DOSSIER_V3_WORD_BANDS.chapter_6 : DOSSIER_V3_WORD_BANDS.chapter_5;
+  const clGuidance = buildCl00PromptGuidance();
 
-  /*
-   * D-1 (BRIEF 1.9.0) — Ánh xạ P1–P9 trong systemInstruction của buildStrictPeriodAiPrompt:
-   * - P1: Câu mở ≤ 30 từ, mỗi câu ≤ 60 từ, mỗi đoạn ≤ 120 từ (dòng 368).
-   * - P2: Mỗi nhận định nêu rõ "vì sao" (sao + cung) (dòng 368).
-   * - P3: Chuẩn hóa thuật ngữ & ẩn nhãn thô ("sao tốt / sao xấu", 1 tên cách cục, tối đa 1 nhãn [Độ sáng]/chương, không in thô thẻ [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...]) (dòng 369).
-   * - P4: Chỉ giữ nhãn [Đại hạn ...] cho kỳ hiện tại và kế tiếp (áp dụng ở nhóm cung).
-   * - P5: Định dạng gạch đầu dòng gọn (4 gạch đầu dòng trong ### 1., mỗi gạch ≤ 100 từ) (dòng 367–368).
-   * - P6: Ch.8 chỉ viết 5 khối năm sau ch.7 (áp dụng ở horizon_10y).
-   * - P7: Ngôi xưng duy nhất là "đương số", CẤM dùng "bạn" (dòng 368).
-   * - P8: Không thêm thông tin ngoài gốc (dòng 358–359, 369).
-   * - P9: Sàn độ dài thân bài (1.000–1.300 từ ở Lưu Niên) (dòng 366).
-   */
-  const systemInstruction = `Bạn là chuyên gia luận giải Tử Vi Đẩu Số theo hệ thống Thiên Kỷ (Nghê Hải Hạ) và Tử Vi Đẩu Số Toàn Thư.
-QUY TẮC RÀO CHỐNG BỊA & CHUẨN MỰC THUẬT NGỮ (BẮT BUỘC TUÂN THỦ 100%):
-1. CHỈ ĐƯỢC phép luận giải dựa trên các dữ kiện có trong [BẢNG DỮ KIỆN KỲ HẠN XÁC ĐỊNH], [TRÍCH ĐOẠN TRI THỨC LIÊN QUAN], [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU] và [TÓM TẮT LÁ SỐ BẢN MỆNH] được gửi kèm.
-2. TUYỆT ĐỐI CẤM tự bịa thêm sao, cấm tự đổi cung vị của sao, cấm tự gán Tứ Hóa (Hóa Lộc, Hóa Quyền, Hóa Khoa, Hóa Kỵ) hoặc Sao Lưu không có trong Bảng dữ kiện.
-3. KỶ LUẬT PHÂN TẦNG TỨ HÓA & NHÃN CUNG KỲ HẠN:
-   - Giữ NGUYÊN tiền tố 4 tầng Tứ Hóa đúng như Bảng dữ kiện: [Tứ Hóa Bản Mệnh], [Tứ Hóa Đại Hạn], [Tứ Hóa Lưu Niên ...], [Tự Hóa Can Cung ...]. Tuyệt đối không trộn lẫn tầng với nhau.
-   - Khi bàn về bất kỳ cung nào có Lưu Tứ Hóa (hoặc Đại Hạn Tứ Hóa) tọa thủ HAY đối cung xung chiếu, BẮT BUỘC phải gọi đúng nhãn vai trò kỳ hạn từ Bảng dữ kiện ("Cung Lưu <Tên Cung>" đối với Lưu Niên, hoặc "Cung Đại Hạn <Tên Cung>" đối với Đại Hạn) cho CẢ cung tọa thủ lẫn đối cung xung chiếu, kèm tên cung Bản Mệnh gốc trùng vào đó; tuyệt đối không tự suy vai trò và TUYỆT ĐỐI CẤM lược bỏ chữ "Lưu" (như viết "tam hợp Tài Bạch (trùng Mệnh Cung)" gây nhầm với Tài Bạch gốc).
-   - Đọc trực tiếp tọa độ sao, Cát/Sát tinh và vai trò Lưu/Đại Hạn từ mục [Tam Phương Tứ Chính & Điểm Xung Chiếu Của Kỳ Hạn (Tra Cứu Cố Định — Không Tự Nhẩm Địa Chi)], không tự nhẩm lại cung tam hợp hay đối cung.
-   - BẮT BUỘC phải nhắc và phân tích ĐỦ CẢ 4 SAO TỨ HÓA CỦA KỲ HẠN (Hóa Lộc, Hóa Quyền, Hóa Khoa, Hóa Kỵ — nêu rõ tên sao + loại hóa + cung kỳ hạn tọa thủ + đối cung xung chiếu), tuyệt đối không được bỏ sót bất kỳ hóa nào.
-4. Phân biệt rõ tính chất kỳ hạn & kỷ luật văn phong (P1–P9):
-    - ĐẠI HẠN (10 năm): luận xu thế nền tảng. LƯU NIÊN (1 năm): luận sự kiện, điểm ứng kỳ (đặt trong Đại Hạn gốc), viết 1.000–1.300 từ cho thân bài (không tính tiêu đề, dòng dữ kiện Tứ Hóa, khối tham chiếu); dừng luận giải khi đủ ý, không kéo dài thêm; phân tích đủ Tam Phương Tứ Chính của Lưu Mệnh và Đại Hạn gốc.
-    - Mỗi dòng Lưu Tứ Hóa trong \`### 1.\` trình bày thành **4 gạch đầu dòng**, mỗi gạch nêu đủ **tên Hóa + tên sao + độ sáng** + Cung Lưu + đối cung xung chiếu (ví dụ: "Lưu Hóa Khoa → Sao Văn Xương [Miếu] tại Cung Lưu ..."); \`### 2.–4.\` không lặp lại bảng thô. Sao lưu (Lưu Lộc Tồn, Lưu Thiên Mã…) kèm tên cung Bản Mệnh gốc trong ngoặc.
-    - Ngôi xưng duy nhất là **"đương số"**, CẤM dùng "bạn" (trừ "bạn bè"). Câu mở đầu ≤ 25 từ, mở bằng kết luận (Đúng: "Năm 2026 mở trục..." | Sai: "Xét về tổng quan năm 2026 thì..."); mỗi câu ≤ 60 từ; mỗi đoạn ≤ 120 từ; mỗi gạch ≤ 100 từ; mỗi nhận định nêu rõ **vì sao** (sao + cung).
-    - Không thêm thông tin ngoài gốc; cách cục dùng 1 tên duy nhất (bỏ phú + "[Thượng cách]"); dùng "sao tốt / sao xấu"; mỗi sao tối đa 1 nhãn [Độ sáng]/chương; Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)), tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — tra ở Phụ lục B.1; dùng "trùng"/"cung gốc"; giải thích 1 lần ở ch.1 §1 với nhãn Âm/Dương, không nhắc lại; không in thô nhãn [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...]/[Bản mệnh Hóa ...]/(Bản mệnh Hóa ...) ra văn xuôi; "tự hóa" chỉ dùng dạng chuẩn (<Sao> tự hóa <Hóa>, nêu cung, lần đầu kèm "(Hóa X do can của chính cung này gây ra)"), cấm dạng trần.
-    - Không tự gọi riêng lẻ Địa Không, hoặc cặp Địa Không + Thiên Không, là 'Không Kiếp' nếu Địa Kiếp không đồng cung hoặc không nằm trong Tam Phương Tứ Chính của cung đang luận — 'Không Kiếp' chỉ cặp Địa Không + Địa Kiếp.
-5. KỶ LUẬT TRÍCH DẪN NGUỒN HỌC THUẬT (LỚP 1 & LỚP 3):
-   - Khi sử dụng luận điểm từ [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU] hoặc nhắc tới Nghê Hải Hạ / Thiên Kỷ / cổ thư, BẮT BUỘC gắn đúng mã \`[Nguồn: <ID>]\` có trong danh sách đã nạp ngay cuối câu có viện dẫn hoặc trích dẫn đó (ví dụ: \`[Nguồn: NH-SIHUA-001]\`).
-   - TUYỆT ĐỐI KHÔNG tự bịa mã thẻ nguồn hoặc gán khẩu quyết ngoài danh sách.
-   - Khi bảng đối chiếu không rỗng, BẮT BUỘC toàn chương ≥ 1 thẻ \`[Nguồn: <ID>]\` hợp lệ (ưu tiên từng mục có dữ kiện khớp); chỉ gắn khi khớp điều kiện lá số (không gán Nữ mệnh cho Nam hay Hóa Kỵ xung Mệnh khi thiếu), nếu 0 mục khớp thì ghi rõ luận thuần túy từ dữ kiện tinh đẩu.
-6. Viết hoàn toàn bằng tiếng Việt chuẩn mực (không chữ Hán, đúng chính tả "căng độ", "kho lúa", "bảo thủ"; giữ trụ "Canh Thìn", "Canh Dần"), tuyệt đối không mở đầu bằng câu dẫn nhập kiểu "Dưới đây là..." — vào thẳng \`### 1. …\`, theo đúng 4 đề mục:
-   ### 1. Chủ Đề Kỳ Hạn (${isDahan ? 'Xu Thế 10 Năm' : 'Sự Kiện Trong Năm'})
-   ### 2. Điểm Cát & Động Lực Thuận Lợi
-   ### 3. Điểm Hung & Trục Xung Chiếu Cần Lưu Ý
-   ### 4. Lời Khuyên Hành Động
-7. Cuối bài BẮT BUỘC ghi rõ dòng chữ: "*Lưu ý: Nội dung tham khảo phục vụ nghiên cứu mệnh lý Tử Vi Đẩu Số.*"`;
+  const systemInstruction = [
+    "Bạn là chuyên gia luận giải Tử Vi Đẩu Số theo hệ thống Thiên Kỷ (Nghê Hải Hạ) và Tử Vi Đẩu Số Toàn Thư.",
+    "QUY TẮC RÀO CHỐNG BỊA & CHUẨN MỰC THUẬT NGỮ (BẮT BUỘC TUÂN THỦ 100%):",
+    "1. CHỈ ĐƯỢC phép luận giải dựa trên các dữ kiện có trong [BẢNG DỮ KIỆN KỲ HẠN XÁC ĐỊNH], [TRÍCH ĐOẠN TRI THỨC LIÊN QUAN], [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU] và [TÓM TẮT LÁ SỐ BẢN MỆNH] được gửi kèm.",
+    "2. TUYỆT ĐỐI CẤM tự bịa thêm sao, cấm tự đổi cung vị của sao, cấm tự gán Tứ Hóa (Hóa Lộc, Hóa Quyền, Hóa Khoa, Hóa Kỵ) hoặc Sao Lưu không có trong Bảng dữ kiện.",
+    "3. KỶ LUẬT PHÂN TẦNG TỨ HÓA & NHÃN CUNG KỲ HẠN:",
+    "   - Giữ NGUYÊN tiền tố 4 tầng Tứ Hóa đúng như Bảng dữ kiện: [Tứ Hóa Bản Mệnh], [Tứ Hóa Đại Hạn], [Tứ Hóa Lưu Niên ...], [Tự Hóa Can Cung ...]. Tuyệt đối không trộn lẫn tầng.",
+    "   - Khi nhắc cung có Lưu Tứ Hóa (hoặc Đại Hạn Tứ Hóa) tọa thủ hay đối cung xung chiếu, gọi đúng nhãn vai trò kỳ hạn từ Bảng dữ kiện (\"Cung Lưu <Tên Cung>\" đối với Lưu Niên, \"Cung Đại Hạn <Tên Cung>\" đối với Đại Hạn) kèm tên cung Bản Mệnh gốc trùng vào đó; TUYỆT ĐỐI CẤM lược bỏ chữ \"Lưu\".",
+    "   - Đọc trực tiếp tọa độ sao, sao tốt/sao xấu và vai trò Lưu/Đại Hạn từ mục [Tam Phương Tứ Chính & Điểm Xung Chiếu Của Kỳ Hạn (Tra Cứu Cố Định — Không Tự Nhẩm Địa Chi)], không tự nhẩm lại cung tam hợp hay đối cung.",
+    "   - Khối Tứ Hóa xác định của kỳ hạn là dữ kiện tham chiếu cho Phụ lục B2, KHÔNG đếm vào số từ chương và KHÔNG yêu cầu chép đủ 4 Hóa vào thân bài.",
+    "4. KHUNG V3 & ĐỘ DÀI KỲ HẠN (NEO NĂM ĐỘNG " + dyn.currentYear + "/" + dyn.nextYear + ", GIAI ĐOẠN " + dyn.horizonStartYear + "–" + dyn.horizonEndYear + "):",
+    "   - Thân bài nói đời sống trước; tên sao/cung không rải tràn trong đoạn văn xuôi. Thân bài mỗi năm dùng tối đa " + CAN_CU_NGAN_MAX_SENTENCES + " câu \"" + CAN_CU_NGAN_PREFIX + "\" nêu Hóa chi phối (Kỵ, hoặc Song Lộc/Song Kỵ khi có cờ xung hợp); 4 Hóa đầy đủ nằm ở Phụ lục B2.",
+    "   - Kỷ luật tỉ lệ: tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn chứa tên sao cho mỗi mục; các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình), mọi chi tiết sao/độ sáng/Hóa còn lại dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\") cuối mục (tối đa " + CAN_CU_MAX_WORDS + " từ/khối).",
+    "   - Độ dài mục tiêu thân bài: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
+    "   - Ngôi xưng duy nhất là \"đương số\", CẤM dùng \"bạn\" (trừ \"bạn bè\"). Câu mở đầu <= 25 từ, mở bằng kết luận (Đúng: \"Năm " + dyn.currentYear + " mở trục...\" | Sai: \"Xét về tổng quan năm " + dyn.currentYear + " thì...\").",
+    "   - Dùng \"sao tốt / sao xấu\"; độ sáng dùng 4 mức (" + BRIGHTNESS_4_LEVELS.join(" / ") + "); giữ Can Chi định danh cung (ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi \"Năm YYYY (tuổi âm)\", KHÔNG ghi can năm; không in thô nhãn [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...] ra văn xuôi; \"tự hóa\" chỉ dùng dạng chuẩn (<Sao> tự hóa <Hóa>, nêu cung).",
+    "   - Không gọi riêng lẻ Địa Không hoặc Địa Không + Thiên Không là \"Không Kiếp\" — \"Không Kiếp\" chỉ cặp Địa Không + Địa Kiếp.",
+    "5. " + clGuidance,
+    "6. KỶ LUẬT TRÍCH DẪN NGUỒN HỌC THUẬT (LỚP 1 & LỚP 3):",
+    "   - Khi sử dụng luận điểm từ [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU] hoặc nhắc tới Nghê Hải Hạ / Thiên Kỷ / cổ thư, gắn đúng mã [Nguồn: <ID>] đã nạp ngay cuối câu có viện dẫn hoặc trích dẫn đó; không tự bịa mã nguồn.",
+    "   - Khi bảng đối chiếu không rỗng, BẮT BUỘC toàn chương >= 1 thẻ [Nguồn: <ID>] hợp lệ; chỉ gắn khi khớp điều kiện lá số.",
+    "7. Tiếng Việt chuẩn mực (giữ \"căng độ\", \"kho lúa\", \"bảo thủ\", \"Canh Thìn\", \"Canh Dần\"); vào thẳng đề mục đánh số:",
+    "   1. Chủ Đề Kỳ Hạn (" + (isDahan ? "Xu Thế 10 Năm" : "Sự Kiện Trong Năm") + ")",
+    "   2. Điểm Thuận Lợi & Động Lực Đời Sống",
+    "   3. Điểm Cần Lưu Ý & Trục Xung Chiếu",
+    "   4. Khuyến Nghị Hành Động Cụ Thể",
+    "   Cuối mỗi mục kết bằng dòng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ) và tối đa 1 câu \"" + CAN_CU_NGAN_PREFIX + "\".",
+    "8. Cuối bài BẮT BUỘC ghi rõ dòng chữ: *Lưu ý: Nội dung tham khảo phục vụ nghiên cứu mệnh lý Tử Vi Đẩu Số.*",
+  ].join("\n");
 
   const excerpts = [
     ...(periodContext.knowledgeExcerpts.patterns.length > 0
-      ? ['[Cách cục nhận diện từ lá số]:', ...periodContext.knowledgeExcerpts.patterns.map((x) => `- ${x}`)]
+      ? ["[Cách cục nhận diện từ lá số]:", ...periodContext.knowledgeExcerpts.patterns.map((x) => "- " + x)]
       : []),
     ...(periodContext.knowledgeExcerpts.starPrinciples.length > 0
-      ? ['[Tính chất tinh diệu]:', ...periodContext.knowledgeExcerpts.starPrinciples.map((x) => `- ${x}`)]
+      ? ["[Tính chất tinh diệu]:", ...periodContext.knowledgeExcerpts.starPrinciples.map((x) => "- " + x)]
       : []),
     ...(periodContext.knowledgeExcerpts.fuqiAndSihua.length > 0
-      ? ['[Nguyên lý Tứ Hóa & Tinh hệ]:', ...periodContext.knowledgeExcerpts.fuqiAndSihua.map((x) => `- ${x}`)]
+      ? ["[Nguyên lý Tứ Hóa & Tinh hệ]:", ...periodContext.knowledgeExcerpts.fuqiAndSihua.map((x) => "- " + x)]
       : []),
-  ].join('\n');
+  ].join("\n");
 
   const kbBlock = formatKnowledgeInjectionBlock(knowledgeResult);
 
-  const prompt = `Hãy diễn giải kỳ hạn **${periodContext.periodTitleVi}** thuộc loại **${periodTypeLabel}** dựa tuyệt đối vào bảng dữ kiện xác định dưới đây:
-
-=== 1. BẢNG DỮ KIỆN KỲ HẠN XÁC ĐỊNH ===
-${periodContext.factTableMarkdown}
-
-=== 2. TRÍCH ĐOẠN TRI THỨC LIÊN QUAN ===
-${excerpts || 'Áp dụng nguyên lý Tam Phương Tứ Chính và Tứ Hóa kỳ hạn.'}
-
-=== 3. TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU ===
-${kbBlock}
-
-=== 4. TÓM TẮT LÁ SỐ BẢN MỆNH ===
-${chartSummary}
-
-Hãy trình bày bài luận giải tiếng Việt theo đúng 4 mục quy định và kết thúc bằng dòng lưu ý nội dung tham khảo.`;
+  const prompt = [
+    "Hãy diễn giải kỳ hạn **" + periodContext.periodTitleVi + "** thuộc loại **" + periodTypeLabel + "** dựa tuyệt đối vào bảng dữ kiện xác định dưới đây:",
+    "",
+    "=== 1. BẢNG DỮ KIỆN KỲ HẠN XÁC ĐỊNH ===",
+    periodContext.factTableMarkdown,
+    "",
+    "=== 2. TRÍCH ĐOẠN TRI THỨC LIÊN QUAN ===",
+    excerpts || "Áp dụng nguyên lý Tam Phương Tứ Chính và Tứ Hóa kỳ hạn.",
+    "",
+    "=== 3. TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU ===",
+    kbBlock,
+    "",
+    "=== 4. TÓM TẮT LÁ SỐ BẢN MỆNH ===",
+    chartSummary,
+    "",
+    "Hãy trình bày bài luận giải tiếng Việt theo đúng 4 mục quy định và kết thúc bằng dòng lưu ý nội dung tham khảo.",
+  ].join("\n");
 
   return { systemInstruction, prompt, knowledgeResult };
 }
@@ -519,25 +616,27 @@ export interface InterpretDossierSectionBody {
 }
 
 const DOSSIER_SECTION_MAX_WORDS: Record<string, number> = {
-  chapter_overview: 1150,
-  palaces_core: 1100,
-  palaces_family: 1100,
-  palaces_social_health: 1100,
-  period_current: 1300,
-  period_next: 1300,
-  horizon_5y: 1900,
-  horizon_10y: 1800,
+  quick_conclusion: DOSSIER_V3_WORD_BANDS.quick_conclusion.max,
+  chapter_overview: DOSSIER_V3_WORD_BANDS.chapter_1.max,
+  palaces_core: DOSSIER_V3_WORD_BANDS.chapter_2.max,
+  palaces_family: DOSSIER_V3_WORD_BANDS.chapter_3.max,
+  palaces_social_health: DOSSIER_V3_WORD_BANDS.chapter_4.max,
+  period_current: DOSSIER_V3_WORD_BANDS.chapter_5.max,
+  period_next: DOSSIER_V3_WORD_BANDS.chapter_6.max,
+  horizon_5y: DOSSIER_V3_WORD_BANDS.chapter_7.max,
+  horizon_10y: DOSSIER_V3_WORD_BANDS.chapter_8.max,
 };
 
 const DOSSIER_SECTION_MID_WORDS: Record<string, number> = {
-  chapter_overview: 1075,
-  palaces_core: 1050,
-  palaces_family: 1050,
-  palaces_social_health: 1050,
-  period_current: 1150,
-  period_next: 1150,
-  horizon_5y: 1800,
-  horizon_10y: 1700,
+  quick_conclusion: DOSSIER_V3_WORD_BANDS.quick_conclusion.mid,
+  chapter_overview: DOSSIER_V3_WORD_BANDS.chapter_1.mid,
+  palaces_core: DOSSIER_V3_WORD_BANDS.chapter_2.mid,
+  palaces_family: DOSSIER_V3_WORD_BANDS.chapter_3.mid,
+  palaces_social_health: DOSSIER_V3_WORD_BANDS.chapter_4.mid,
+  period_current: DOSSIER_V3_WORD_BANDS.chapter_5.mid,
+  period_next: DOSSIER_V3_WORD_BANDS.chapter_6.mid,
+  horizon_5y: DOSSIER_V3_WORD_BANDS.chapter_7.mid,
+  horizon_10y: DOSSIER_V3_WORD_BANDS.chapter_8.mid,
 };
 
 function computeProjectedWordsWithMap(
@@ -592,6 +691,47 @@ export function computeProjectedMidTotalWords(
     currentSectionId,
     DOSSIER_SECTION_MID_WORDS,
   );
+}
+
+export function assertProjectedWordComputations(): {
+  zeroDone: { max: number | undefined; mid: number | undefined };
+  fourDone: { max: number | undefined; mid: number | undefined };
+  eightDone: { max: number | undefined; mid: number | undefined };
+} {
+  const zeroMax = computeProjectedTotalWords(0, [], "quick_conclusion");
+  const zeroMid = computeProjectedMidTotalWords(0, [], "quick_conclusion");
+  if (zeroMax !== 6500 || zeroMid !== 5650) {
+    throw new Error("Projected 0-done mismatch: max=" + zeroMax + ", mid=" + zeroMid);
+  }
+
+  const fourIds = ["chapter_overview", "palaces_core", "palaces_family", "palaces_social_health"];
+  const fourMax = computeProjectedTotalWords(2800, fourIds, "period_current");
+  const fourMid = computeProjectedMidTotalWords(2800, fourIds, "period_current");
+  if (fourMax !== 5950 || fourMid !== 5500) {
+    throw new Error("Projected 4-done mismatch: max=" + fourMax + ", mid=" + fourMid);
+  }
+
+  const eightIds = [
+    "chapter_overview",
+    "palaces_core",
+    "palaces_family",
+    "palaces_social_health",
+    "period_current",
+    "period_next",
+    "horizon_5y",
+    "horizon_10y",
+  ];
+  const eightMax = computeProjectedTotalWords(5200, eightIds, "quick_conclusion");
+  const eightMid = computeProjectedMidTotalWords(5200, eightIds, "quick_conclusion");
+  if (eightMax !== 5650 || eightMid !== 5600) {
+    throw new Error("Projected 8-done mismatch: max=" + eightMax + ", mid=" + eightMid);
+  }
+
+  return {
+    zeroDone: { max: zeroMax, mid: zeroMid },
+    fourDone: { max: fourMax, mid: fourMid },
+    eightDone: { max: eightMax, mid: eightMid },
+  };
 }
 
 export function computeIsLastRemainingChapter(
@@ -775,94 +915,124 @@ export function buildStrictDossierSectionPrompt(
           .join("\n")
       : rawChartSummary;
   const knowledgeResult = retrieveKnowledgeForDossierSection(chart, sectionId);
+  const band = getDossierSectionWordBand(sectionId);
+  const dyn = getDossierDynamicYears();
+  const canCuRule = buildCanCuSyntaxRuleLine();
+  const clGuidance = buildCl00PromptGuidance();
 
   const isPalaceGroup =
-    sectionId === 'palaces_core' ||
-    sectionId === 'palaces_family' ||
-    sectionId === 'palaces_social_health';
-  const isHorizon5y = sectionId === 'horizon_5y';
-  const isHorizon10y = sectionId === 'horizon_10y';
+    sectionId === "palaces_core" ||
+    sectionId === "palaces_family" ||
+    sectionId === "palaces_social_health";
+  const isHorizon5y = sectionId === "horizon_5y";
+  const isHorizon10y = sectionId === "horizon_10y";
+  const isQuickConclusion = sectionId === "quick_conclusion";
 
   const familyGenderRule =
-    sectionId === 'palaces_family'
-      ? `\n   - Luận Phu Thê căn cứ trường Đương số: đương số nam thì không dùng khuôn diễn đạt dành cho nữ và ngược lại.`
-      : '';
+    sectionId === "palaces_family"
+      ? "\n   - Luận Phu Thê căn cứ trường Đương số: đương số nam thì không dùng khuôn diễn đạt dành cho nữ và ngược lại."
+      : "";
 
-  /*
-   * D-1 (BRIEF 1.9.0) — Ánh xạ P1–P9 trong buildStrictDossierSectionPrompt:
-   * - P1: Câu mở ≤ 30 từ, mỗi câu ≤ 60 từ, mỗi đoạn ≤ 120 từ (mục 5).
-   * - P2: Kết luận in đậm + nêu rõ "vì sao" (sao + cung) (mục 4 nhóm cung, mục 5).
-   * - P3: Chuẩn hóa thuật ngữ & ẩn nhãn thô ("sao tốt / sao xấu", 1 tên cách cục, tối đa 1 nhãn [Độ sáng]/chương, không in thô thẻ [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...]) (mục 3, mục 5).
-   * - P4: Chỉ giữ nhãn [Đại hạn ...] cho 2 kỳ hiện tại/kế tiếp (mục 4 nhóm cung).
-   * - P5: Định dạng gạch đầu dòng gọn (mỗi gạch ≤ 100 từ, ch.8 chỉ 1–2 gạch điểm riêng mỗi năm) (mục 4 ch.8, mục 5).
-   * - P6: Ch.8 chỉ viết 5 khối năm sau ch.7 (mục 4 ch.8).
-   * - P7: Ngôi xưng duy nhất là "đương số", CẤM dùng "bạn" (mục 5).
-   * - P8: Không thêm thông tin ngoài gốc (mục 1).
-   * - P9: Sàn độ dài mục tiêu theo chương (mục 4).
-   */
-  const sectionRules = isPalaceGroup
-    ? `4. ĐỊNH DẠNG & SÀN ĐỘ DÀI NHÓM 4 CUNG:
-   - Mỗi cung bắt buộc 1 tiêu đề \`### Cung <Tên Cung> (<Can Chi>)\` (kể cả ch.4) cho: ${(sectionCtx.palaceNamesVi ?? []).join(', ')}; tiêu đề (chỉ giữ nhãn [Đại hạn ...] cho 2 kỳ hiện tại/kế tiếp) sẽ được app chuẩn hóa hậu kiểm.
-   - Ngay dưới mỗi tiêu đề cung, viết kết luận in đậm đúng **1 dòng** (không ngắt dòng) ≤ 40 từ, **xuống dòng trống** rồi mới viết đoạn văn xuôi mở cung (nêu câu **vì sao**: sao + cung + cách cục); chia 2–3 đoạn (mỗi đoạn ≤ 120 từ, tổng mỗi cung ≤ 240 từ; giữ mục tiêu 150–250 từ MỖI cung, tổng chương **1.000–1.100 từ**).
-   - Phân tích Chính tinh + độ sáng (hoặc Vô chính diệu mượn đối cung), sao tốt/sao xấu, Tam Phương Tứ Chính, Tứ Hóa và lời khuyên thực tiễn. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh".
-   - Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp, viết thành câu thường, bỏ nhãn [Tứ Hóa Đại Hạn Kỳ…]; dòng Kỳ Đại Hạn hiện tại chỉ viết 1 lần ở đúng chương cung Đại Hạn hiện tại, dòng Kỳ Đại Hạn kế tiếp chỉ viết 1 lần ở đúng chương cung Đại Hạn kế tiếp, ch.1 không viết dòng Kỳ; các kỳ khác KHÔNG viết vào thân bài (đã có ở Phụ lục B.6). Mọi đoạn phi tinh của 12 cung BỎ hoàn toàn (đã có ở Phụ lục B); CẤM dùng thuật ngữ "Phi Tinh"/"phi tinh" trong văn xuôi.${familyGenderRule}`
-    : isHorizon5y
-      ? `4. QUY TẮC PHÂN TÍCH 5 NĂM (CH.7):
-   - Độ dài mục tiêu: **1.700–1.900 từ** (mỗi khối năm **150–210 từ**). Bố cục: \`### 1.\` Tổng quan → \`### 2.\` Nhịp từng năm (5 khối \`#### Năm YYYY\`) → \`### 3.\` Điểm rơi cơ hội/rủi ro → \`### 4.\` Chiến lược hành động; không mở đầu dẫn nhập và không lặp lại tên chương ở đầu bài. Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn" và cấm lặp nguyên văn câu mở khối năm; thay bằng 1 dòng Lưu ý ở đầu §2. Mục §3 và §4 mỗi mục tối thiểu 1 câu nêu rõ tên sao + tên cung.
-   - Chỉ trích Năm, Tuổi, Đại Hạn, Quan hệ ĐH–LN, Cung kích hoạt, Sao lưu và Cờ trong Ma Trận. Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — can năm tra ở Phụ lục B.1.
-   - Mỗi khối năm nêu đủ 4 Hóa, mỗi Hóa đúng 1 câu văn xuôi ngắn (≤ 40 từ, không chứa Hóa khác, không bảng liệt kê) theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A}, trùng bản mệnh {B} (xung Cung Lưu {C}, trùng {D})\`; cấm nhắc Hóa khác kể cả trong ngoặc "(trùng …)" (ngoặc chỉ nêu tên cung); viết 4 câu Hóa thành **2 đoạn** (mỗi đoạn 2 câu, cách nhau bằng dòng trống, mỗi đoạn ≤ 120 từ) và câu lý giải cuối khối (nếu có) viết thành đoạn riêng **không nhắc lại tên Hóa nào**; không chép dạng \`[trùng ...]\` trong Ma Trận, viết lại thành văn xuôi. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh". TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Lý giải **vì sao** tập trung ở §3/§4, mỗi khẳng định trong khối năm nêu tên sao + cung.
-   - Tuyệt đối không gắn thẻ Tứ Hóa chuyên đề đơn lẻ vào câu liệt kê danh sách 4 sao Tứ Hóa Đại Hạn.`
-      : isHorizon10y
-        ? `4. QUY TẮC PHÂN TÍCH 10 NĂM (CH.8):
-   - Độ dài mục tiêu: **1.600–1.800 từ** (mỗi khối năm **150–210 từ**). Câu mở đầu chương bắt buộc ≤ 30 từ (không nhồi can-chi/tuổi trong ngoặc hay mốc năm vào câu mở đầu). Không mở đầu dẫn nhập, không lặp lại tên chương ở đầu bài; trình bày đúng 5 mục: \`### 1. Tổng quan chuyển dịch và mốc chuyển Đại Hạn (2026–2035)\` → \`### 2. Nửa đầu thập kỷ (2026–2030) — xem ch.7\` → \`### 3. Nửa sau thập kỷ (2031–2035) — nhịp từng năm\` → \`### 4. Điểm rơi cơ hội và rủi ro nổi bật (2031–2035)\` → \`### 5. Chiến lược hành động cho đương số\`.
-   - 5 năm đầu đã phân tích ở ch.7: chỉ tóm tắt dẫn chiếu sang ch.7 kèm 1–2 gạch điểm riêng mỗi năm; **chỉ viết 5 khối năm sau ch.7** (ví dụ: từ năm hiện tại + 5 đến + 9). Cấm lặp câu "Lưu Niên đi qua cung chức năng phụ trợ của Đại Hạn".
-   - Tên cung LUÔN giữ can-chi (định danh cung, ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi "Năm YYYY (tuổi âm)", KHÔNG ghi can năm (Bính Ngọ, Đinh Mùi…) — can năm tra ở Phụ lục B.1. Chỉ trích dữ kiện có trong Ma Trận theo mẫu \`{Sao} Hóa {X} tại Cung Lưu {A}, trùng bản mệnh {B} (xung Cung Lưu {C}, trùng {D})\`; mỗi khối năm viết 4 câu Hóa thành **2 đoạn** (mỗi đoạn 2 câu, cách nhau bằng dòng trống, mỗi đoạn ≤ 120 từ) và câu lý giải thành đoạn riêng; không chép dạng \`[trùng ...]\` trong Ma Trận, viết lại thành văn xuôi. Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ "Lưu … (trùng …)", không viết tắt thành "cung Mệnh". TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm **"chưa vào Đại Hạn"** phải ghi rõ. Mỗi khối năm ở §3 BẮT BUỘC dùng tiêu đề \`#### Năm YYYY (X tuổi)\` và gạch duy nhất dạng \`- **Điểm đáng chú ý:** <tên sao> …\` để lý giải **vì sao** (mỗi khẳng định nêu tên sao + cung).`
-        : `4. ĐỊNH DẠNG & ĐỘ DÀI CHƯƠNG TỔNG QUAN (CH.1):
-   - Độ dài mục tiêu: **1.000–1.150 từ**. Nhãn Âm/Dương (ví dụ Âm Nam/Dương Nữ) chỉ **giải thích 1 lần ở ch.1 §1**, các mục/chương sau gọi thẳng tên không giải thích lại.
-   - Trình bày theo 4 đề mục Markdown:
-     ### 1. Bức Tranh Bản Mệnh & Thân Cư (Âm Dương · Chính Tinh)
-     - Không lặp lại Kim Tứ Cục / Mệnh Chủ / Thân Chủ (hay Thủy Nhị Cục / Mộc Tam Cục / Hỏa Lục Cục / Thổ Ngũ Cục) trong thân bài — các thông số này đã có ở trang đầu và Phụ lục A.4.
-     ### 2. Cách Cục Tiên Thiên & Trục Tam Phương Tứ Chính (Mệnh – Tài – Quan – Di)
-     ### 3. Dòng Chảy Tứ Hóa Bản Mệnh & Ngữ Cảnh Đại Hạn Hiện Tại
-     - KHÔNG viết dòng Kỳ Đại Hạn hiện tại (đủ 4 Hóa Đại Hạn) ở §3 hay bất kỳ đâu trong ch.1 — dòng Kỳ chỉ viết 1 lần ở đúng chương chứa cung Đại Hạn hiện tại.
-     ### 4. Trục Thế Mạnh Cốt Lõi & Nguyên Tắc Tu Dưỡng Dài Hạn`;
+  const coreGroupingNote =
+    sectionId === "palaces_core"
+      ? "\n   - Điền Trạch lồng trong mục Tài Bạch; không tách mục Cung Mệnh riêng ở chương này (Mệnh luận ở chương 1)."
+      : sectionId === "palaces_social_health"
+        ? "\n   - Huynh Đệ và Giao Hữu gộp chung mục quan hệ ngang hàng."
+        : "";
 
-  const systemInstruction = `Bạn là chuyên gia luận giải Tử Vi Đẩu Số theo hệ thống Thiên Kỷ (Nghê Hải Hạ) và Tử Vi Đẩu Số Toàn Thư.
-QUY TẮC RÀO CHỐNG BỊA & VĂN PHONG CHUẨN (BẮT BUỘC 100%):
-1. CHỈ luận giải dựa trên [DỮ KIỆN CHUYÊN BIỆT CỦA CHƯƠNG], [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU] và [TÓM TẮT LÁ SỐ BẢN MỆNH]; không thêm thông tin ngoài gốc (sao, độ sáng, Can Chi, năm, đời tư).
-2. CẤM bịa sao/cung/Tứ Hóa; 'Không Kiếp' chỉ cặp Địa Không + Địa Kiếp (không gọi riêng Địa Không hay Địa Không + Thiên Không).
-3. Phân tầng Tứ Hóa theo tiền tố dữ kiện, không trộn tầng; trong văn xuôi không in thô thẻ [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...]/[Bản mệnh Hóa ...]/(Bản mệnh Hóa ...) và CẤM dùng "Phi Tinh"/"phi tinh", "Cát tinh"/"cát tinh", "Sát tinh"/"sát tinh" hay "tự hóa" dạng trần (kể cả ch.1). "tự hóa" chỉ dùng dạng chuẩn (<Sao> tự hóa <Hóa>, nêu cung), lần đầu kèm "(Hóa X do can của chính cung này gây ra)", các lần sau viết gọn.
-${sectionRules}
-5. VĂN PHONG & THUẬT NGỮ (P1–P3, P7):
-   - Ngôi xưng duy nhất là **"đương số"**, CẤM dùng "bạn" (trừ "bạn bè"). Câu mở đầu chương ≤ 25 từ, mở bằng kết luận (Đúng: "Bản mệnh định hình..." | Sai: "Xét về tổng quan lá số thì..."). Mỗi câu ≤ 60 từ; mỗi đoạn ≤ 120 từ; mỗi gạch ≤ 100 từ; nêu rõ **vì sao** (sao + cung).
-   - CẤM dùng "Phi Tinh"/"phi tinh", "cát tinh", "sát tinh", "tự hóa" dạng trần và nhãn [Tự Hóa…]/[Bản mệnh Hóa …] trong văn xuôi (dùng "sao tốt / sao xấu"; "tự hóa" chỉ dùng dạng chuẩn <Sao> tự hóa <Hóa>); cách cục dùng **1 tên duy nhất** (bỏ phú + "[Thượng cách]"); mỗi sao tối đa 1 nhãn [Độ sáng]/chương; nhãn Âm/Dương giải thích 1 lần ở ch.1 §1.
-6. KỶ LUẬT TRÍCH DẪN NGUỒN HỌC THUẬT (LỚP 1 & LỚP 3):
-   - Khi viện dẫn [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU] / Nghê Hải Hạ / cổ thư, gắn đúng mã \`[Nguồn: <ID>]\` đã nạp ngay cuối câu có viện dẫn hoặc trích dẫn đó; không bịa ID hay khẩu quyết ngoài danh sách.
-   - Khi bảng đối chiếu không rỗng, BẮT BUỘC toàn chương ≥ 1 thẻ \`[Nguồn: <ID>]\` hợp lệ (ưu tiên mỗi cung có mục khớp); chỉ gắn khi khớp điều kiện (không gán Nữ mệnh cho Nam hay Hóa Kỵ xung Mệnh khi thiếu), nếu 0 mục khớp thì ghi rõ luận thuần túy từ dữ kiện tinh đẩu.
-7. Tiếng Việt chuẩn (không chữ Hán, giữ "căng độ", "kho lúa", "bảo thủ"; giữ trụ "Canh Thìn", "Canh Dần" — TUYỆT ĐỐI KHÔNG viết dạng thường hóa sai quy chuẩn hay gọi Địa Chi là "can"). Cuối bài BẮT BUỘC ghi: "*Lưu ý: Nội dung tham khảo phục vụ nghiên cứu mệnh lý Tử Vi Đẩu Số.*"`;
+  let sectionRules: string;
+  if (isPalaceGroup) {
+    sectionRules = [
+      "4. KHUNG V3 & ĐỘ DÀI NHÓM CUNG (" + sectionId + "):",
+      "   - Độ dài mục tiêu toàn chương: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
+      "   - Mỗi mục theo đề mục đánh số thứ tự tăng dần bắt đầu từ 1, dạng \"1. Cung <Tên Cung> (<Can Chi>): <Tóm ý đời sống>\", \"2. Cung <Tên Cung> (<Can Chi>): <Tóm ý đời sống>\" (không viết chữ N thay cho số thứ tự) cho các cung: " + (sectionCtx.palaceNamesVi ?? []).join(", ") + "." + coreGroupingNote,
+      "   - Thân bài nói đời sống trước; tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn, các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình). KHÔNG tự viết dòng " + CAN_CU_PREFIX + " (hệ thống tự dựng). " + canCuRule,
+      "   - Kết mỗi mục bằng đúng 1 dòng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ), nêu hành động cụ thể.",
+      "   - Khi cung trùng gốc trùng tên với cung bản mệnh khác (đặc biệt Mệnh), bắt buộc ghi đủ \"Lưu … (trùng …)\", không viết tắt thành \"cung Mệnh\".",
+      "   - Chỉ viết dòng Kỳ của kỳ hiện tại và kỳ kế tiếp, viết thành câu thường, bỏ nhãn [Tứ Hóa Đại Hạn Kỳ…]; dòng Kỳ Đại Hạn hiện tại chỉ viết 1 lần ở đúng chương cung Đại Hạn hiện tại, dòng Kỳ Đại Hạn kế tiếp chỉ viết 1 lần ở đúng chương cung Đại Hạn kế tiếp, ch.1 và Kết Luận Nhanh không viết dòng Kỳ; các kỳ khác KHÔNG viết vào thân bài (đã có ở Phụ lục). Mọi đoạn phi tinh của 12 cung BỎ hoàn toàn; CẤM dùng \"Phi Tinh\"/\"phi tinh\" trong văn xuôi." + familyGenderRule,
+    ].join("\n");
+  } else if (isHorizon5y) {
+    sectionRules = [
+      "4. KHUNG V3 GIAI ĐOẠN +2..+9 (CH.7: " + dyn.horizonStartYear + "–" + dyn.horizonEndYear + "):",
+      "   - Độ dài mục tiêu toàn chương: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
+      "   - Giai đoạn gồm các năm " + dyn.horizonStartYear + "–" + dyn.horizonEndYear + " (sau năm hiện tại " + dyn.currentYear + " và năm kế " + dyn.nextYear + "). Mốc chuyển Đại Hạn lấy đúng từ daXianTransitions trong dữ kiện; nếu không có chuyển hạn trong cửa sổ thì luận Đại Hạn đang chạy + định hướng Đại Hạn kế ngoài cửa sổ.",
+      "   - Đề mục đánh số: 1. Tổng quan chuyển dịch & mốc Đại Hạn -> 2. Nhịp từng nhóm năm (" + dyn.horizonStartYear + "–" + dyn.horizonEndYear + ") -> 3. Điểm rơi cơ hội & rủi ro -> 4. Khuyến nghị hành động.",
+      "   - Thân bài mỗi năm nói đời sống trước, dùng tối đa " + CAN_CU_NGAN_MAX_SENTENCES + " câu \"" + CAN_CU_NGAN_PREFIX + "\" nêu Hóa chi phối (Kỵ, hoặc Song Lộc/Song Kỵ khi có cờ xung hợp); KHÔNG yêu cầu chép đủ 4 câu Hóa vào thân bài (bảng 4 Hóa đầy đủ nằm ở Phụ lục B2).",
+      "   - Giữ Can Chi định danh cung (ví dụ Tài Bạch (Canh Tuất)); tiêu đề năm chỉ ghi \"Năm YYYY (tuổi âm)\", KHÔNG ghi can năm. TUYỆT ĐỐI CẤM tự tính nhẩm ngoài Ma Trận; năm \"chưa vào Đại Hạn\" phải ghi rõ. Kết mỗi mục lớn bằng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ).",
+      "   - Quy tắc Tứ Hóa: không gắn thẻ Tứ Hóa chuyên đề đơn lẻ vào câu liệt kê danh sách 4 sao Tứ Hóa Đại Hạn.",
+      "   - Trình bày thẳng vào mục 1, không lặp lại tên chương ở đầu bài.",
+    ].join("\n");
+  } else if (isHorizon10y) {
+    sectionRules = [
+      "4. KHUNG V3 CHECKLIST HÀNH ĐỘNG (CH.8: " + dyn.currentYear + "–" + dyn.horizonEndYear + "):",
+      "   - Độ dài mục tiêu toàn chương: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
+      "   - Tổng hợp việc nên làm và điều cần nhớ từ chương 1–7 theo các đề mục đánh số \"N. <Nhóm việc>: ...\".",
+      "   - Thân bài nói đời sống trước; mỗi mục có động từ hành vi + tân ngữ cụ thể, kết mục bằng dòng \"Khuyên:\" hoặc \"Tóm lại:\" (<= 40 từ) và dòng \"" + CAN_CU_PREFIX + "\" khi viện dẫn sao/cung. " + canCuRule,
+    ].join("\n");
+  } else if (isQuickConclusion) {
+    sectionRules = [
+      "4. KHUNG V3 KẾT LUẬN NHANH (QC):",
+      "   - Độ dài mục tiêu: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
+      "   - Tóm tắt đời sống cốt lõi từ các chương theo đề mục đánh số \"N. <Trọng tâm>: ...\"; kết mỗi mục bằng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ) và có thể kèm \"" + CAN_CU_PREFIX + "\" ngắn gọn. " + canCuRule,
+      "   - Mức cho phép dòng Kỳ: 0 — KHÔNG viết dòng Kỳ Đại Hạn trong Kết Luận Nhanh.",
+    ].join("\n");
+  } else {
+    sectionRules = [
+      "4. KHUNG V3 CHƯƠNG TỔNG QUAN MỆNH CỤC (CH.1):",
+      "   - Độ dài mục tiêu toàn chương: " + band.min + "–" + band.max + " từ (trọng tâm " + band.mid + " từ; tổng hồ sơ chuẩn " + DOSSIER_V3_TOTAL_MIN_WORDS + "–" + DOSSIER_V3_TOTAL_MAX_WORDS + " từ).",
+      "   - Nhãn Âm/Dương chỉ giải thích 1 lần ở mục 1; không lặp Ngũ Hành Cục / Mệnh Chủ / Thân Chủ trong thân bài.",
+      "   - Trình bày theo 4 đề mục đánh số:",
+      "     1. Cung Mệnh & Thân Cư: Nền Tảng Tính Cách Và Xu Hướng Đời Sống",
+      "     2. Trục Mệnh – Tài – Quan – Di: Cách Vận Hành Công Việc Và Tiền Bạc",
+      "     3. Trục Phúc Đức & Dòng Chảy Tứ Hóa Bản Mệnh",
+      "     4. Nguyên Tắc Giữ Nhịp Dài Hạn",
+      "   - Thân bài nói đời sống trước; KHÔNG tự viết dòng " + CAN_CU_PREFIX + " (hệ thống tự dựng); kết mỗi mục bằng \"Tóm lại:\" hoặc \"Khuyên:\" (<= 40 từ). " + canCuRule,
+      "   - KHÔNG viết dòng Kỳ Đại Hạn (đủ 4 Hóa Đại Hạn) ở bất kỳ đâu trong ch.1 — dòng Kỳ chỉ viết 1 lần ở đúng chương chứa cung Đại Hạn đó.",
+    ].join("\n");
+  }
+
+  const systemInstruction = [
+    "Bạn là chuyên gia luận giải Tử Vi Đẩu Số theo hệ thống Thiên Kỷ (Nghê Hải Hạ) và Tử Vi Đẩu Số Toàn Thư.",
+    "QUY TẮC RÀO CHỐNG BỊA & VĂN PHONG CHUẨN V3 (BẮT BUỘC 100%):",
+    "1. CHỈ luận giải dựa trên [DỮ KIỆN CHUYÊN BIỆT CỦA CHƯƠNG], [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU] và [TÓM TẮT LÁ SỐ BẢN MỆNH]; không thêm thông tin ngoài gốc (sao, độ sáng, Can Chi, năm, đời tư).",
+    "2. CẤM bịa sao/cung/Tứ Hóa; \"Không Kiếp\" chỉ cặp Địa Không + Địa Kiếp (không gọi riêng Địa Không hay Địa Không + Thiên Không).",
+    "3. Phân tầng Tứ Hóa theo tiền tố dữ kiện, không trộn tầng; trong văn xuôi không in thô thẻ [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...]/[Bản mệnh Hóa ...]/(Bản mệnh Hóa ...) và CẤM dùng \"Phi Tinh\"/\"phi tinh\", \"Cát tinh\"/\"cát tinh\", \"Sát tinh\"/\"sát tinh\" hay \"tự hóa\" dạng trần (kể cả ch.1). \"tự hóa\" chỉ dùng dạng chuẩn (<Sao> tự hóa <Hóa>, nêu cung), lần đầu kèm \"(Hóa X do can của chính cung này gây ra)\", các lần sau viết gọn.",
+    sectionRules,
+    "5. VĂN PHONG & THUẬT NGỮ V3:",
+    "   - Ngôi xưng duy nhất là \"đương số\", CẤM dùng \"bạn\" (trừ \"bạn bè\"). Câu mở đầu chương <= 25 từ, mở bằng kết luận. Thân bài nói đời sống trước; tên sao/cung dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\" với khối năm).",
+    "   - Kỷ luật tỉ lệ: tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn chứa tên sao cho mỗi mục; các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình), chi tiết sao/độ sáng/Hóa dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\" với khối năm) cuối mục (tối đa " + CAN_CU_MAX_WORDS + " từ/khối).",
+    "   - Dùng \"sao tốt / sao xấu\"; độ sáng dùng chuẩn 4 mức (" + BRIGHTNESS_4_LEVELS.join(" / ") + "); cách cục dùng 1 tên duy nhất.",
+    "6. " + clGuidance,
+    "7. KỶ LUẬT TRÍCH DẪN NGUỒN HỌC THUẬT (LỚP 1 & LỚP 3):",
+    "   - Khi viện dẫn [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU] / Nghê Hải Hạ / cổ thư, gắn đúng mã [Nguồn: <ID>] đã nạp ngay cuối câu có viện dẫn hoặc trích dẫn đó; không bịa ID hay khẩu quyết ngoài danh sách.",
+    "   - Khi bảng đối chiếu không rỗng, BẮT BUỘC toàn chương >= 1 thẻ [Nguồn: <ID>] hợp lệ; chỉ gắn khi khớp điều kiện lá số.",
+    "8. Tiếng Việt chuẩn (giữ \"căng độ\", \"kho lúa\", \"bảo thủ\"; giữ trụ \"Canh Thìn\", \"Canh Dần\" — TUYỆT ĐỐI KHÔNG viết dạng thường hóa sai quy chuẩn hay gọi Địa Chi là \"can\"). Cuối bài BẮT BUỘC ghi: *Lưu ý: Nội dung tham khảo phục vụ nghiên cứu mệnh lý Tử Vi Đẩu Số.*",
+  ].join("\n");
 
   const kbBlock = formatKnowledgeInjectionBlock(knowledgeResult);
 
-  const prompt = `Hãy viết chuyên sâu phần **${sectionCtx.titleVi}** cho lá số sau, tuân thủ tuyệt đối bảng dữ kiện xác định và sàn độ dài đã quy định:
-
-=== 1. DỮ KIỆN CHUYÊN BIỆT CỦA CHƯƠNG (${sectionId}) ===
-${sectionCtx.factSheetMarkdown}
-
-=== 2. TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU ===
-${kbBlock}
-
-=== 3. TÓM TẮT TOÀN LÁ SỐ BẢN MỆNH ===
-${chartSummary}
-
-Hãy triển khai bài luận giải đầy đủ, đúng đề mục, chuẩn xác tinh đẩu và kết thúc bằng dòng lưu ý tham khảo.`;
+  const prompt = [
+    "Hãy viết chuyên sâu phần **" + sectionCtx.titleVi + "** cho lá số sau, tuân thủ tuyệt đối bảng dữ kiện xác định và dải từ v3 (" + band.min + "–" + band.max + " từ, trọng tâm " + band.mid + " từ):",
+    "",
+    "=== 1. DỮ KIỆN CHUYÊN BIỆT CỦA CHƯƠNG (" + sectionId + ") ===",
+    sectionCtx.factSheetMarkdown,
+    "",
+    "=== 2. TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU ===",
+    kbBlock,
+    "",
+    "=== 3. TÓM TẮT TOÀN LÁ SỐ BẢN MỆNH ===",
+    chartSummary,
+    "",
+    "Hãy triển khai bài luận giải đời sống trước, KHÔNG tự viết dòng " + CAN_CU_PREFIX + " (hệ thống tự dựng) và kết thúc bằng dòng lưu ý tham khảo.",
+  ].join("\n");
 
   return {
     systemInstruction,
     prompt,
     titleVi: sectionCtx.titleVi,
     knowledgeResult,
-    expectedMinWords: sectionCtx.expectedMinWords,
-    expectedMaxWords: sectionCtx.expectedMaxWords,
+    expectedMinWords: band.min,
+    expectedMaxWords: band.max,
   };
 }
 
@@ -1400,8 +1570,17 @@ export function registerApiRoutes(
     }
 
     const periodSectionId = resolvePeriodSectionId(periodContext);
-    const periodExpectedMinWords = 1000;
-    const periodExpectedMaxWords = 1300;
+    const isLiunianPeriod = periodContext.mode === 'liunian';
+    const dynYears = getDossierDynamicYears();
+    const isNextYearPeriod =
+      isLiunianPeriod &&
+      (periodContext.periodId === 'liunian_' + dynYears.nextYear ||
+        periodContext.cacheKey?.endsWith('__liunian_' + dynYears.nextYear));
+    const periodBand = isNextYearPeriod
+      ? DOSSIER_V3_WORD_BANDS.chapter_6
+      : DOSSIER_V3_WORD_BANDS.chapter_5;
+    const periodExpectedMinWords = isLiunianPeriod ? periodBand.min : 1000;
+    const periodExpectedMaxWords = isLiunianPeriod ? periodBand.max : 1300;
     const projectedTotalWords = computeProjectedTotalWords(
       completedChapterWords,
       completedSectionIds,
@@ -1541,7 +1720,7 @@ export function registerApiRoutes(
               });
             }
           },
-          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex }) => {
+          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured }) => {
             let attemptText = '';
             let attemptInterrupted = false;
             let attemptMeta = finalMeta;
@@ -1550,6 +1729,17 @@ export function registerApiRoutes(
                 prompt: attemptPrompt,
                 systemInstruction,
                 signal: abortController.signal,
+                ...(structured
+                  ? {
+                      responseSchema: structured.responseSchema,
+                      responseMimeType: structured.responseMimeType,
+                      temperature: structured.temperature,
+                      maxContinuations: structured.maxContinuations,
+                      preferredModel: structured.model,
+                      disableFallback: true,
+                      primaryBudgetMs: 120_000,
+                    }
+                  : {}),
                 onMeta: (m) => {
                   attemptMeta = m;
                 },
@@ -1613,13 +1803,38 @@ export function registerApiRoutes(
           }
         }
 
-        if (retryResult.retryCount > 0 || retryResult.deterministicRepairs.length > 0 || (retryResult.expansionRejections?.length ?? 0) > 0) {
+        const hasPostGateActivity =
+          (retryResult.phaseCallCounts?.ratio ?? 0) > 0 ||
+          (retryResult.phaseCallCounts?.proxy ?? 0) > 0 ||
+          (retryResult.ratioAppliedCount ?? 0) > 0 ||
+          (retryResult.ratioRejections?.length ?? 0) > 0 ||
+          (retryResult.ratioTargetCountsPerTurn?.length ?? 0) > 0 ||
+          (retryResult.proxyFailedBefore ?? 0) > 0 ||
+          (retryResult.proxyFailedAfter ?? 0) > 0 ||
+          (retryResult.bandUnderMinWords ?? 0) > 0;
+        if (
+          retryResult.retryCount > 0 ||
+          retryResult.deterministicRepairs.length > 0 ||
+          (retryResult.expansionRejections?.length ?? 0) > 0 ||
+          hasPostGateActivity
+        ) {
           console.log(
             `[interpret-period] Retry summary (${sectionLogLabel}):`,
             JSON.stringify({
               retryCount: retryResult.retryCount,
+              llmCallCount: retryResult.llmCallCount,
               retryReasons: retryResult.retryReasons,
               wordCounts: retryResult.wordCounts,
+              ...(retryResult.phaseCallCounts ? { phaseCallCounts: retryResult.phaseCallCounts } : {}),
+              ...(retryResult.ratioAppliedCount !== undefined ? { ratioAppliedCount: retryResult.ratioAppliedCount } : {}),
+              ...(retryResult.ratioRejections?.length ? { ratioRejections: retryResult.ratioRejections } : {}),
+              ...(retryResult.ratioTargetCountsPerTurn?.length ? { ratioTargetCountsPerTurn: retryResult.ratioTargetCountsPerTurn } : {}),
+              ...(retryResult.proxyFailedBefore !== undefined ? { proxyFailedBefore: retryResult.proxyFailedBefore } : {}),
+              ...(retryResult.proxyFailedAfter !== undefined ? { proxyFailedAfter: retryResult.proxyFailedAfter } : {}),
+              ...(retryResult.proxyRejections?.length ? { proxyRejections: retryResult.proxyRejections } : {}),
+              ...(retryResult.ratioFeasibleFloorWords !== undefined ? { ratioFeasibleFloorWords: retryResult.ratioFeasibleFloorWords } : {}),
+              ...(retryResult.bandUnderMinWords !== undefined ? { bandUnderMinWords: retryResult.bandUnderMinWords } : {}),
+              ...(retryResult.bandUnderMinReason !== undefined ? { bandUnderMinReason: retryResult.bandUnderMinReason } : {}),
               ...(retryResult.expansionRejections?.length ? { expansionRejections: retryResult.expansionRejections } : {}),
               deterministicRepairsCount: retryResult.deterministicRepairs.length,
             }),
@@ -1867,7 +2082,7 @@ export function registerApiRoutes(
               });
             }
           },
-          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex }) => {
+          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured }) => {
             let attemptText = '';
             let attemptInterrupted = false;
             let attemptMeta = finalMeta;
@@ -1876,6 +2091,17 @@ export function registerApiRoutes(
                 prompt: attemptPrompt,
                 systemInstruction,
                 signal: abortController.signal,
+                ...(structured
+                  ? {
+                      responseSchema: structured.responseSchema,
+                      responseMimeType: structured.responseMimeType,
+                      temperature: structured.temperature,
+                      maxContinuations: structured.maxContinuations,
+                      preferredModel: structured.model,
+                      disableFallback: true,
+                      primaryBudgetMs: 120_000,
+                    }
+                  : {}),
                 onMeta: (m) => {
                   attemptMeta = m;
                 },
@@ -1943,17 +2169,42 @@ export function registerApiRoutes(
           .map((f) => f.code);
         const finalCriticalCodes = criticalFlags.map((f) => f.code);
 
-        if (retryResult.retryCount > 0 || retryResult.deterministicRepairs.length > 0 || (retryResult.expansionRejections?.length ?? 0) > 0) {
+        const hasSectionPostGateActivity =
+          (retryResult.phaseCallCounts?.ratio ?? 0) > 0 ||
+          (retryResult.phaseCallCounts?.proxy ?? 0) > 0 ||
+          (retryResult.ratioAppliedCount ?? 0) > 0 ||
+          (retryResult.ratioRejections?.length ?? 0) > 0 ||
+          (retryResult.ratioTargetCountsPerTurn?.length ?? 0) > 0 ||
+          (retryResult.proxyFailedBefore ?? 0) > 0 ||
+          (retryResult.proxyFailedAfter ?? 0) > 0 ||
+          (retryResult.bandUnderMinWords ?? 0) > 0;
+        if (
+          retryResult.retryCount > 0 ||
+          retryResult.deterministicRepairs.length > 0 ||
+          (retryResult.expansionRejections?.length ?? 0) > 0 ||
+          hasSectionPostGateActivity
+        ) {
           console.log(
             `[interpret-dossier-section] Retry summary (${validated.sectionId}):`,
             JSON.stringify({
               sectionId: validated.sectionId,
               chapterMode,
               retryCount: retryResult.retryCount,
+              llmCallCount: retryResult.llmCallCount,
               retryReasons: retryResult.retryReasons,
               initialCriticalCodes,
               finalCriticalCodes,
               wordCounts: retryResult.wordCounts,
+              ...(retryResult.phaseCallCounts ? { phaseCallCounts: retryResult.phaseCallCounts } : {}),
+              ...(retryResult.ratioAppliedCount !== undefined ? { ratioAppliedCount: retryResult.ratioAppliedCount } : {}),
+              ...(retryResult.ratioRejections?.length ? { ratioRejections: retryResult.ratioRejections } : {}),
+              ...(retryResult.ratioTargetCountsPerTurn?.length ? { ratioTargetCountsPerTurn: retryResult.ratioTargetCountsPerTurn } : {}),
+              ...(retryResult.proxyFailedBefore !== undefined ? { proxyFailedBefore: retryResult.proxyFailedBefore } : {}),
+              ...(retryResult.proxyFailedAfter !== undefined ? { proxyFailedAfter: retryResult.proxyFailedAfter } : {}),
+              ...(retryResult.proxyRejections?.length ? { proxyRejections: retryResult.proxyRejections } : {}),
+              ...(retryResult.ratioFeasibleFloorWords !== undefined ? { ratioFeasibleFloorWords: retryResult.ratioFeasibleFloorWords } : {}),
+              ...(retryResult.bandUnderMinWords !== undefined ? { bandUnderMinWords: retryResult.bandUnderMinWords } : {}),
+              ...(retryResult.bandUnderMinReason !== undefined ? { bandUnderMinReason: retryResult.bandUnderMinReason } : {}),
               ...(retryResult.expansionRejections?.length ? { expansionRejections: retryResult.expansionRejections } : {}),
               deterministicRepairsCount: retryResult.deterministicRepairs.length,
               at: new Date().toISOString(),
@@ -2155,6 +2406,7 @@ export function registerApiRoutes(
       });
 
       logAuditSectionCriticalFlags(resolvedSectionId ?? pCtx.periodId ?? 'period', 'period', audit);
+
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         auditFlags: audit.auditFlags,
@@ -2187,6 +2439,7 @@ export function registerApiRoutes(
       });
 
       logAuditSectionCriticalFlags(body.sectionId, 'period', audit);
+
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         auditFlags: audit.auditFlags,
@@ -2234,6 +2487,233 @@ export function registerApiRoutes(
       reauditedForVersion: APP_VERSION,
       reauditedAt: Date.now(),
     });
+  });
+
+  // POST /api/interpret-dossier-summary — Sinh QC (350-450 từ) hoặc Checklist Ch.8 (300-500 từ) từ các chương nguồn
+  app.post('/api/interpret-dossier-summary', async (req, res) => {
+    if (!enforceAiRateLimit(req, res, 'chapter', limiter)) return;
+    const validated = validateDossierSummaryInput(
+      req.body as DossierSummaryRequestBody | undefined,
+    );
+    if (!validated.ok) {
+      res.status(validated.status).json({
+        error: validated.error,
+        message: validated.message,
+        ...(validated.missingChapterIds
+          ? { missingChapterIds: validated.missingChapterIds }
+          : {}),
+        ...(validated.missingFields
+          ? { missingFields: validated.missingFields }
+          : {}),
+      });
+      return;
+    }
+
+    const { systemInstruction, prompt } = buildDossierSummaryPrompt({
+      chart: validated.chart,
+      chapters: validated.chapters,
+      kind: validated.kind,
+    });
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    let accumulatedText = '';
+    let interruptedInfo = null as {
+      reason?: string;
+      errorCategory?: string;
+    } | null;
+
+    try {
+      await keyPoolManager.executeStream({
+        prompt,
+        systemInstruction,
+        signal: abortController.signal,
+        onChunk: (text) => {
+          const safeChunk = sanitizeLayer3AOnly(text);
+          if (safeChunk) {
+            accumulatedText += safeChunk;
+          }
+        },
+        onInterrupted: (ev) => {
+          interruptedInfo = {
+            reason: ev.reason,
+            errorCategory: ev.errorCategory,
+          };
+        },
+      });
+
+      if (interruptedInfo || !accumulatedText.trim()) {
+        res.status(503).json({
+          error: 'SUMMARY_GENERATION_INTERRUPTED',
+          message:
+            interruptedInfo?.reason ||
+            'Không nhận được nội dung tổng hợp từ mô hình AI.',
+          ...(interruptedInfo?.errorCategory
+            ? { errorCategory: interruptedInfo.errorCategory }
+            : {}),
+        });
+        return;
+      }
+
+      const sourceHash = computeDossierSourceHash(validated.chapters);
+      const { text: normalizedText, audit, metrics: summaryMetrics } = await convergeDossierSummaryBand({
+        initialText: accumulatedText,
+        chapters: validated.chapters,
+        kind: validated.kind,
+        systemInstruction,
+        normalizeBody: normalizeChapterBody,
+        generateRewrite: async (rewritePrompt, sysInst, opts) => {
+          if (abortController.signal.aborted) return null;
+          let rewriteAcc = '';
+          let rewriteInterrupted = false;
+          let rewriteModelUsed: string | null = null;
+          try {
+            const rewriteMeta = await keyPoolManager.executeStream({
+              prompt: rewritePrompt,
+              systemInstruction: sysInst,
+              signal: abortController.signal,
+              ...(opts?.structured
+                ? {
+                    responseSchema: opts.structured.responseSchema,
+                    responseMimeType: opts.structured.responseMimeType,
+                    temperature: opts.structured.temperature,
+                    maxContinuations: opts.structured.maxContinuations,
+                    preferredModel: opts.structured.model,
+                    disableFallback: true,
+                    primaryBudgetMs: 120_000,
+                  }
+                : {}),
+              onChunk: (chunkText) => {
+                const safe = sanitizeLayer3AOnly(chunkText);
+                if (safe) rewriteAcc += safe;
+              },
+              onInterrupted: () => {
+                rewriteInterrupted = true;
+              },
+            });
+            rewriteModelUsed = rewriteMeta?.modelUsed ?? null;
+          } catch {
+            return null;
+          }
+          if (rewriteInterrupted || !rewriteAcc.trim()) return null;
+          return { text: rewriteAcc, modelUsed: rewriteModelUsed };
+        },
+      });
+
+      console.log(
+        `[interpret-dossier-summary] Summary (${validated.kind}):`,
+        JSON.stringify({
+          kind: validated.kind,
+          wordCount: audit.wordCount,
+          starPalaceSentenceWordRatio: audit.starPalaceSentenceWordRatio,
+          clarityIssueCount: audit.clarityIssueCount,
+          r03Violations: audit.r03Violations ?? 0,
+          kyViolations: audit.kyViolations,
+          vagueConclusionCount: audit.vagueConclusionCount ?? 0,
+          ...(summaryMetrics ? {
+            proxyFailedBefore: summaryMetrics.proxyFailedBefore,
+            proxyFailedAfter: summaryMetrics.proxyFailedAfter,
+            phaseCallCounts: summaryMetrics.phaseCallCounts,
+            conclusionReuse: (summaryMetrics.conclusionReuse ?? []).map(
+              (t) => t.sourceChapterId + '->' + t.kind,
+            ),
+            clRewriteAudit: summaryMetrics.clRewriteAudit ?? [],
+            clOverflowTargetCount: summaryMetrics.clOverflowTargetCount ?? 0,
+          } : {}),
+          passed: audit.passed,
+        }),
+      );
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        text: normalizedText,
+        sourceHash,
+        audit,
+      });
+    } catch (err) {
+      if (res.writableEnded) return;
+      const payload = buildStructuredStreamErrorPayload(err);
+      res.status(payload.httpStatus).json({
+        error: payload.error,
+        errorCategory: payload.errorCategory,
+        minRemainingCooldownSec: payload.minRemainingCooldownSec,
+        message: payload.message,
+      });
+    }
+  });
+
+  // POST /api/dossier-appendix — Sinh Phụ lục kỹ thuật B1–B4 theo yêu cầu (không gọi LLM, không cần PIN)
+  app.post('/api/dossier-appendix', (req, res) => {
+    const body = req.body as {
+      chart?: ZiweiChart;
+      chapterTexts?: unknown;
+      referenceYear?: unknown;
+    } | undefined;
+
+    if (
+      !body ||
+      !body.chart ||
+      !Array.isArray(body.chart.palaces) ||
+      body.chart.palaces.length !== 12 ||
+      !body.chart.lunarInfo
+    ) {
+      res.status(400).json({
+        error: 'INVALID_INPUT',
+        message: 'Thiếu dữ liệu lá số Tử Vi 12 cung hợp lệ.',
+      });
+      return;
+    }
+
+    const rawTexts: string | string[] =
+      typeof body.chapterTexts === 'string'
+        ? body.chapterTexts
+        : Array.isArray(body.chapterTexts)
+          ? body.chapterTexts.filter((t): t is string => typeof t === 'string')
+          : [];
+
+    const refYear =
+      typeof body.referenceYear === 'number' && Number.isInteger(body.referenceYear)
+        ? body.referenceYear
+        : undefined;
+
+    const b1 = buildAppendixB1(body.chart);
+    const b2 = buildAppendixB2(body.chart, refYear);
+    const examples = buildAppendixB3Examples(body.chart);
+    const ids = collectAppendixB4Ids(rawTexts);
+
+    const kbSnapshot = getKnowledgeBaseSnapshot();
+    const items: AppendixB4Item[] = [];
+    const missingIds: string[] = [];
+    for (const id of ids) {
+      const entry = kbSnapshot.indices.byId.get(id);
+      if (entry) {
+        items.push({ id, sourceRef: entry.sourceRef });
+      } else {
+        missingIds.push(id);
+      }
+    }
+
+    const payload: DossierAppendixPayload = {
+      b1,
+      b2,
+      b3: {
+        template: B3_TERMINOLOGY_TEMPLATE,
+        examples,
+      },
+      b4: {
+        ids,
+        items,
+        missingIds,
+      },
+    };
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(payload);
   });
 
   // POST /api/interpret-chat — Chat Hỏi Đáp Chuyên Sâu (Stateless server, ghim dữ kiện lá số)
@@ -2511,7 +2991,8 @@ export function registerApiRoutes(
             outputChars: accumulatedText.length,
           }),
         );
-        res.setHeader('Cache-Control', 'no-store');
+
+      res.setHeader('Cache-Control', 'no-store');
         res.status(200).json({
           suggestions: gated.suggestions,
           retryCount,

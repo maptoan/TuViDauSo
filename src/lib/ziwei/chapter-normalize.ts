@@ -470,7 +470,7 @@ export const PALACE_TO_CHAPTER: Record<string, number> = {
   "Thiên Di": 2,
   "Phu Thê": 3,
   "Tử Nữ": 3,
-  "Điền Trạch": 3,
+  "Điền Trạch": 2,
   "Phúc Đức": 3,
   "Phụ Mẫu": 4,
   "Huynh Đệ": 4,
@@ -479,8 +479,9 @@ export const PALACE_TO_CHAPTER: Record<string, number> = {
 };
 
 export const SECTION_EXPECTED_PALACES: Record<string, readonly string[]> = {
-  palaces_core: ["Mệnh Cung", "Mệnh", "Quan Lộc", "Tài Bạch", "Thiên Di"],
-  palaces_family: ["Phu Thê", "Tử Nữ", "Điền Trạch", "Phúc Đức"],
+  chapter_overview: ["Mệnh Cung"],
+  palaces_core: ["Quan Lộc", "Tài Bạch", "Điền Trạch", "Thiên Di"],
+  palaces_family: ["Phu Thê", "Tử Nữ", "Phúc Đức"],
   palaces_social_health: ["Phụ Mẫu", "Huynh Đệ", "Giao Hữu", "Tật Ách"],
 };
 
@@ -887,6 +888,21 @@ export function normalizeTerminologyR05(text: string): string {
     }
     return isAtSentenceStart(beforeBarePhiTinh, offset) ? capitalizeFirstVi(verb) : verb;
   });
+  // B6-fix12h17: bare "phi tinh" leftovers ("hệ thống phi tinh",
+  // "chiều hướng phi tinh") are still R-05 violations; map to "sao lưu"
+  // after the structured phi-tinh rewrites above (live16 An palaces_core).
+  {
+    // B6-fix12h21: protect bracketed tags ("[Phi Tinh Can ...]") and
+    // "thị phi tinh thần" (R-05 measure already excludes the thị prefix).
+    const beforeBareLeftover = out;
+    out = beforeBareLeftover.replace(
+      /(?<!thị\s+)(?<!\p{L})phi tinh(?!\p{L})/giu,
+      (match, offset: number) => {
+        if (isOffsetInsideBrackets(beforeBareLeftover, offset)) return match;
+        return isAtSentenceStart(beforeBareLeftover, offset) ? "Sao lưu" : "sao lưu";
+      },
+    );
+  }
   return out;
 }
 
@@ -1216,6 +1232,25 @@ function processSingleYearBlock(block: string): string {
 /**
  * T1: Chuẩn hoá khối `#### Năm YYYY` trong `horizon_5y`.
  */
+function normalizeHorizonSectionHeadings(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  for (const raw of lines) {
+    const tr = raw.trim();
+    const yearMatch = tr.match(/^(#{2,4}\s*Năm\s+\d{4}(?:\s*\([^)]+\))?)\s*[:–—-]?\s+([A-ZÀ-ỸĐ].+)$/u);
+    if (yearMatch) {
+      out.push(yearMatch[1].trim(), yearMatch[2].trim());
+      continue;
+    }
+    const secMatch = tr.match(/^((?:#{2,4}\s*)?\d+\.\s*(?:Toàn cảnh|Tổng quan|Bức tranh|Xu thế|Mốc chuyển|Chuyển đại hạn|Đại hạn|Các năm|Năm trọng điểm|Tác động|Cơ hội|Rủi ro|Khuyến nghị|Kết luận|Định hướng)[^:\n]{0,80}?)\s*[:–—]\s+(.+)$/iu);
+    if (secMatch) {
+      out.push(secMatch[1].trim(), secMatch[2].trim());
+      continue;
+    }
+    out.push(raw);
+  }
+  return out.join("\n");
+}
 function normalizeHorizon5yYearBlocks(text: string): string {
   const blockRe = /^#### Năm \d{4}\b[\s\S]*?(?=^#### |^### |(?![\s\S]))/gm;
   return text.replace(blockRe, (block) => processSingleYearBlock(block));
@@ -1282,6 +1317,13 @@ function splitProseIntoSentencesR02(paragraph: string): string[] {
   }
   const merged: string[] = [];
   for (const piece of sentences) {
+    // B6-fix12h11: a bare conclusion marker piece ("Khuyên:" split at the
+    // colon) must stay glued to the following piece; otherwise paragraph
+    // chunking can strand the marker at a chunk end (smoke19 QC item 2).
+    if (merged.length > 0 && /^(?:Khuyên|Tóm lại|Căn cứ|Căn cứ ngắn):$/iu.test(merged[merged.length - 1])) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${piece}`.trim();
+      continue;
+    }
     const tagMatch = piece.match(/^(\[Nguồn:[^\]]*\](?:[.!?…]*)?)(?:\s+(.*))?$/iu);
     if (tagMatch && merged.length > 0) {
       merged[merged.length - 1] = `${merged[merged.length - 1]} ${tagMatch[1]}`.trim();
@@ -1318,6 +1360,16 @@ function splitSingleLongParagraph(
     const s = sents[i];
     const sw = countWordsSimple(s);
     const hasCitation = /\[Nguồn:/iu.test(s);
+
+    // B6-fix12h19: conclusion/Căn cứ marker sentences always start a new
+    // chunk line; joining them onto the previous line inflates the R-03
+    // conclusion-line word count (live18 An QC Tóm lại+Khuyên 49w).
+    if (cur.length > 0 && /^(?:[-*]\s*)?(?:Tóm lại|Khuyên|Căn cứ|Căn cứ ngắn):/iu.test(s.trim())) {
+      chunks.push(cur);
+      cur = [s];
+      curWords = sw;
+      continue;
+    }
 
     if (cur.length === 0) {
       cur.push(s);
@@ -1707,6 +1759,7 @@ export function normalizeChapterBody(
 ): string {
   if (!text) return text;
   let result = text;
+  result = result.replace(/\[\[\/?MỤC\s+\d+\]\]/giu, "");
   const isPalaceGroup = isPalaceGroupMode(options);
 
   if (isPalaceGroup && options?.chart) {
@@ -1723,6 +1776,9 @@ export function normalizeChapterBody(
     result = repairDaXianKyLabels(result, options.chart);
   }
 
+  if (options?.sectionId === "horizon_5y" || options?.sectionId === "horizon_10y") {
+    result = normalizeHorizonSectionHeadings(result);
+  }
   if (options?.sectionId === "horizon_5y") {
     result = normalizeHorizon5yYearBlocks(result);
   }

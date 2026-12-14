@@ -37,6 +37,7 @@ import {
   buildMultiYearMatrixTableHtml,
   buildPeriodCacheKeyForYear,
   classifyDossierFailure,
+  checkDossierExportAllowed,
   collectCriticalChaptersForExport,
   createBestPartialSnapshot,
   formatDossierSourceBadge,
@@ -51,11 +52,26 @@ import {
   runDossierSequentialWithDualFuse,
   saveDossierSectionToCache,
   setSharedDossierGenerating,
+  DOSSIER_TEMPLATE_VERSION_V3,
+  QC_SOURCE_CHAPTER_IDS,
+  CHECKLIST_SOURCE_CHAPTER_IDS,
+  computeDossierSourceHash,
+  classifyDossierRecord,
+  getDossierRecordKindLabel,
+  isQuickConclusionStale,
+  canGenerateQuickConclusion,
+  canGenerateChecklistChapter8,
+  getChapterTitleForRecordKind,
+  saveDossierQuickConclusionToCache,
+  type DossierRecordKind,
+  type StoredQuickConclusionState,
+  type DossierAppendixPayload,
   shouldAutoReauditChapter,
   simpleMarkdownToHtml,
   injectFirstTuHoaGlossaryAcrossChapters,
   stripInternalExportMetaLines,
 } from '../lib/dossier-chat-ui';
+import { renderAppendixMarkdown } from "../lib/dossier-v3/appendix-render";
 import {
   enforceCanonicalPalaceGroupHeadings,
   sanitizeAiVietnameseOutput,
@@ -68,6 +84,7 @@ import {
   removeAllDossierChaptersFromLibrary,
   removeSingleDossierChapterFromLibrary,
   restoreDossierRecordToLibrary,
+  saveDossierQuickConclusionToLibrary,
   type LibraryHydrationStatus,
   type LibraryStorageHealth,
 } from '../lib/chart-library';
@@ -165,10 +182,21 @@ export default function DetailedDossierModal({
   const [retryingNoticeVi, setRetryingNoticeVi] = useState<string | null>(null);
   const [reauditingChapterId, setReauditingChapterId] =
     useState<DossierChapterId | null>(null);
+  const [exportErrorVi, setExportErrorVi] = useState<string | null>(null);
   const [exportBlockPrompt, setExportBlockPrompt] = useState<{
     format: 'md' | 'html';
     blockedChapters: CriticalExportChapterInfo[];
   } | null>(null);
+  const [activeSpecialView, setActiveSpecialView] = useState<"qc" | "appendix" | null>(null);
+  const [storedTemplateVersion, setStoredTemplateVersion] = useState<string | undefined>(undefined);
+  const [quickConclusion, setQuickConclusion] = useState<StoredQuickConclusionState | null>(null);
+  const [qcGenerating, setQcGenerating] = useState(false);
+  const [qcError, setQcError] = useState<string | null>(null);
+  const [checklistGenerating, setChecklistGenerating] = useState(false);
+  const [checklistError, setChecklistError] = useState<string | null>(null);
+  const [appendixPayload, setAppendixPayload] = useState<DossierAppendixPayload | null>(null);
+  const [appendixLoading, setAppendixLoading] = useState(false);
+  const [appendixError, setAppendixError] = useState<string | null>(null);
   const [confirmedCriticalExportIds, setConfirmedCriticalExportIds] = useState<
     Partial<Record<DossierChapterId, boolean>>
   >({});
@@ -219,6 +247,11 @@ export default function DetailedDossierModal({
     if (isChartChanged) {
       prevChartKeyRef.current = chartIdentityKey;
       setSelectedChapterId('chapter_overview');
+      setActiveSpecialView(null);
+      setAppendixPayload(null);
+      setAppendixError(null);
+      setQcError(null);
+      setChecklistError(null);
       setConfirmDeleteChapterId(null);
       setDeletedChapterUndo(null);
       setConfirmDeleteAll(false);
@@ -239,6 +272,8 @@ export default function DetailedDossierModal({
       rawStored && rawStored.chartIdentityKey === chartIdentityKey ? rawStored : null;
 
     if (stored && stored.sections) {
+    setStoredTemplateVersion(stored?.templateVersion);
+    setQuickConclusion(stored?.quickConclusion ?? null);
       const fromStorage: Partial<Record<DossierChapterId, DossierChapterState>> = {};
       const periodPatches: Array<{
         periodKey: string;
@@ -471,6 +506,110 @@ export default function DetailedDossierModal({
     () => resolveChapterDeterministicFactSheet(chart, selectedSpec),
     [chart, selectedSpec],
   );
+
+  const recordForClassification = useMemo(() => ({ templateVersion: storedTemplateVersion, sections: resolvedStatesMap, quickConclusion: quickConclusion ?? undefined }), [storedTemplateVersion, resolvedStatesMap, quickConclusion]);
+  const recordKind: DossierRecordKind = useMemo(() => classifyDossierRecord(recordForClassification), [recordForClassification]);
+  const recordKindLabel = useMemo(() => getDossierRecordKindLabel(recordKind), [recordKind]);
+  const qcEligibility = useMemo(() => canGenerateQuickConclusion(recordForClassification), [recordForClassification]);
+  const checklistEligibility = useMemo(() => canGenerateChecklistChapter8(recordForClassification), [recordForClassification]);
+  const qcSourceChapters = useMemo(() => QC_SOURCE_CHAPTER_IDS.map((id) => ({ id, text: resolvedStatesMap[id]?.text ?? "" })).filter((c) => c.text.trim().length > 0), [resolvedStatesMap]);
+  const qcStale = useMemo(() => isQuickConclusionStale(quickConclusion, qcSourceChapters, recordKind), [quickConclusion, qcSourceChapters, recordKind]);
+
+  const handleFetchAppendix = useCallback(async (): Promise<DossierAppendixPayload | null> => {
+    setAppendixLoading(true);
+    setAppendixError(null);
+    try {
+      const chapterTexts = DOSSIER_CHAPTER_SPECS.map((s) => resolvedStatesMap[s.id]?.text ?? "").filter((t) => t.trim().length > 0);
+      const refYear = DOSSIER_CHAPTER_SPECS.find((s) => s.id === "year_2026")?.year ?? 2026;
+      const resp = await fetch("/api/dossier-appendix", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chart, chapterTexts, referenceYear: refYear }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setAppendixError(data?.message || "Không thể tải Phụ lục B1–B4.");
+        return null;
+      }
+      setAppendixPayload(data as DossierAppendixPayload);
+      return data as DossierAppendixPayload;
+    } catch (err) {
+      setAppendixError(err instanceof Error ? err.message : "Lỗi mạng khi tải Phụ lục B1–B4.");
+      return null;
+    } finally {
+      setAppendixLoading(false);
+    }
+  }, [chart, resolvedStatesMap]);
+
+  const handleGenerateQuickConclusion = useCallback(async () => {
+    if (!qcEligibility.ok || qcGenerating) return;
+    setQcGenerating(true);
+    setQcError(null);
+    try {
+      const chapters = QC_SOURCE_CHAPTER_IDS.map((id) => ({ id, text: resolvedStatesMap[id]?.text ?? "" }));
+      const resp = await fetch("/api/interpret-dossier-summary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chart, kind: "qc", chapters }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.text) {
+        setQcError(data?.message || "Không thể sinh Kết Luận Nhanh.");
+        return;
+      }
+      const nextQc: StoredQuickConclusionState = {
+        text: String(data.text),
+        sourceHash: String(data.sourceHash || computeDossierSourceHash(chapters)),
+        updatedAt: Date.now(),
+        templateVersion: DOSSIER_TEMPLATE_VERSION_V3,
+        audit: data.audit,
+      };
+      setQuickConclusion(nextQc);
+      saveDossierQuickConclusionToLibrary(chart, nextQc);
+      saveDossierQuickConclusionToCache(getBrowserSessionStorage(), dossierStorageKey, nextQc, chart);
+      setActiveSpecialView("qc");
+    } catch (err) {
+      setQcError(err instanceof Error ? err.message : "Lỗi mạng khi sinh Kết Luận Nhanh.");
+    } finally {
+      setQcGenerating(false);
+    }
+  }, [chart, dossierStorageKey, qcEligibility.ok, qcGenerating, resolvedStatesMap]);
+
+  const handleGenerateChecklistChapter8 = useCallback(async () => {
+    if (!checklistEligibility.ok || checklistGenerating) return;
+    setChecklistGenerating(true);
+    setChecklistError(null);
+    try {
+      const chapters = CHECKLIST_SOURCE_CHAPTER_IDS.map((id) => ({ id, text: resolvedStatesMap[id]?.text ?? "" }));
+      const resp = await fetch("/api/interpret-dossier-summary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chart, kind: "checklist", chapters }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.text) {
+        setChecklistError(data?.message || "Không thể sinh Checklist Chương 8.");
+        return;
+      }
+      const nextCh8: DossierChapterState = {
+        chapterId: "horizon_10y",
+        sectionCacheKey: buildDossierChapterCacheKey(chartIdentityKey, "horizon_10y"),
+        status: "completed",
+        text: String(data.text),
+        templateVersion: DOSSIER_TEMPLATE_VERSION_V3,
+        sourceBadge: formatDossierSourceBadge("generated"),
+        updatedAt: Date.now(),
+      };
+      setLocalChapters((prev) => ({ ...prev, horizon_10y: nextCh8 }));
+      persistSectionToStorage("horizon_10y", nextCh8);
+      setActiveSpecialView(null);
+      setSelectedChapterId("horizon_10y");
+    } catch (err) {
+      setChecklistError(err instanceof Error ? err.message : "Lỗi mạng khi sinh Checklist Chương 8.");
+    } finally {
+      setChecklistGenerating(false);
+    }
+  }, [chart, chartIdentityKey, checklistEligibility.ok, checklistGenerating, persistSectionToStorage, resolvedStatesMap]);
 
   const headerMeta = useMemo(() => buildDossierHeaderMetadata(chart), [chart]);
   const pageOneHtml = useMemo(
@@ -1298,6 +1437,7 @@ export default function DetailedDossierModal({
       !shouldAutoReauditChapter({
         status: selectedState.status,
         text: selectedState.text,
+        templateVersion: selectedState.templateVersion,
         reauditedForVersion: selectedState.reauditedForVersion,
       })
     ) {
@@ -1417,15 +1557,30 @@ export default function DetailedDossierModal({
 
   const fileSlug = slugifyName(chart.birthInfo.name || 'duong-so');
 
-  const executeDossierFileExport = (
-    format: 'md' | 'html',
+  const resolveExportOptions = async (confirmedChapterIds: DossierChapterId[] = []) => {
+    const resolvedAppendix = recordKind === "v3-2tier" ? (appendixPayload ?? (await handleFetchAppendix())) : null;
+    return {
+      ...(confirmedChapterIds.length > 0 ? { includeManualFlagWarningsForChapters: confirmedChapterIds } : {}),
+      templateVersion: recordKind === "v3-2tier" ? DOSSIER_TEMPLATE_VERSION_V3 : storedTemplateVersion,
+      recordKind,
+      quickConclusion,
+      appendixPayload: resolvedAppendix,
+    };
+  };
+
+  const executeDossierFileExport = async (
+    format: "md" | "html",
     confirmedChapterIds: DossierChapterId[],
   ) => {
-    const options =
-      confirmedChapterIds.length > 0
-        ? { includeManualFlagWarningsForChapters: confirmedChapterIds }
-        : undefined;
-    if (format === 'html') {
+    setExportErrorVi(null);
+    const options = await resolveExportOptions(confirmedChapterIds);
+    const exportCheck = checkDossierExportAllowed(resolvedStatesMap, options);
+    if (!exportCheck.ok) {
+      setExportErrorVi(exportCheck.messageVi);
+      return;
+    }
+    try {
+    if (format === "html") {
       const html = buildDossierStandaloneHtmlExport(
         chart,
         resolvedStatesMap,
@@ -1450,6 +1605,9 @@ export default function DetailedDossierModal({
       md,
       'text/markdown;charset=utf-8',
     );
+    } catch (err) {
+      setExportErrorVi(err instanceof Error ? err.message : 'Chưa xuất được hồ sơ.');
+    }
   };
 
   const requestGuardedFileExport = (format: 'md' | 'html') => {
@@ -1510,17 +1668,33 @@ export default function DetailedDossierModal({
   };
 
   const handleCopyAll = async () => {
+    setExportErrorVi(null);
     try {
-      const plain = buildDossierPlainTextExport(chart, resolvedStatesMap);
+      const options = await resolveExportOptions();
+      const exportCheck = checkDossierExportAllowed(resolvedStatesMap, options);
+      if (!exportCheck.ok) {
+        setExportErrorVi(exportCheck.messageVi);
+        return;
+      }
+      const plain = buildDossierPlainTextExport(chart, resolvedStatesMap, new Date(), options);
       await navigator.clipboard.writeText(plain);
       setCopiedAll(true);
       window.setTimeout(() => setCopiedAll(false), 2200);
-    } catch {
-      // ignore clipboard errors
+    } catch (err) {
+      setExportErrorVi(
+        err instanceof Error ? err.message : 'Chưa sao chép được hồ sơ.',
+      );
     }
   };
 
-  const handlePrintDirect = () => {
+  const handlePrintDirect = async () => {
+    setExportErrorVi(null);
+    const options = await resolveExportOptions();
+    const exportCheck = checkDossierExportAllowed(resolvedStatesMap, options);
+    if (!exportCheck.ok) {
+      setExportErrorVi(exportCheck.messageVi);
+      return;
+    }
     window.print();
   };
 
@@ -1778,8 +1952,14 @@ export default function DetailedDossierModal({
         )
       : [];
 
+  const printExportAllowed = checkDossierExportAllowed(resolvedStatesMap, {
+    templateVersion: recordKind === "v3-2tier" ? DOSSIER_TEMPLATE_VERSION_V3 : storedTemplateVersion,
+    recordKind,
+    quickConclusion,
+    appendixPayload,
+  }).ok;
   const printSheetPortal =
-    typeof document !== 'undefined'
+    typeof document !== 'undefined' && printExportAllowed
       ? createPortal(
           <div className="ziwei-print-dossier-sheet ziwei-editorial-root p-6 space-y-6 text-[#181A20] bg-white">
             <style>{DOSSIER_EDITORIAL_PRINT_CSS}</style>
@@ -1840,6 +2020,7 @@ export default function DetailedDossierModal({
                 <div className="flex items-center gap-2 text-[var(--t-gold)] font-bold text-sm sm:text-base">
                   <BookOpen className="w-4 h-4 shrink-0" />
                   <span>Hồ Sơ Luận Giải Chi Tiết (8 Chương)</span>
+                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${recordKind === "mixed" ? "border-amber-400/50 bg-amber-950/50 text-amber-200" : recordKind === "v3-2tier" ? "border-emerald-400/50 bg-emerald-950/50 text-emerald-200" : "border-[var(--t-border)] bg-[var(--t-surface)] text-[var(--t-text2)]"}`}>{recordKindLabel}</span>
                 </div>
                 <div className="text-xs text-[var(--t-text2)] space-y-0.5">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -2042,6 +2223,12 @@ export default function DetailedDossierModal({
               </div>
             </div>
 
+            {exportErrorVi && (
+              <div className="rounded-lg border border-rose-500/45 bg-rose-950/35 text-rose-200 px-3 py-2 text-xs">
+                {exportErrorVi}
+              </div>
+            )}
+
             {autoRunSummary &&
               !autoRunning &&
               (autoRunSummary.haltedReason === 'fatal_error' ||
@@ -2154,9 +2341,10 @@ export default function DetailedDossierModal({
               <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--t-faint)]">
                 Mục Lục 8 Chương Hồ Sơ
               </div>
+              {(recordKind === "v3-2tier" || recordKind === "mixed") && (<button type="button" onClick={() => setActiveSpecialView("qc")} className={`w-full text-left px-3 py-2.5 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-2 ${activeSpecialView === "qc" ? "bg-[var(--t-gold)]/12 border-[var(--t-gold)] text-[var(--t-text)]" : "bg-[var(--t-card)]/70 border-[var(--t-border)] text-[var(--t-text2)] hover:border-[var(--t-gold)]/50"}`}><div className="min-w-0 space-y-0.5"><div className="text-xs font-semibold truncate">Tầng 1 — Kết Luận Nhanh</div><div className="text-[11px] text-[var(--t-faint)] truncate">{qcGenerating ? "Đang sinh..." : quickConclusion?.text ? (qcStale ? "Cần cập nhật" : "Đã sẵn sàng") : "Chưa sinh"}</div></div></button>)}
               {DOSSIER_CHAPTER_SPECS.map((spec) => {
                 const st = resolvedStatesMap[spec.id];
-                const isSelected = spec.id === selectedChapterId;
+                const isSelected = activeSpecialView === null && spec.id === selectedChapterId;
                 const isLoading = st.status === 'loading';
                 const isDone = st.status === 'completed' && Boolean(st.text?.trim());
                 const isIncomplete = st.status === 'incomplete' || st.status === 'error';
@@ -2215,10 +2403,50 @@ export default function DetailedDossierModal({
                   </button>
                 );
               })}
+              {(recordKind === "v3-2tier" || recordKind === "mixed") && (<button type="button" onClick={() => { setActiveSpecialView("appendix"); if (!appendixPayload && !appendixLoading) { void handleFetchAppendix(); } }} className={`w-full text-left px-3 py-2.5 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-2 ${activeSpecialView === "appendix" ? "bg-[var(--t-gold)]/12 border-[var(--t-gold)] text-[var(--t-text)]" : "bg-[var(--t-card)]/70 border-[var(--t-border)] text-[var(--t-text2)] hover:border-[var(--t-gold)]/50"}`}><div className="min-w-0 space-y-0.5"><div className="text-xs font-semibold truncate">Phụ Lục B1–B4</div><div className="text-[11px] text-[var(--t-faint)] truncate">{appendixLoading ? "Đang tải..." : appendixPayload ? "Đã tải" : "Sinh theo yêu cầu"}</div></div></button>)}
             </aside>
 
             {/* Right Workspace: Selected Chapter Reader */}
             <section className="lg:col-span-8 xl:col-span-9 flex flex-col min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
+              {activeSpecialView === "qc" ? (
+                <div className="space-y-4">
+                  <div className="pb-3 border-b border-[var(--t-border)] flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <h3 className="text-base sm:text-lg font-bold text-[var(--t-gold)]">Tầng 1 — Kết Luận Nhanh (QC)</h3>
+                      <p className="text-xs text-[var(--t-text2)]">Tổng hợp cô đọng từ 8 chương nguồn v3 (thay thế tóm tắt xác định cũ).</p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" onClick={handleGenerateQuickConclusion} disabled={!isHydrated || !qcEligibility.ok || qcGenerating || isAnyBusy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--t-gold)] text-slate-950 hover:opacity-95 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer">
+                        <Sparkles className={`w-3.5 h-3.5 ${qcGenerating ? "animate-spin" : ""}`} />
+                        <span>{qcGenerating ? "Đang sinh QC..." : quickConclusion?.text ? (qcStale ? "Sinh lại QC (đã cũ)" : "Sinh lại Kết Luận Nhanh") : "Sinh Kết Luận Nhanh"}</span>
+                      </button>
+                      <button type="button" onClick={handleGenerateChecklistChapter8} disabled={!isHydrated || !checklistEligibility.ok || checklistGenerating || isAnyBusy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer">
+                        <span>{checklistGenerating ? "Đang sinh Checklist..." : "Sinh Checklist Ch.8 (Ch.1–7)"}</span>
+                      </button>
+                    </div>
+                  </div>
+                  {qcStale && (<div className="rounded-xl px-3.5 py-2.5 border border-amber-500/45 bg-amber-950/30 text-xs text-amber-200">Kết Luận Nhanh hiện tại đã cũ so với nội dung chương nguồn (hoặc hồ sơ đang trộn mẫu cũ/v3). Hãy bấm "Sinh lại QC" để đồng bộ.</div>)}
+                  {!qcEligibility.ok && (<div className="rounded-xl px-3.5 py-2.5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs text-[var(--t-text2)]">Cần đủ 8 chương mẫu v3 hoàn chỉnh để sinh Kết Luận Nhanh.{qcEligibility.missingChapterIds.length > 0 ? ` Thiếu: ${qcEligibility.missingChapterIds.join(", ")}.` : ""}{qcEligibility.nonV3ChapterIds.length > 0 ? ` Chương mẫu cũ chưa nâng cấp v3: ${qcEligibility.nonV3ChapterIds.join(", ")}.` : ""}</div>)}
+                  {qcError && (<div className="rounded-xl px-3.5 py-2.5 border border-rose-500/45 bg-rose-950/30 text-xs text-rose-200">{qcError}</div>)}
+                  {checklistError && (<div className="rounded-xl px-3.5 py-2.5 border border-rose-500/45 bg-rose-950/30 text-xs text-rose-200">{checklistError}</div>)}
+                  {quickConclusion?.text ? (<div className="rounded-xl p-4 sm:p-5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs sm:text-sm leading-relaxed"><MarkdownContent content={quickConclusion.text} /></div>) : (<div className="rounded-xl p-5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs text-[var(--t-text2)]">Chưa có Kết Luận Nhanh. Sau khi hoàn tất đủ 8 chương mẫu v3, bấm "Sinh Kết Luận Nhanh" để tạo tầng tổng hợp.</div>)}
+                </div>
+              ) : activeSpecialView === "appendix" ? (
+                <div className="space-y-4">
+                  <div className="pb-3 border-b border-[var(--t-border)] flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <h3 className="text-base sm:text-lg font-bold text-[var(--t-gold)]">Phụ Lục Kỹ Thuật (B1–B4)</h3>
+                      <p className="text-xs text-[var(--t-text2)]">Sinh theo yêu cầu từ dữ liệu lá số xác định và kho tri thức (không lưu vào bộ nhớ hồ sơ).</p>
+                    </div>
+                    <button type="button" onClick={() => void handleFetchAppendix()} disabled={appendixLoading} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--t-gold)] text-slate-950 hover:opacity-95 disabled:opacity-45 cursor-pointer">
+                      <RefreshCw className={`w-3.5 h-3.5 ${appendixLoading ? "animate-spin" : ""}`} />
+                      <span>{appendixLoading ? "Đang tải phụ lục..." : appendixPayload ? "Làm mới Phụ lục" : "Tải Phụ lục B1–B4"}</span>
+                    </button>
+                  </div>
+                  {appendixError && (<div className="rounded-xl px-3.5 py-2.5 border border-rose-500/45 bg-rose-950/30 text-xs text-rose-200">{appendixError}</div>)}
+                  {appendixPayload ? (<div className="rounded-xl p-4 sm:p-5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs sm:text-sm leading-relaxed"><MarkdownContent content={renderAppendixMarkdown(appendixPayload)} /></div>) : !appendixLoading ? (<div className="rounded-xl p-5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs text-[var(--t-text2)]">Bấm "Tải Phụ lục B1–B4" để dựng bảng sao, trục hạn, thuật ngữ và nguồn trích dẫn.</div>) : null}
+                </div>
+              ) : (<>
               {/* Chapter Header & Controls */}
               <div className="pb-3 border-b border-[var(--t-border)] space-y-2.5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2242,6 +2470,7 @@ export default function DetailedDossierModal({
                       <span>Hỏi đáp về chương này</span>
                     </button>
 
+                    {selectedSpec.id === "horizon_10y" && (recordKind === "v3-2tier" || recordKind === "mixed") && (<button type="button" onClick={handleGenerateChecklistChapter8} disabled={!isHydrated || !checklistEligibility.ok || checklistGenerating || isAnyBusy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"><span>{checklistGenerating ? "Đang sinh Checklist..." : "Sinh Checklist Chương 8"}</span></button>)}
                     <button
                       type="button"
                       onClick={() => handleGenerateSingleChapter(selectedSpec.id)}
@@ -2678,6 +2907,7 @@ export default function DetailedDossierModal({
                   </div>
                 </div>
               )}
+              </>)}
             </section>
           </div>
         </div>

@@ -233,7 +233,7 @@ export const DEFAULT_MODEL_PROFILES: Record<string, ModelProfileConfig> = {
   'gemini-4-hydrogen': {
     maxOutputTokens: 32_768,
     thinkingLevel: 'LOW',
-    firstChunkTimeoutMs: 30_000,
+    firstChunkTimeoutMs: 90_000,
   },
   'gemma-4-31b-it': {
     maxOutputTokens: 32_768,

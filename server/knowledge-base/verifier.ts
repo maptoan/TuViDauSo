@@ -1500,6 +1500,8 @@ export interface AuditStyleComparisonInput {
   expectedMaxWords?: number;
   firstHardViolations?: number;
   retryHardViolations?: number;
+  firstClarityHardCount?: number;
+  retryClarityHardCount?: number;
 }
 
 export interface AuditComparisonDecision {
@@ -1597,6 +1599,7 @@ export function chooseBetterAudit(
     typeof firstText === 'string' &&
     typeof retryText === 'string' &&
     firstWordCount > 0 &&
+    !(styleComparison && typeof styleComparison.expectedMinWords === 'number' && typeof styleComparison.expectedMaxWords === 'number' && retryWordCount >= styleComparison.expectedMinWords && retryWordCount <= styleComparison.expectedMaxWords && firstWordCount > styleComparison.expectedMaxWords) &&
     retryWordCount < firstWordCount * RETRY_MIN_LENGTH_RATIO
   ) {
     return {
@@ -1621,10 +1624,7 @@ export function chooseBetterAudit(
     const rWords = styleComparison.retryWordCount ?? retryWordCount;
     const firstInRange = fWords >= minW && fWords <= maxW;
     const retryInRange = rWords >= minW && rWords <= maxW;
-    const firstBelow = fWords < minW;
-    const retryBelow = rWords < minW;
-
-    if ((retryInRange && firstBelow) || (firstInRange && retryBelow)) {
+    if (retryInRange !== firstInRange) {
       const winnerIsRetry = retryInRange;
       const winnerCites = winnerIsRetry
         ? retryAudit.validCitationIds.length
@@ -1639,9 +1639,16 @@ export function chooseBetterAudit(
         ? (styleComparison.firstHardViolations ?? 0)
         : (styleComparison.retryHardViolations ?? 0);
 
+      const winnerClarityHard = winnerIsRetry
+        ? (styleComparison.retryClarityHardCount ?? 0)
+        : (styleComparison.firstClarityHardCount ?? 0);
+      const loserClarityHard = winnerIsRetry
+        ? (styleComparison.firstClarityHardCount ?? 0)
+        : (styleComparison.retryClarityHardCount ?? 0);
       const blockedByZeroCitations = winnerCites === 0 && loserCites > 0;
       const blockedByHardViolations = winnerHard > loserHard;
-      if (!blockedByZeroCitations && !blockedByHardViolations) {
+      const blockedByClarityViolations = winnerClarityHard > 0 && loserClarityHard === 0;
+      if (!blockedByZeroCitations && !blockedByHardViolations && !blockedByClarityViolations) {
         return {
           winner: winnerIsRetry ? 'retry' : 'first',
           reason: 'length_in_range',
@@ -1681,17 +1688,65 @@ export function chooseBetterAudit(
 
   if (
     styleComparison &&
-    styleComparison.retryStyleScore < styleComparison.firstStyleScore
+    typeof styleComparison.firstClarityHardCount === "number" &&
+    typeof styleComparison.retryClarityHardCount === "number"
   ) {
-    return {
-      winner: 'retry',
-      reason: 'better_style_score',
-      firstCriticalCount: firstCriticalFlags.length,
-      retryCriticalCount: retryCriticalFlags.length,
-      firstWordCount,
-      retryWordCount,
-      newCriticalCodes,
+    const fCl = styleComparison.firstClarityHardCount;
+    const rCl = styleComparison.retryClarityHardCount;
+    if ((fCl === 0) !== (rCl === 0)) {
+      return {
+        winner: rCl === 0 ? "retry" : "first",
+        reason: rCl === 0 ? "better_style_score" : "tied",
+        firstCriticalCount: firstCriticalFlags.length,
+        retryCriticalCount: retryCriticalFlags.length,
+        firstWordCount,
+        retryWordCount,
+        newCriticalCodes,
+      };
+    }
+  }
+  if (styleComparison) {
+    const calcBandPenalty = (wc: number): number => {
+      if (
+        typeof styleComparison.expectedMinWords !== 'number' ||
+        typeof styleComparison.expectedMaxWords !== 'number'
+      ) {
+        return 0;
+      }
+      if (wc < styleComparison.expectedMinWords) {
+        return (styleComparison.expectedMinWords - wc) * 10;
+      }
+      if (wc > styleComparison.expectedMaxWords) {
+        return (wc - styleComparison.expectedMaxWords) * 10;
+      }
+      return 0;
     };
+    const fWords = styleComparison.firstWordCount ?? firstWordCount;
+    const rWords = styleComparison.retryWordCount ?? retryWordCount;
+    const firstEffScore = styleComparison.firstStyleScore + calcBandPenalty(fWords);
+    const retryEffScore = styleComparison.retryStyleScore + calcBandPenalty(rWords);
+    if (retryEffScore < firstEffScore) {
+      return {
+        winner: 'retry',
+        reason: 'better_style_score',
+        firstCriticalCount: firstCriticalFlags.length,
+        retryCriticalCount: retryCriticalFlags.length,
+        firstWordCount,
+        retryWordCount,
+        newCriticalCodes,
+      };
+    }
+    if (firstEffScore < retryEffScore) {
+      return {
+        winner: 'first',
+        reason: 'tied',
+        firstCriticalCount: firstCriticalFlags.length,
+        retryCriticalCount: retryCriticalFlags.length,
+        firstWordCount,
+        retryWordCount,
+        newCriticalCodes,
+      };
+    }
   }
 
   if (

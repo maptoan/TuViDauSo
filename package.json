@@ -1,7 +1,7 @@
 {
   "name": "tu-vi-thien-ky",
   "private": true,
-  "version": "1.12.0",
+  "version": "1.13.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -19,11 +19,20 @@
     "verify:key-pool": "tsx scripts/verify-key-pool.ts",
     "verify:dossier-context": "tsx scripts/verify-dossier-context.ts",
     "verify:dossier-ui": "tsx scripts/verify-dossier-chat-ui.ts",
+    "verify:dossier-readability": "tsx scripts/verify-dossier-readability.ts",
+    "verify:dossier-v3-migration": "tsx scripts/verify-dossier-v3-migration.ts",
+    "verify:dossier-v3-bands": "tsx scripts/verify-dossier-v3-bands.ts",
+    "verify:dossier-v3-prompts": "tsx scripts/verify-dossier-v3-prompts.ts",
+    "verify:dossier-v3-clarity": "tsx scripts/verify-dossier-v3-clarity.ts",
+    "verify:dossier-v3-appendix": "tsx scripts/verify-dossier-v3-appendix.ts",
     "verify:yunxian": "tsx scripts/verify-yunxian.ts",
     "verify:library": "tsx scripts/verify-chart-library.ts",
     "verify:kb": "tsx scripts/verify-knowledge-base.ts",
     "verify:security": "tsx scripts/verify-security.ts",
-    "verify:all": "npm run verify:key-pool && npm run verify:dossier-context && npm run verify:dossier-ui && npm run verify:yunxian && npm run verify:library && npm run verify:kb && npm run verify:security"
+    "measure:dossier-v3": "tsx scripts/measure-dossier-v3.ts",
+    "verify:all": "npm run verify:key-pool && npm run verify:dossier-context && npm run verify:dossier-ui && npm run verify:yunxian && npm run verify:library && npm run verify:kb && npm run verify:security",
+    "verify:goi-c-bhep": "tsx scripts/verify-goi-c-bhep.ts",
+    "verify:goi-c-structured": "tsx scripts/verify-goi-c-structured.ts"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",

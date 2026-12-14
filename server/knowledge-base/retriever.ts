@@ -25,6 +25,7 @@ import type {
 } from './types.ts';
 
 export const KB_BUDGET_LIMITS = {
+  quick_conclusion: { maxEntries: 4, maxChars: 1200 },
   chapter_overview: { maxEntries: 8, maxChars: 2400 },
   palaces_core: { maxEntries: 12, maxChars: 3200 },
   palaces_family: { maxEntries: 12, maxChars: 3200 },
@@ -614,18 +615,22 @@ export function retrieveKnowledgeForDossierSection(
     sihuaCombos: [],
     topicTags: new Set(),
     starToPalaces: new Map(),
-    dossierSectionId: sectionId,
+    dossierSectionId: sectionId === 'quick_conclusion' ? undefined : sectionId,
   };
 
   let perPalaceQuota:
     | { palacesVi: readonly string[]; minPerPalace: number; maxPerPalace: number }
     | undefined;
 
-  if (sectionId === 'chapter_overview') {
+  if (sectionId === 'chapter_overview' || sectionId === 'quick_conclusion') {
     const ming = chart.palaces.find((p) => p.branch === chart.mingGongBranch);
     const shen = chart.palaces.find((p) => p.branch === chart.shenGongBranch);
+    const fude = chart.palaces.find((p) => p.name.replace(/宫$/u, '') === '福德');
     if (ming) extractPalaceStarsAndBranch(ming, ctx);
     if (shen && shen.branch !== ming?.branch) extractPalaceStarsAndBranch(shen, ctx);
+    if (fude && fude.branch !== ming?.branch && fude.branch !== shen?.branch) {
+      extractPalaceStarsAndBranch(fude, ctx);
+    }
     ctx.sihuaCombos.push(...collectChartNatalSiHuaCombos(chart));
     for (const pat of detectPatterns(chart)) {
       ctx.patternsVi.add(localizePattern(pat).name);
@@ -750,12 +755,12 @@ export function retrieveKnowledgeForPeriod(
     sihuaCombos: [],
     topicTags: new Set(['van-han']),
     starToPalaces: new Map(),
-    dossierSectionId:
-      periodContext.periodId === 'liunian_2026'
-        ? 'year_2026'
-        : periodContext.periodId === 'liunian_2027'
-          ? 'year_2027'
-          : undefined,
+    dossierSectionId: (() => {
+      const currentYear = new Date().getFullYear();
+      if (periodContext.periodId === "liunian_" + currentYear) return 'year_2026';
+      if (periodContext.periodId === "liunian_" + (currentYear + 1)) return 'year_2027';
+      return undefined;
+    })(),
   };
 
   if (periodContext.activatedPalace?.natalPalaceNameVi) {

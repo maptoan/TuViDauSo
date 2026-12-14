@@ -333,7 +333,7 @@ async function main() {
 
     // PL-11: buildPeriodCachePatchesFromLibrary nạp sẵn năm 2026
     const periodPatches = buildPeriodCachePatchesFromLibrary(chart1);
-    assert.ok(Object.keys(periodPatches).some((k) => k.endsWith('liunian_2026')));
+    assert.ok(Object.keys(periodPatches).some((k) => k.endsWith('liunian_2026__v3')));
   });
 
   // TEST-L04 (LK-02): Không gắn mù khóa cũ 5 thành phần (1.0.0-stable) vào lá số 9 thành phần để chống rò dữ liệu chéo
@@ -1142,8 +1142,8 @@ async function main() {
     const entryAfterB1 = readLibraryIndexStore().entries.find((e) => e.chartIdentityKey === keyX);
     assert.equal(entryAfterB1?.dossierSummary.completedCount, 2);
     const patchesAfterB1 = buildPeriodCachePatchesFromLibrary(chartX);
-    assert.equal(Object.keys(patchesAfterB1).some((k) => k.endsWith('liunian_2026')), false);
-    assert.equal(Object.keys(patchesAfterB1).some((k) => k.endsWith('liunian_2027')), true);
+    assert.equal(Object.keys(patchesAfterB1).some((k) => k.endsWith('liunian_2026__v3')), false);
+    assert.equal(Object.keys(patchesAfterB1).some((k) => k.endsWith('liunian_2027__v3')), true);
 
     // B2: Xóa toàn bộ Hồ Sơ (dossier_only) -> giữ thẻ, xóa sạch 4 tầng & buildPeriodCachePatchesFromLibrary rỗng
     const dossierOnlyDel = removeLibraryEntry(keyX, { deleteMode: 'dossier_only', nowMs: 3000 });
