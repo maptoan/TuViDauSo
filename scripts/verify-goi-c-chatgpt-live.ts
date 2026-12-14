@@ -44,7 +44,7 @@ import { generateChart } from '../src/lib/ziwei/algorithm.ts';
 import { buildStrictDossierSectionPrompt } from '../server.ts';
 
 const WORK = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b';
-const OUT_DIR = `${WORK}/live-goic/chuky-sol-holdout`;
+const OUT_DIR = `${WORK}/live-goic/chuky-thietkelai-holdout`;
 const REPO = '/home/hatch/workspace/ziwei-app-src-v39';
 const sha = (x: string | Buffer): string => createHash('sha256').update(x).digest('hex');
 const GEN_MODEL = 'gemini-3.5-flash-lite';
@@ -60,19 +60,19 @@ const SECTIONS: Array<{ id: string; label: string; bandKey: keyof typeof DOSSIER
   { id: 'horizon_10y', label: 'Chương 8', bandKey: 'chapter_8' },
 ];
 const FICTITIOUS = [
-  { name: 'Hư Cấu Sol Một', year: 1990, month: 5, day: 21, hour: 2, gender: 'male' },
-  { name: 'Hư Cấu Sol Hai', year: 1988, month: 10, day: 6, hour: 9, gender: 'female' },
-  { name: 'Hư Cấu Sol Ba', year: 2001, month: 1, day: 29, hour: 6, gender: 'male' },
-  { name: 'Hư Cấu Sol Bốn', year: 1982, month: 8, day: 11, hour: 10, gender: 'female' },
+  { name: 'Hư Cấu Thiết Kế Lại Một', year: 1993, month: 7, day: 8, hour: 5, gender: 'male' },
+  { name: 'Hư Cấu Thiết Kế Lại Hai', year: 1986, month: 2, day: 14, hour: 11, gender: 'female' },
+  { name: 'Hư Cấu Thiết Kế Lại Ba', year: 2004, month: 12, day: 1, hour: 3, gender: 'male' },
+  { name: 'Hư Cấu Thiết Kế Lại Bốn', year: 1979, month: 4, day: 25, hour: 8, gender: 'female' },
 ] as const;
 // Mở rộng cơ học khi 4 lá đầu thiếu item (chỉ xem số đếm, chưa xem câu):
 // tổ hợp ngày sinh xác định, tối đa 24 lá hư cấu.
 const FICTITIOUS_EXPANSION = Array.from({ length: 20 }, (_, i) => ({
-  name: 'Hư Cấu Sol Mở Rộng ' + (i + 1),
-  year: 1977 + ((i * 13) % 29),
-  month: 1 + ((i * 5 + 2) % 12),
-  day: 1 + ((i * 19 + 4) % 28),
-  hour: (i * 5 + 1) % 12,
+  name: 'Hư Cấu Thiết Kế Lại Mở Rộng ' + (i + 1),
+  year: 1980 + ((i * 17) % 26),
+  month: 1 + ((i * 11 + 1) % 12),
+  day: 1 + ((i * 23 + 6) % 28),
+  hour: (i * 7 + 2) % 12,
   gender: i % 2 === 0 ? 'male' as const : 'female' as const,
 }));
 const ALL_FICTITIOUS = [...FICTITIOUS, ...FICTITIOUS_EXPANSION];

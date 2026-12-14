@@ -113,6 +113,8 @@ export interface StructuredValidationResult {
   domainId?: string;
   variantId?: string;
   insertedSentence?: string;
+  /** Item sau chuẩn hóa xác định (polarity/milestone fallback panel 14/12). */
+  effectiveItem?: StructuredAdviceItem;
 }
 
 export type Cl08Route = "bank" | "domain_enum" | "advice";
@@ -714,10 +716,30 @@ export function validateStructuredAdviceItem(
 ): StructuredValidationResult {
   const codes: string[] = [];
   const warnings: string[] = [];
-  const verb = norm(item.verb).toLowerCase();
-  const object = norm(item.object);
-  const milestone = norm(item.milestone);
-  const condition = norm(item.condition);
+  // Chuẩn hóa xác định (panel thiết kế lại 14/12/2026): polarity là
+  // thuộc tính câu gốc do detector quyết, milestone không hợp lệ thay
+  // mốc đăng ký theo miền; cả hai ghi warning audit, cổng cuối giữ cứng.
+  const effectiveItem: StructuredAdviceItem = { ...item };
+  const detectedPolarity = detectAdvicePolarity(target.sentence);
+  if (item.polarity !== detectedPolarity) {
+    warnings.push("polarity_corrected");
+    effectiveItem.polarity = detectedPolarity;
+  }
+  const rawMilestone = norm(item.milestone);
+  if (/\b\d{4}\b/u.test(rawMilestone) || /\d+\s*tuổi/iu.test(rawMilestone)
+    || !isValidMilestone(rawMilestone)) {
+    const domainText = lower(target.sentence + " " + norm(item.object));
+    effectiveItem.milestone = /sức khỏe|giấc ngủ|tập luyện|thể lực|ăn uống|khám|bệnh/u.test(domainText)
+      ? "20 phút mỗi ngày"
+      : /hợp đồng|giấy tờ|văn bản|biên bản|chữ ký|hồ sơ/u.test(domainText)
+        ? "trước 3 ngày"
+        : "trong 7 ngày";
+    warnings.push("milestone_fallback");
+  }
+  const verb = norm(effectiveItem.verb).toLowerCase();
+  const object = norm(effectiveItem.object);
+  const milestone = norm(effectiveItem.milestone);
+  const condition = norm(effectiveItem.condition);
 
   if (!CL_ACTION_VERBS.some((v) => v.normalize("NFC").toLowerCase() === verb)) {
     codes.push("verb_not_in_enum");
@@ -758,18 +780,10 @@ export function validateStructuredAdviceItem(
     codes.push("object_attitude_head");
   }
 
-  // milestone: số+đơn vị neo toàn chuỗi; cấm năm/tuổi.
-  if (/\b\d{4}\b/u.test(milestone)) codes.push("milestone_year");
-  else if (/\d+\s*tuổi/iu.test(milestone)) codes.push("milestone_age");
-  else if (!isValidMilestone(milestone)) codes.push("milestone_no_number");
-
+  // milestone/polarity đã chuẩn hóa xác định ở đầu hàm (warning audit).
   // anchor advice không vào câu render, không chống bịa được gì: bỏ cổng
   // cứng, giữ cảnh báo audit (rà soát code mục 4; đăng ký 1.4).
   if (!anchorOk(item.anchor, target)) warnings.push("anchor_mismatch");
-
-  if (item.polarity !== detectAdvicePolarity(target.sentence)) {
-    codes.push("polarity_mismatch");
-  }
 
   // condition: bỏ vế điều kiện gốc là đảo nghĩa (cứng). Condition thêm
   // khi gốc không có: nhận khi neo được vào câu gốc/ngữ cảnh đoạn
@@ -811,7 +825,7 @@ export function validateStructuredAdviceItem(
     }
   }
 
-  const rendered = codes.length === 0 ? renderStructuredAdvice(item, target) : null;
+  const rendered = codes.length === 0 ? renderStructuredAdvice(effectiveItem, target) : null;
   if (rendered) {
     // Cổng nhận cuối (đăng ký 1.4, cứng không nới): trần từ, docItems/
     // health trên câu render, bảo toàn token, proxy, lint governing.
@@ -826,7 +840,7 @@ export function validateStructuredAdviceItem(
     }
     if (rendered.includes(";")) codes.push("rendered_semicolon");
 
-    const docItems = item.docItems.map((d) => norm(d).toLowerCase());
+    const docItems = effectiveItem.docItems.map((d) => norm(d).toLowerCase());
     if (docItems.some((d) => !CL_DOC_CHECK_ITEMS.some((c) => c.toLowerCase() === d))) {
       warnings.push("doc_item_unknown");
     }
@@ -859,6 +873,7 @@ export function validateStructuredAdviceItem(
     warnings: [...new Set(warnings)],
     rendered: codes.length === 0 ? rendered : null,
     route: "advice",
+    effectiveItem,
   };
 }
 
@@ -1241,7 +1256,7 @@ export function buildStructuredClPrompt(params: {
     "[ADVICE — mỗi câu đích một item {id, verb, object, milestone, anchor, polarity, condition, docItems}]:",
     "- verb: chọn đúng một động từ trong enum sau, chép nguyên văn, tuyệt đối không dùng động từ ngoài danh sách: " + CL_ACTION_VERBS.join(", ") + ".",
     "- object: cụm tân ngữ tối đa 8 từ, chứa danh từ miền đời sống (tiền, quỹ, hợp đồng, giấy tờ, lịch, người thân, công việc, sức khỏe, giấc ngủ, tài khoản, hóa đơn, sổ sách, nhà cửa, đất đai, lương, nợ, thuế, bảo hiểm, biên bản, chữ ký, hạn chót, đối tác, đồng nghiệp, dự án, chi tiêu, thu nhập, gia đình, quan hệ, tài chính, dòng tiền, hôn nhân, đầu tư, hợp tác...) hoặc chữ số của câu gốc; cấm danh từ trừu tượng đứng một mình (kỷ luật, hòa khí, cân bằng, tâm tĩnh, nội lực, nhịp sống, sự ổn định, tâm lý, tinh thần, bình an, nền tảng), cấm dấu chấm phẩy/chấm/hai chấm/xuống dòng, cấm tiền tố Khuyên, cấm tên sao/cung, cấm năm 4 chữ số và số kèm tuổi, cấm động từ thái độ (duy trì/theo dõi/lưu ý/chú ý/phân biệt/cân nhắc/chuẩn bị/giữ). Số mới chỉ đặt ở milestone, không đặt ở object.",
-    "- milestone: mốc số+đơn vị neo toàn chuỗi, ví dụ «15 phút mỗi tuần», «trong 24 giờ», «trước 3 ngày», «trước ngày 15 hàng tháng», «3 lần mỗi tuần», «20 phút mỗi ngày», «6 tháng một lần», «trong 7 ngày», «trước 17 giờ mỗi ngày», «trước 1 ngày». Cấm mốc không số kiểu định kỳ/thường xuyên/đều đặn, cấm năm 4 chữ số và số kèm tuổi. Giữ nguyên số của câu gốc (ở object/milestone/condition) và hướng biến chuyển nếu có.",
+    "- milestone: BẮT BUỘC chứa chữ số + đơn vị (phút/giờ/ngày/tuần/tháng/lần), mốc số+đơn vị neo toàn chuỗi, ví dụ «15 phút mỗi tuần», «trong 24 giờ», «trước 3 ngày», «trước ngày 15 hàng tháng», «3 lần mỗi tuần», «20 phút mỗi ngày», «6 tháng một lần», «trong 7 ngày», «trước 17 giờ mỗi ngày», «trước 1 ngày». Cấm mốc không số kiểu định kỳ/thường xuyên/đều đặn, cấm năm 4 chữ số và số kèm tuổi. Giữ nguyên số của câu gốc (ở object/milestone/condition) và hướng biến chuyển nếu có.",
     "- anchor: ĐÚNG 2 từ liên tiếp sao chép nguyên văn từ câu đích (tối đa 3 từ, TUYỆT ĐỐI không chép cả câu, không thêm từ ngoài câu đích). Ví dụ câu đích chứa «người thân» thì anchor là «người thân».",
     "- polarity: \"negative\" khi câu gốc cấm/tránh/không làm hành động, ngược lại \"affirmative\"; giữ nguyên chiều câu gốc, không đảo nghĩa phủ định, không thêm phủ định vào câu khẳng định.",
     "- object/condition/milestone: tuyệt đối không chứa năm 4 chữ số, số kèm tuổi, tên sao/cung — năm/tuổi/sao/cung của câu gốc không chép vào bất kỳ trường nào.",
@@ -1408,7 +1423,7 @@ export function resolveStructuredPayload(
       codes: result.codes,
       warnings: result.warnings,
       rendered: result.rendered,
-      item,
+      item: result.effectiveItem ?? item,
       domainId: result.domainId,
       variantId: result.variantId,
       insertedSentence: result.insertedSentence,

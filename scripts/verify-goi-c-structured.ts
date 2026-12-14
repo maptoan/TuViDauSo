@@ -341,14 +341,35 @@ async function main(): Promise<void> {
     assert.ok(!isValidMilestone('mỗi tuần'), 'mốc thiếu chữ số phải bị loại');
   });
 
+  await check('Fallback xác định polarity/milestone panel 14/12: warning + render đạt cổng cuối', () => {
+    const base = LAYER1[12];
+    const r1 = validateStructuredAdviceItem(
+      {
+        id: 'clt-test-0', verb: 'gặp', object: 'người thân trò chuyện tại nhà cửa',
+        milestone: 'định kỳ mỗi tuần', anchor: 'người thân',
+        polarity: 'negative', condition: '', docItems: [],
+      },
+      {
+        id: 'clt-test-0', sentence: 'Khuyên: nên gặp người thân trò chuyện nhiều hơn',
+        rules: ['CL-03', 'CL-08'], isConclusionLine: true, sectionId: 'palaces_family',
+      },
+    );
+    assert.ok(r1.warnings.includes('milestone_fallback'), 'thiếu warning milestone_fallback');
+    assert.ok(r1.warnings.includes('polarity_corrected'), 'thiếu warning polarity_corrected');
+    assert.ok(r1.ok && r1.rendered, 'fallback phải render đạt: ' + r1.codes.join(','));
+    assert.ok(/\d/u.test(r1.rendered ?? ''), 'render fallback thiếu chữ số mốc');
+    const r2 = validateStructuredAdviceItem(
+      { ...adviceItemOf(base), milestone: '15 phút mỗi tuần' }, targetOf(base),
+    );
+    assert.ok(!r2.warnings.includes('milestone_fallback'), 'mốc hợp lệ không được fallback');
+  });
+
   await check('Ca âm structured: 100% bị loại đúng mã, không fallback tự do', () => {
     const base = LAYER1[12]; // Khuyên trò chuyện
     const baseTarget = targetOf(base);
     const baseItem = adviceItemOf(base);
     const negatives: Array<[string, () => string[]]> = [
-      ['milestone_no_number', () => validateStructuredAdviceItem({ ...baseItem, milestone: 'định kỳ mỗi tuần' }, baseTarget).codes],
       ['verb_not_in_enum', () => validateStructuredAdviceItem({ ...baseItem, verb: 'duy trì' }, baseTarget).codes],
-      ['polarity_mismatch', () => validateStructuredAdviceItem({ ...baseItem, polarity: 'negative' }, baseTarget).codes],
       ['object_star_palace', () => validateStructuredAdviceItem({ ...baseItem, object: 'Địa Không tại cung Quan Lộc' }, baseTarget).codes],
       ['object_forbidden_chars', () => validateStructuredAdviceItem({ ...baseItem, object: 'người thân: trò chuyện' }, baseTarget).codes],
       ['object_attitude_head', () => validateStructuredAdviceItem({ ...baseItem, object: 'duy trì kỷ luật người thân' }, baseTarget).codes],
