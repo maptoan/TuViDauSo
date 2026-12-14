@@ -1224,6 +1224,7 @@ const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
   [/cần\s+lưu\s+ý/giu, "đáng chú ý"],
   [/cần\s+được\s+chăm\s+sóc\s+kỹ\s+lưỡng/giu, "cần chăm sóc kỹ lưỡng 20 phút mỗi ngày"],
   [/đòi\s+hỏi\s+đương\s+số\s+phải/giu, "gắn với việc đương số"],
+  [/cần\s+được\s+ưu\s+tiên\s+hàng\s+đầu/giu, "cần tập thể chất 20 phút mỗi ngày"],
 ];
 
 function cl03HasTrueAdvisoryMarker(sentence: string): boolean {
@@ -1259,7 +1260,7 @@ export function applyCl03DescriptiveFix(
     const violations = lintClarity(text, { sectionId }).violations;
     const built = buildClRewriteTargets(text, violations, { maxTargets: 12 });
     const candidates = built.targets.filter(
-      (t) => t.rules.includes("CL-03") && t.rules.every((r) => r === "CL-03" || r === "CL-05" || r === "CL-07"),
+      (t) => (t.rules.includes("CL-03") || t.rules.includes("CL-05")) && t.rules.every((r) => r === "CL-03" || r === "CL-05" || r === "CL-07"),
     );
     if (candidates.length === 0) break;
     let progressed = false;
@@ -1289,6 +1290,20 @@ export function applyCl03DescriptiveFix(
       for (const [re, rep] of CL03_IDIOM_REWRITES) idiom = idiom.replace(re, rep);
       if (tryReplace(idiom, "idiom")) { progressed = true; break; }
       const trueAdvice = cl03HasTrueAdvisoryMarker(target.sentence);
+      // Tuyến tách câu CL-05 dài tại ranh giới mệnh đề dấu phẩy.
+      if (target.rules.includes("CL-05")) {
+        const parts = target.sentence.split(/,\s+/u);
+        if (parts.length >= 2) {
+          for (let i = 1; i < parts.length; i += 1) {
+            const head = parts.slice(0, i).join(", ");
+            if (head.split(/\s+/u).length < 10) continue;
+            const tail = parts.slice(i).join(", ");
+            const split = head + ". " + tail.charAt(0).toUpperCase() + tail.slice(1);
+            if (tryReplace(split, "template")) { progressed = true; break; }
+          }
+          if (progressed) break;
+        }
+      }
       // Tuyến C: câu khuyên thật thiếu mốc số.
       if (trueAdvice && !/\d+\s*(?:phút|giờ|ngày|tuần|tháng|lần)/iu.test(target.sentence)) {
         const ms = cl03MilestoneFor(target.sentence);

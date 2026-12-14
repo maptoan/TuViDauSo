@@ -1062,6 +1062,16 @@ async function main(): Promise<void> {
     assert.equal(r2.fixes[0]?.route, 'idiom');
   });
 
+
+  await check('Chu kỳ run8 tách câu CL-05 dài + idiom ưu tiên sức khỏe', () => {
+    const t1 = 'Đương số cần lập biên bản ghi rõ 3 triệu đồng là mức tối đa, thời hạn chuyển khoản trước ngày 10, kèm điều kiện điểm số đạt loại khá và chữ ký xác nhận của con.';
+    const r1 = applyCl03DescriptiveFix(t1, 'palaces_family');
+    assert.ok(r1.fixes.length >= 1);
+    const t2 = 'Năm 2035 gia đạo có tin vui, tuy nhiên sức khỏe cá nhân cần được ưu tiên hàng đầu, tránh làm việc quá sức gây kiệt quệ.';
+    const r2 = applyCl03DescriptiveFix(t2, 'horizon_5y');
+    assert.ok(r2.fixes.length >= 1);
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);

@@ -8941,7 +8941,7 @@ export async function generateWithRetry<TMeta = unknown>(
             cuts: fixResult.fixes.map((c) => ({ targetId: c.targetId, rules: c.rules })),
           });
         } else {
-          proxyRejections.push("cl03fix:gate_rejected");
+          proxyRejections.push("cl03fix:gate_rejected:" + [!gateRes.ok ? "hard_gate:" + gateRes.reasons.join("+") : "", !ratioOk ? "ratio" : "", !bandOk ? "band" : "", postFixProxy > curProxyCount ? "proxy:" + postFixProxy + ">" + curProxyCount : ""].filter(Boolean).join("+"));
         }
       }
     }
