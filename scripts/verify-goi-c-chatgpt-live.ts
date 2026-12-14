@@ -49,7 +49,7 @@ const REPO = '/home/hatch/workspace/ziwei-app-src-v39';
 const sha = (x: string | Buffer): string => createHash('sha256').update(x).digest('hex');
 const GEN_MODEL = 'gemini-3.5-flash-lite';
 const GEN_FALLBACK = 'gemma-4-31b-it';
-const REPAIR_CALL_CAP_PER_RUN = 36;
+const REPAIR_CALL_CAP_PER_RUN = 72;
 
 const SECTIONS: Array<{ id: string; label: string; bandKey: keyof typeof DOSSIER_V3_WORD_BANDS }> = [
   { id: 'chapter_overview', label: 'Chương 1', bandKey: 'chapter_1' },
