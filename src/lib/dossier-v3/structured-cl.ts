@@ -1316,6 +1316,8 @@ const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
   [/cần\s+được\s+ưu\s+tiên\s+chăm\s+sóc\s+đúng\s+mức/giu, "cần chăm sóc đúng mức 20 phút mỗi ngày"],
   [/cần\s+được\s+quan\s+tâm\s+đúng\s+mức/giu, "cần chăm sóc đúng mức 20 phút mỗi ngày"],
   [/cần\s+đặc\s+biệt\s+lưu\s+ý/giu, "đáng chú ý"],
+  [/nên\s+tập\s+trung\s+tối\s+ưu\s+hóa\s+các\s+mối\s+quan\s+hệ\s+hiện\s+có\s+thay\s+vì\s+mở\s+rộng\s+quá\s+mức\s+vào\s+những\s+nhóm\s+bạn\s+mới\s+chưa\s+rõ\s+mục\s+đích/giu, "gặp các mối quan hệ hiện có 1 lần mỗi tháng, chưa mở rộng vào những nhóm bạn mới chưa rõ mục đích"],
+  [/Quan\s+hệ\s+vợ\s+chồng\s+cần\s+nhường\s+nhịn\s+để\s+hóa\s+giải\s+bất\s+đồng\s+nhỏ\s+nhặt/giu, "Vợ chồng gặp nhau bàn bạc 30 phút mỗi tuần để hóa giải bất đồng nhỏ nhặt"],
 ];
 
 function cl03HasTrueAdvisoryMarker(sentence: string): boolean {
@@ -1353,7 +1355,7 @@ export function applyCl03DescriptiveFix(
     const violations = lintClarity(text, { sectionId }).violations;
     const built = buildClRewriteTargets(text, violations, { maxTargets: 12 });
     const candidates = built.targets.filter(
-      (t) => (t.rules.includes("CL-03") || t.rules.includes("CL-05")) && t.rules.every((r) => r === "CL-02" || r === "CL-03" || r === "CL-05" || r === "CL-07"),
+      (t) => (t.rules.includes("CL-03") || t.rules.includes("CL-05")) && t.rules.every((r) => r === "CL-02" || r === "CL-03" || r === "CL-05" || r === "CL-07" || r === "CL-08"),
     );
     if (candidates.length === 0) break;
     let progressed = false;
