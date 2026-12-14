@@ -5,7 +5,7 @@
  * item CL-08 ≥20 phủ ch.7/8, khóa manifest SHA-256 trước khi xem câu
  * (console chỉ in số đếm). --run 1|2: replay cấp chương + tập câu độc
  * lập + sinh thử 4 chương hư cấu; repair domain_enum/advice bằng
- * ChatGPT Terra gpt-6.1-terra qua codex exec không fallback lặng, bank 0 LLM, cắt câu CL-08 sau
+ * ChatGPT Sol gpt-6.2-sol qua codex exec không fallback lặng, bank 0 LLM, cắt câu CL-08 sau
  * ngân sách ≤2 vòng. Ngưỡng giữ nguyên: replay ≥90%, CL-08 thuần 100%,
  * độc lập ≥90% + thuần 100%, câu sạch hỏng 0, vi phạm mới 0, sinh thử
  * CL-08 sau repair 0/chương. Cả hai lượt phải đạt, công bố mọi lượt.
@@ -44,7 +44,7 @@ import { generateChart } from '../src/lib/ziwei/algorithm.ts';
 import { buildStrictDossierSectionPrompt } from '../server.ts';
 
 const WORK = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b';
-const OUT_DIR = `${WORK}/live-goic/chuky-chatgpt-holdout`;
+const OUT_DIR = `${WORK}/live-goic/chuky-sol-holdout`;
 const REPO = '/home/hatch/workspace/ziwei-app-src-v39';
 const sha = (x: string | Buffer): string => createHash('sha256').update(x).digest('hex');
 const GEN_MODEL = 'gemini-3.5-flash-lite';
@@ -60,19 +60,19 @@ const SECTIONS: Array<{ id: string; label: string; bandKey: keyof typeof DOSSIER
   { id: 'horizon_10y', label: 'Chương 8', bandKey: 'chapter_8' },
 ];
 const FICTITIOUS = [
-  { name: 'Hư Cấu ChatGPT Một', year: 1995, month: 9, day: 3, hour: 8, gender: 'male' },
-  { name: 'Hư Cấu ChatGPT Hai', year: 1984, month: 3, day: 27, hour: 11, gender: 'female' },
-  { name: 'Hư Cấu ChatGPT Ba', year: 2005, month: 11, day: 14, hour: 4, gender: 'male' },
-  { name: 'Hư Cấu ChatGPT Bốn', year: 1978, month: 6, day: 19, hour: 7, gender: 'female' },
+  { name: 'Hư Cấu Sol Một', year: 1990, month: 5, day: 21, hour: 2, gender: 'male' },
+  { name: 'Hư Cấu Sol Hai', year: 1988, month: 10, day: 6, hour: 9, gender: 'female' },
+  { name: 'Hư Cấu Sol Ba', year: 2001, month: 1, day: 29, hour: 6, gender: 'male' },
+  { name: 'Hư Cấu Sol Bốn', year: 1982, month: 8, day: 11, hour: 10, gender: 'female' },
 ] as const;
 // Mở rộng cơ học khi 4 lá đầu thiếu item (chỉ xem số đếm, chưa xem câu):
 // tổ hợp ngày sinh xác định, tối đa 24 lá hư cấu.
 const FICTITIOUS_EXPANSION = Array.from({ length: 20 }, (_, i) => ({
-  name: 'Hư Cấu ChatGPT Mở Rộng ' + (i + 1),
-  year: 1979 + ((i * 11) % 27),
-  month: 1 + ((i * 7) % 12),
-  day: 1 + ((i * 17) % 28),
-  hour: (i * 7 + 3) % 12,
+  name: 'Hư Cấu Sol Mở Rộng ' + (i + 1),
+  year: 1977 + ((i * 13) % 29),
+  month: 1 + ((i * 5 + 2) % 12),
+  day: 1 + ((i * 19 + 4) % 28),
+  hour: (i * 5 + 1) % 12,
   gender: i % 2 === 0 ? 'male' as const : 'female' as const,
 }));
 const ALL_FICTITIOUS = [...FICTITIOUS, ...FICTITIOUS_EXPANSION];
@@ -87,7 +87,7 @@ let keyIdx = 0;
 const modelCallLog: Array<{ modelUsed: string; kind: string; latencyMs: number; tokens: number | null }> = [];
 let repairCalls = 0;
 
-const REPAIR_MODEL_CHATGPT = 'gpt-6.1-terra';
+const REPAIR_MODEL_CHATGPT = 'gpt-6.2-sol';
 const CODEX_BIN = '/home/hatch/workspace/chatgpt-business-api/codex-cli/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex';
 const CODEX_HOME_NEXORA = '/home/hatch/workspace/chatgpt-business-api/codex-home-nexora';
 const CODEX_TIMEOUT_MS = 300_000;

@@ -1216,7 +1216,7 @@ export function buildStructuredClPrompt(params: {
   );
   const targetLine = (t: StructuredTargetContext & { reasons?: readonly string[] }): string => {
     const nums = [...new Set(t.sentence.match(/\d+(?:[.,]\d+)?/g) ?? [])];
-    return "[" + t.id + "] (" + t.rules.join("+") +
+    return "[" + t.id + "] (slot=" + (classifyCl08Route(t) === "domain_enum" ? "manifestations" : "advice") + "; " + t.rules.join("+") +
     (t.reasons && t.reasons.length > 0 ? ": " + t.reasons.join(" | ") : "") +
     (t.isConclusionLine ? "; dòng kết luận" : "") + ") " + t.sentence +
     (nums.length > 0 ? "\n    Số phải giữ nguyên trong object/milestone/condition: " + nums.join(", ") : "") +
@@ -1239,11 +1239,12 @@ export function buildStructuredClPrompt(params: {
     "Trả về JSON đúng schema {advice:[...], manifestations:[...]}, đúng ID từng câu đích, không thêm văn xuôi ngoài JSON.",
     "",
     "[ADVICE — mỗi câu đích một item {id, verb, object, milestone, anchor, polarity, condition, docItems}]:",
-    "- verb: chọn đúng một động từ trong enum schema (động từ hành vi cụ thể).",
+    "- verb: chọn đúng một động từ trong enum sau, chép nguyên văn, tuyệt đối không dùng động từ ngoài danh sách: " + CL_ACTION_VERBS.join(", ") + ".",
     "- object: cụm tân ngữ tối đa 8 từ, chứa danh từ miền đời sống (tiền, quỹ, hợp đồng, giấy tờ, lịch, người thân, công việc, sức khỏe, giấc ngủ, tài khoản, hóa đơn, sổ sách, nhà cửa, đất đai, lương, nợ, thuế, bảo hiểm, biên bản, chữ ký, hạn chót, đối tác, đồng nghiệp, dự án, chi tiêu, thu nhập, gia đình, quan hệ, tài chính, dòng tiền, hôn nhân, đầu tư, hợp tác...) hoặc chữ số của câu gốc; cấm danh từ trừu tượng đứng một mình (kỷ luật, hòa khí, cân bằng, tâm tĩnh, nội lực, nhịp sống, sự ổn định, tâm lý, tinh thần, bình an, nền tảng), cấm dấu chấm phẩy/chấm/hai chấm/xuống dòng, cấm tiền tố Khuyên, cấm tên sao/cung, cấm năm 4 chữ số và số kèm tuổi, cấm động từ thái độ (duy trì/theo dõi/lưu ý/chú ý/phân biệt/cân nhắc/chuẩn bị/giữ). Số mới chỉ đặt ở milestone, không đặt ở object.",
     "- milestone: mốc số+đơn vị neo toàn chuỗi, ví dụ «15 phút mỗi tuần», «trong 24 giờ», «trước 3 ngày», «trước ngày 15 hàng tháng», «3 lần mỗi tuần», «20 phút mỗi ngày», «6 tháng một lần», «trong 7 ngày», «trước 17 giờ mỗi ngày», «trước 1 ngày». Cấm mốc không số kiểu định kỳ/thường xuyên/đều đặn, cấm năm 4 chữ số và số kèm tuổi. Giữ nguyên số của câu gốc (ở object/milestone/condition) và hướng biến chuyển nếu có.",
     "- anchor: ĐÚNG 2 từ liên tiếp sao chép nguyên văn từ câu đích (tối đa 3 từ, TUYỆT ĐỐI không chép cả câu, không thêm từ ngoài câu đích). Ví dụ câu đích chứa «người thân» thì anchor là «người thân».",
-    "- polarity: \"negative\" khi câu gốc cấm/tránh/không làm hành động, ngược lại \"affirmative\"; không đảo nghĩa phủ định.",
+    "- polarity: \"negative\" khi câu gốc cấm/tránh/không làm hành động, ngược lại \"affirmative\"; giữ nguyên chiều câu gốc, không đảo nghĩa phủ định, không thêm phủ định vào câu khẳng định.",
+    "- object/condition/milestone: tuyệt đối không chứa năm 4 chữ số, số kèm tuổi, tên sao/cung — năm/tuổi/sao/cung của câu gốc không chép vào bất kỳ trường nào.",
     "- condition: giữ nguyên vế khi/nếu/trước khi của câu gốc (bắt đầu bằng khi/nếu/trước khi/sau khi, tối đa 12 từ, dùng từ của câu gốc); câu gốc không có vế điều kiện thì để chuỗi rỗng, trừ vế trình tự neo vào chính hành động (trước khi ký/gửi/nộp) hoặc vế neo rõ vào từ của câu gốc/ngữ cảnh.",
     "- docItems: miền văn bản/hợp đồng/giấy tờ/biên bản bắt buộc ít nhất 2 mục trong enum (số tiền, hạn chót, điều kiện rút lui, người ký, chữ ký, trách nhiệm, mốc, số lượng, giá, người liên quan...) và các mục đó phải xuất hiện trong object/milestone/condition; miền khác để mảng rỗng hoặc mục thật xuất hiện.",
     "- Miền sức khỏe/giấc ngủ/tập luyện: milestone phải là thời lượng/tần suất có số (phút/giờ/ngày/tuần/tháng/lần).",
