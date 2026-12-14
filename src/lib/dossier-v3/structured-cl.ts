@@ -1273,7 +1273,6 @@ export function applyCl03DescriptiveFix(
       const linePrefix = text.slice(lineStart, loc.start);
       if (
         /^(?:Căn cứ|Căn cứ ngắn):/iu.test(norm(target.sentence)) ||
-        /^\s*(?:[-*•]|\d+[.)])\s/u.test(linePrefix + target.sentence) ||
         /^#{1,6}\s/u.test(norm(target.sentence))
       ) { rejections.push(target.id + ":cl03_conclusion_or_bullet"); continue; }
       const before = lintClarity(text, { sectionId }).violations;
@@ -1322,7 +1321,7 @@ export function applyCl03DescriptiveFix(
           [/sắp\s+xếp/iu, "xếp"], [/phân\s+tách/iu, "tách"],
           [/lên\s+lịch/iu, "lập"], [/kiểm\s+tra/iu, "kiểm tra"],
           [/trao\s+đổi/iu, "trao đổi"], [/đối\s+chiếu/iu, "đối chiếu"],
-          [/quản\s+lý/iu, "kiểm tra"], [/trò\s+chuyện/iu, "trao đổi"],
+          [/quản\s+lý/iu, "kiểm tra"], [/trò\s+chuyện/iu, "trao đổi"], [/kết\s+hợp/iu, "kiểm tra"],
           [/chăm\s+sóc/iu, "tập"], [/kiểm\s+soát/iu, "kiểm soát"],
         ];
         const verbHit = VERB_MAP.find(([re]) => re.test(target.sentence));
@@ -1334,7 +1333,9 @@ export function applyCl03DescriptiveFix(
           .filter((n) => lower(target.sentence).includes(lower(n)))
           .sort((a, b) => b.length - a.length);
         if (verb && objects.length > 0) {
-          const prefix = /^(Khuyên|Tóm lại):\s*/iu.exec(norm(target.sentence))?.[0] ?? "";
+          const bulletPrefix = /^\s*(?:[-*•]|\d+[.)])\s/u.test(linePrefix + target.sentence)
+            ? (linePrefix.match(/^\s*(?:[-*•]|\d+[.)])\s/u)?.[0] ?? "") : "";
+          const prefix = bulletPrefix + (/^(Khuyên|Tóm lại):\s*/iu.exec(norm(target.sentence))?.[0] ?? "");
           const origMs = /\d+\s*(?:phút|giờ|ngày|tuần|tháng|lần)(?:\s+mỗi\s+\S+)?/iu.exec(target.sentence)?.[0];
           const docSuffix = /giấy tờ|biên bản|hợp đồng|văn bản/iu.test(objects[0]) ? ", số tiền và người ký" : "";
           const withObj = (objects[0] === "vợ" || objects[0] === "chồng") ? "với " + objects[0] : objects[0];
@@ -1345,7 +1346,7 @@ export function applyCl03DescriptiveFix(
       }
       // Tuyến B/D: cắt câu còn vi phạm sau tuyến A/C (mô tả hoặc khuyên
       // thật), dự kiện cứng còn ở phần còn lại chương, trần chung 3/chương.
-      if (target.isConclusionLine || /^(?:Khuyên|Tóm lại):/iu.test(norm(target.sentence))) {
+      if (target.isConclusionLine || /^(?:Khuyên|Tóm lại):/iu.test(norm(target.sentence)) || /^\s*(?:[-*•]|\d+[.)])\s/u.test(linePrefix + target.sentence)) {
         rejections.push(target.id + ":cl03_conclusion_no_cut");
         continue;
       }
