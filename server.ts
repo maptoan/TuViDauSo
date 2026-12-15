@@ -13,6 +13,7 @@ import {
   type TokenVerifyReason,
 } from './server/security/admin-auth.ts';
 import { auditLogger } from './server/security/audit-log.ts';
+import { maybeCodexRepair } from './server/codex-repair-adapter.ts';
 import {
   type AiRateCategory,
   type SecurityRateLimiter,
@@ -999,7 +1000,7 @@ export function buildStrictDossierSectionPrompt(
     "3. Phân tầng Tứ Hóa theo tiền tố dữ kiện, không trộn tầng; trong văn xuôi không in thô thẻ [Tứ Hóa...]/[Phi Tinh...]/[Tự Hóa...]/[Bản mệnh Hóa ...]/(Bản mệnh Hóa ...) và CẤM dùng \"Phi Tinh\"/\"phi tinh\", \"Cát tinh\"/\"cát tinh\", \"Sát tinh\"/\"sát tinh\" hay \"tự hóa\" dạng trần (kể cả ch.1). \"tự hóa\" chỉ dùng dạng chuẩn (<Sao> tự hóa <Hóa>, nêu cung), lần đầu kèm \"(Hóa X do can của chính cung này gây ra)\", các lần sau viết gọn.",
     sectionRules,
     "5. VĂN PHONG & THUẬT NGỮ V3:",
-    "   - Ngôi xưng duy nhất là \"đương số\", CẤM dùng \"bạn\" (trừ \"bạn bè\"). Câu mở đầu chương <= 25 từ, mở bằng kết luận. Thân bài nói đời sống trước; tên sao/cung dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\" với khối năm).",
+    "   - Ngôi xưng duy nhất là \"đương số\", CẤM dùng \"bạn\" (trừ \"bạn bè\"). Câu mở đầu chương <= 25 từ, mở bằng kết luận. Mọi câu <= 45 từ; viết nhắm trọng tâm dải từ của chương, không viết sát trần. Câu chứa tên sao/cung phải ngắn (<= 20 từ) và tổng số từ của các câu chứa tên sao/cung không quá 1/4 tổng số từ chương (chương kỳ hạn/giai đoạn: không quá 1/6). Thân bài nói đời sống trước; tên sao/cung dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\" với khối năm).",
     "   - Kỷ luật tỉ lệ: tên sao/cung trong văn xuôi chỉ nêu ở câu đầu của mỗi mục và tối đa 1 câu ngắn chứa tên sao cho mỗi mục; các câu sau dùng ngôn ngữ đời sống (công việc, tiền, sức khỏe, gia đình), chi tiết sao/độ sáng/Hóa dồn vào dòng \"" + CAN_CU_PREFIX + "\" (hoặc \"" + CAN_CU_NGAN_PREFIX + "\" với khối năm) cuối mục (tối đa " + CAN_CU_MAX_WORDS + " từ/khối).",
     "   - Dùng \"sao tốt / sao xấu\"; độ sáng dùng chuẩn 4 mức (" + BRIGHTNESS_4_LEVELS.join(" / ") + "); cách cục dùng 1 tên duy nhất.",
     "6. " + clGuidance,
@@ -1632,6 +1633,10 @@ export function registerApiRoutes(
         prompt,
         systemInstruction,
         signal: abortController.signal,
+        maxApiCalls: 28,
+        quotaPurpose: computeIsLastRemainingChapter(completedSectionIds, periodSectionId ?? undefined)
+          ? 'final_chapter'
+          : 'generation',
         onSseKeepAliveRequired: ensureSseStarted,
         onMeta: (meta) => {
           ensureSseStarted();
@@ -1720,15 +1725,21 @@ export function registerApiRoutes(
               });
             }
           },
-          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured }) => {
+          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured, apiCallBudgetRemaining }) => {
             let attemptText = '';
             let attemptInterrupted = false;
             let attemptMeta = finalMeta;
             try {
+              const codexRepair = structured ? await maybeCodexRepair(attemptPrompt, structured) : null;
+              if (codexRepair) {
+                return { rawText: codexRepair.text, meta: { ...(finalMeta as object), modelUsed: codexRepair.modelUsed, failoverAttempts: 0 } as typeof finalMeta, wasInterrupted: false };
+              }
               attemptMeta = await keyPoolManager.executeStream({
                 prompt: attemptPrompt,
                 systemInstruction,
                 signal: abortController.signal,
+                maxApiCalls: apiCallBudgetRemaining,
+                quotaPurpose: structured ? 'repair' : 'generation',
                 ...(structured
                   ? {
                       responseSchema: structured.responseSchema,
@@ -1765,7 +1776,9 @@ export function registerApiRoutes(
               );
               return {
                 rawText: '',
-                meta: attemptMeta,
+                meta: attemptMeta === finalMeta
+                  ? { ...attemptMeta, failoverAttempts: 1 }
+                  : attemptMeta,
                 wasInterrupted: true,
                 error: retryErr,
               };
@@ -1991,6 +2004,10 @@ export function registerApiRoutes(
         prompt,
         systemInstruction,
         signal: abortController.signal,
+        maxApiCalls: 28,
+        quotaPurpose: computeIsLastRemainingChapter(reqBody?.completedSectionIds, validated.sectionId)
+          ? 'final_chapter'
+          : 'generation',
         onSseKeepAliveRequired: ensureSseStarted,
         onMeta: (meta) => {
           ensureSseStarted();
@@ -2082,15 +2099,21 @@ export function registerApiRoutes(
               });
             }
           },
-          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured }) => {
+          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured, apiCallBudgetRemaining }) => {
             let attemptText = '';
             let attemptInterrupted = false;
             let attemptMeta = finalMeta;
             try {
+              const codexRepair = structured ? await maybeCodexRepair(attemptPrompt, structured) : null;
+              if (codexRepair) {
+                return { rawText: codexRepair.text, meta: { ...(finalMeta as object), modelUsed: codexRepair.modelUsed, failoverAttempts: 0 } as typeof finalMeta, wasInterrupted: false };
+              }
               attemptMeta = await keyPoolManager.executeStream({
                 prompt: attemptPrompt,
                 systemInstruction,
                 signal: abortController.signal,
+                maxApiCalls: apiCallBudgetRemaining,
+                quotaPurpose: structured ? 'repair' : 'generation',
                 ...(structured
                   ? {
                       responseSchema: structured.responseSchema,
@@ -2127,7 +2150,9 @@ export function registerApiRoutes(
               );
               return {
                 rawText: '',
-                meta: attemptMeta,
+                meta: attemptMeta === finalMeta
+                  ? { ...attemptMeta, failoverAttempts: 1 }
+                  : attemptMeta,
                 wasInterrupted: true,
                 error: retryErr,
               };
@@ -2533,6 +2558,7 @@ export function registerApiRoutes(
         prompt,
         systemInstruction,
         signal: abortController.signal,
+        quotaPurpose: 'qc',
         onChunk: (text) => {
           const safeChunk = sanitizeLayer3AOnly(text);
           if (safeChunk) {
@@ -2572,11 +2598,16 @@ export function registerApiRoutes(
           let rewriteAcc = '';
           let rewriteInterrupted = false;
           let rewriteModelUsed: string | null = null;
+          let rewriteApiCalls = 1;
           try {
+            const codexRepair = opts?.structured ? await maybeCodexRepair(rewritePrompt, opts.structured, 'summary') : null;
+            if (codexRepair) return { text: codexRepair.text, modelUsed: codexRepair.modelUsed, apiCalls: 0 };
             const rewriteMeta = await keyPoolManager.executeStream({
               prompt: rewritePrompt,
               systemInstruction: sysInst,
               signal: abortController.signal,
+              quotaPurpose: 'qc',
+              maxApiCalls: opts?.apiCallBudgetRemaining,
               ...(opts?.structured
                 ? {
                     responseSchema: opts.structured.responseSchema,
@@ -2597,11 +2628,12 @@ export function registerApiRoutes(
               },
             });
             rewriteModelUsed = rewriteMeta?.modelUsed ?? null;
+            rewriteApiCalls = rewriteMeta?.failoverAttempts ?? 1;
           } catch {
             return null;
           }
           if (rewriteInterrupted || !rewriteAcc.trim()) return null;
-          return { text: rewriteAcc, modelUsed: rewriteModelUsed };
+          return { text: rewriteAcc, modelUsed: rewriteModelUsed, apiCalls: rewriteApiCalls };
         },
       });
 

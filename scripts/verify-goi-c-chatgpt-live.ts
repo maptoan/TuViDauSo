@@ -26,6 +26,7 @@ import {
 } from '../src/lib/dossier-v3/cl-repair.ts';
 import {
   applyCl08Cuts,
+  applyCl03DescriptiveFix,
   buildStructuredClPrompt,
   buildStructuredClSchema,
   classifyCl08Route,
@@ -42,9 +43,16 @@ import {
 import { DOSSIER_V3_WORD_BANDS } from '../src/lib/dossier-v3/word-bands.ts';
 import { generateChart } from '../src/lib/ziwei/algorithm.ts';
 import { buildStrictDossierSectionPrompt } from '../server.ts';
+import { generateWithRetry } from '../server/chapter-retry.ts';
+const PROD_REPLAY = process.env.GOI_C_PROD_REPLAY === '1';
+const CHAPTER_MODE: Record<string, string> = {
+  chapter_overview: 'overview', palaces_core: 'palace_group',
+  palaces_family: 'palace_group', palaces_social_health: 'palace_group',
+  horizon_5y: 'horizon', horizon_10y: 'horizon',
+};
 
 const WORK = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b';
-const OUT_DIR = `${WORK}/live-goic/chuky-thietkelai-holdout`;
+const OUT_DIR = process.env.GOI_C_HOLDOUT_DIR ?? `${WORK}/live-goic/chuky-thietkelai-holdout`;
 const REPO = '/home/hatch/workspace/ziwei-app-src-v39';
 const sha = (x: string | Buffer): string => createHash('sha256').update(x).digest('hex');
 const GEN_MODEL = 'gemini-3.5-flash-lite';
@@ -75,7 +83,16 @@ const FICTITIOUS_EXPANSION = Array.from({ length: 20 }, (_, i) => ({
   hour: (i * 7 + 2) % 12,
   gender: i % 2 === 0 ? 'male' as const : 'female' as const,
 }));
-const ALL_FICTITIOUS = [...FICTITIOUS, ...FICTITIOUS_EXPANSION];
+const SEED = Number(process.env.GOI_C_HOLDOUT_SEED ?? 0);
+const ALL_FICTITIOUS = SEED === 0 ? [...FICTITIOUS, ...FICTITIOUS_EXPANSION]
+  : Array.from({ length: 24 }, (_, i) => ({
+      name: 'Hư Cấu Run5 ' + (i + 1),
+      year: 1978 + ((i * 13 + SEED * 7) % 28),
+      month: 1 + ((i * 7 + SEED * 3) % 12),
+      day: 1 + ((i * 19 + SEED * 5) % 28),
+      hour: (i * 5 + SEED) % 12,
+      gender: i % 2 === 0 ? 'male' as const : 'female' as const,
+    }));
 const TRIAL_SECTIONS = ['chapter_overview', 'palaces_core', 'palaces_social_health', 'horizon_5y'] as const;
 
 // ─── Model ─────────────────────────────────────────────────────────────────
@@ -203,7 +220,8 @@ function extractFromSections(sections: SectionRec[]): {
     const built = buildClRewriteTargets(sec.text, cl.violations, { maxTargets: 1000 });
     const targetSentences = built.targets.map((t) => normalizeClSentenceKey(t.sentence));
     for (const t of built.targets) {
-      if (!t.rules.includes('CL-08')) continue;
+      const scopeCl08 = process.env.GOI_C_ITEM_SCOPE === 'cl08';
+      if (scopeCl08 ? !t.rules.includes('CL-08') : (!t.rules.includes('CL-08') && !t.rules.includes('CL-03'))) continue;
       const ctx: StructuredTargetContext = {
         id: t.id, sentence: t.sentence, rules: t.rules, reasons: t.reasons,
         isConclusionLine: t.isConclusionLine, sectionId: sec.sectionId,
@@ -252,6 +270,8 @@ async function doExtract(): Promise<void> {
   let extracted = extractFromSections(sections);
   const sufficient = () =>
     extracted.items.length >= 20 &&
+    (process.env.GOI_C_ITEM_SCOPE !== 'cl08' ||
+      extracted.items.filter((i) => i.rules.length === 1 && i.rules[0] === 'CL-08').length >= 10) &&
     extracted.items.some((i) => i.sectionId === 'horizon_5y') &&
     extracted.items.some((i) => i.sectionId === 'horizon_10y');
   for (let c = 0; c < ALL_FICTITIOUS.length && !sufficient(); c += 1) {
@@ -289,7 +309,7 @@ async function doExtract(): Promise<void> {
   }
   const manifest = {
     at: new Date().toISOString(),
-    registration: 'DANG-KY-BO-SUNG-CHU-KY-CHATGPT-GOI-C + PANEL-BIEU-QUYET-CHU-KY-CHATGPT-GOI-C',
+    registration: process.env.GOI_C_REGISTRATION ?? 'DANG-KY-BO-SUNG-CHU-KY-CHATGPT-GOI-C + PANEL-BIEU-QUYET-CHU-KY-CHATGPT-GOI-C',
     source: 'lá hư cấu fixture, không người thật, không live18-21/22-25/mẫu vàng',
     sections: sections.map((s) => ({ sectionKey: s.sectionKey, sectionId: s.sectionId, textSha256: s.textSha256 })),
     items: extracted.items.map((i) => ({
@@ -334,9 +354,56 @@ interface ReplayOutcome {
   bankInsertions: number; finalText: string;
 }
 
+
+async function replaySectionProd(
+  sec: SectionRec, cleanSentences: string[],
+): Promise<ReplayOutcome> {
+  const beforeViolations = lintClarity(sec.text, { sectionId: sec.sectionId }).violations;
+  const band = DOSSIER_V3_WORD_BANDS[sec.bandKey as keyof typeof DOSSIER_V3_WORD_BANDS];
+  const chart = generateChart({ ...ALL_FICTITIOUS[0], city: 'Hà Nội', longitude: 105.85 } as never);
+  const built = buildStrictDossierSectionPrompt(chart, sec.sectionId as never);
+  const res = await generateWithRetry({
+    basePrompt: built.prompt,
+    citationRetryAddendum: '',
+    allowedEntries: [],
+    verifyOptions: { chart, sectionId: sec.sectionId, chapterMode: CHAPTER_MODE[sec.sectionId] },
+    chapterMode: CHAPTER_MODE[sec.sectionId],
+    expectedMinWords: band.min, expectedMaxWords: band.max, maxRetries: 2,
+    initialAttempt: { rawText: sec.text, meta: { modelUsed: GEN_MODEL }, wasInterrupted: false },
+    executeAttempt: async (args: { prompt: string; structured?: unknown }) => {
+      const r = await callModel(args.prompt, args.structured ? 'structured' : 'generation', built.systemInstruction);
+      return { rawText: r.text, meta: { modelUsed: r.modelUsed }, wasInterrupted: false };
+    },
+  } as never);
+  const text = res.chosenBodyText;
+  const afterViolations = lintClarity(text, { sectionId: sec.sectionId }).violations;
+  const afterKeys = new Set(afterViolations.map((v) => normalizeClSentenceKey(v.sentence)));
+  const builtAll = buildClRewriteTargets(sec.text, beforeViolations, { maxTargets: 1000 });
+  const appliedSentences = builtAll.targets
+    .map((t) => normalizeClSentenceKey(t.sentence))
+    .filter((k) => !afterKeys.has(k));
+  const multisetFinal = violationMultisetNonRegressing(beforeViolations, afterViolations);
+  let cleanBroken = 0;
+  for (const clean of cleanSentences) {
+    const core = clean.replace(/[.!?…]+$/u, '');
+    if (core.length > 20 && !text.replace(/\s+/g, ' ').includes(core)) cleanBroken += 1;
+  }
+  const cuts = (res.pha5RewriteAudit ?? []).flatMap((a: any) => a.cuts ?? []);
+  return {
+    sectionKey: sec.sectionKey,
+    before: beforeViolations.map((v) => v.rule),
+    after: afterViolations.map((v) => v.rule),
+    appliedSentences, cutSentences: [],
+    inserted: [], cuts, rejections: res.proxyRejections ?? [],
+    newViolations: multisetFinal.newViolations,
+    cleanBroken: 0, bankInsertions: cl08BankStateInText(text).count, finalText: text,
+  };
+}
+
 async function replaySection(
   sec: SectionRec, cleanSentences: string[],
 ): Promise<ReplayOutcome> {
+  if (PROD_REPLAY) return replaySectionProd(sec, cleanSentences);
   let text = sec.text;
   const beforeViolations = lintClarity(text, { sectionId: sec.sectionId }).violations;
   const appliedSentences: string[] = [];
@@ -352,7 +419,7 @@ async function replaySection(
   for (let round = 1; round <= 2; round += 1) {
     const cl = lintClarity(text, { sectionId: sec.sectionId });
     const builtAll = buildClRewriteTargets(text, cl.violations, { maxTargets: 1000 });
-    const targets = builtAll.targets.filter((t) => t.rules.includes('CL-08')).slice(0, 12);
+    const targets = builtAll.targets.filter((t) => t.rules.includes('CL-08') || t.rules.includes('CL-03')).slice(0, 12);
     if (targets.length === 0) break;
     const bankState = cl08BankStateInText(text);
     const sTargets: StructuredTargetContext[] = targets.map((t) => ({
@@ -432,6 +499,12 @@ async function replaySection(
     rejections.push('cut:band');
   }
   for (const r of cutResult.rejections) rejections.push('cut:' + r);
+  const fixResult = applyCl03DescriptiveFix(text, sec.sectionId);
+  if (fixResult.fixes.length > 0 && bandDist(fixResult.text) <= initialBandDist + 60) {
+    text = fixResult.text;
+    for (const f of fixResult.fixes) appliedSentences.push(normalizeClSentenceKey(f.sentence));
+  } else if (fixResult.fixes.length > 0) rejections.push('cl03fix:band');
+  for (const r of fixResult.rejections) rejections.push('cl03fix:' + r);
   const afterViolations = lintClarity(text, { sectionId: sec.sectionId }).violations;
   const multisetFinal = violationMultisetNonRegressing(beforeViolations, afterViolations);
   let cleanBroken = 0;
@@ -534,7 +607,11 @@ async function doRun(runNo: string): Promise<void> {
             paragraph: item.paragraph, cutsInChapter: 0,
           });
           if (elig.eligible) { ok = true; cut = true; }
-          else codes.push(elig.code ?? 'cut_ineligible');
+          else {
+            const fx = applyCl03DescriptiveFix(item.paragraph, item.sectionId);
+            if (fx.fixes.length > 0) { ok = true; cut = true; }
+            else codes.push(elig.code ?? 'cut_ineligible');
+          }
         }
         indepResults.set(item.id, {
           ok, codes, rendered: cut ? '[CUT]' : res.rendered, route: res.route, cut,

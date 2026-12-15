@@ -12,8 +12,19 @@ import {
   formatHumanReadableErrorVi,
   isSupportedGemini35Plus,
   KeyAllocator,
+  modelRpdCap,
+  pacificDateString,
   sanitizeSecretText,
 } from '../server/key-pool/allocator.ts';
+import {
+  MAX_CHAPTER_API_CALLS,
+  MAX_CHAPTER_LLM_CALLS,
+  PHA7_MAX_TURNS,
+} from '../server/chapter-retry.ts';
+import {
+  MAX_SUMMARY_API_CALLS,
+  MAX_SUMMARY_LLM_CALLS,
+} from '../server/dossier-summary.ts';
 import {
   DEFAULT_MODEL,
   DEFAULT_MODEL_PROFILES,
@@ -606,6 +617,38 @@ async function runTests() {
       assert.strictEqual(rec.healthScore, 100, 'KHÔNG được trừ 10 điểm thành NETWORK_OR_5XX');
       assert.ok((rec.modelCooldowns?.['gemini-3.5-flash-lite'] ?? 0) > Date.now(), 'Chỉ nguội tạm model 3.5-flash-lite 15s');
       console.log('  -> Đạt: 503 got status: UNAVAILABLE được phân loại MODEL_UNAVAILABLE và bảo toàn 100 điểm cho key.');
+    }
+
+    {
+      for (const model of ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']) {
+        const mgr = new KeyPoolManager(fs.mkdtempSync(path.join(tmpDir, 'run12-daily-')));
+        mgr.confirmBatchImport(mgr.previewBatchImport(fakeKey('Run12Daily')).previewSessionId);
+        mgr.updateModelConfig({ defaultModel: 'gemini-3.5-flash-lite', fallbackModel: 'gemini-4-hydrogen' });
+        try {
+          await mgr.executeStream({
+            prompt: 'daily quota', preferredModel: model, disableJitter: true,
+            sleepFn: async () => {}, onChunk: () => {},
+            clientFactory: () => ({ models: {
+              async generateContentStream() { throw Object.assign(new Error('429 GenerateRequestsPerDayPerProjectPerModel exhausted'), { status: 429 }); },
+              async generateContent() { return { text: 'OK' }; },
+            } }),
+          });
+        } catch (e) { assert.ok(e instanceof PoolExhaustedError); }
+        const rec = mgr._findKeyRecord(mgr._getRawKeyIdsForVerification()[0])!;
+        if (model === 'gemini-4-hydrogen') {
+          assert.strictEqual(rec.status, 'ready');
+          assert.strictEqual(rec.healthScore, 100);
+          assert.ok((rec.modelCooldowns?.[model] ?? 0) > Date.now());
+          assert.ok(!(rec.modelCooldowns?.['gemini-3.5-flash-lite'] ?? 0));
+        } else {
+          // Gói 1 mục 3/6: daily model mặc định cũng model-scoped,
+          // khóa vẫn ready, fallback bucket riêng được thử tiếp.
+          assert.strictEqual(rec.status, 'ready');
+          assert.strictEqual(rec.healthScore, 100);
+          assert.ok((rec.modelCooldowns?.['gemini-3.5-flash-lite'] ?? 0) > Date.now());
+          assert.ok((rec.modelCooldowns?.['gemini-4-hydrogen'] ?? 0) > Date.now());
+        }
+      }
     }
 
     // ── BÀI 9: Tự động Tiếp Nối Luồng (Seamless Continuation) ───────────────
@@ -3662,7 +3705,253 @@ async function runTests() {
       console.log('  -> Đạt: ĐK-NT-7 khôi phục xuyên thư mục dirA -> dirB 100% + bảo vệ PBKDF2/GCM AAD/403/413.');
     }
 
-    console.log('\n=== TẤT CẢ 35 BÀI KIỂM THỬ KHO KHÓA ĐỀU ĐẠT ===');
+
+    // ── BÀI 36: Gói 1 kho khóa 15/12/2026 (6 mục đăng ký) ─────────────
+    {
+      console.log('\n[36] Gói 1 kho khóa: sổ quota/reserve, trần API, cooldown model-scoped, xoay RPD, tách test, model-first...');
+      const prevCaps = process.env.KEY_POOL_MODEL_RPD_CAPS;
+      try {
+        // Mục 1: ngày Pacific + trần đã biết, gemma không bịa trần
+        assert.strictEqual(pacificDateString(Date.parse('2026-12-15T07:30:00Z')), '2026-12-14');
+        assert.strictEqual(pacificDateString(Date.parse('2026-12-15T08:30:00Z')), '2026-12-15');
+        delete process.env.KEY_POOL_MODEL_RPD_CAPS;
+        assert.strictEqual(modelRpdCap('gemini-3.5-flash-lite'), 500);
+        assert.strictEqual(modelRpdCap('gemini-4-hydrogen'), 20);
+        assert.strictEqual(modelRpdCap('gemma-4-31b-it'), null, 'gemma chưa có RPD trong repo: chỉ đếm, không bịa trần');
+
+        process.env.KEY_POOL_MODEL_RPD_CAPS = JSON.stringify({
+          'gemini-3.5-flash-lite': 10,
+          'gemini-4-hydrogen': 4,
+        });
+        const dirQ = fs.mkdtempSync(path.join(tmpDir, 'goi1-quota-'));
+        const mgrQ = new KeyPoolManager(dirQ);
+        const qk1 = fakeKey('Goi1QuotaKey0000000000000000001');
+        const qk2 = fakeKey('Goi1QuotaKey0000000000000000002');
+        mgrQ.confirmBatchImport(mgrQ.previewBatchImport(`${qk1}\n${qk2}`).previewSessionId);
+        const [qid1, qid2] = mgrQ._getRawKeyIdsForVerification();
+        const qrec1 = mgrQ._findKeyRecord(qid1)!;
+        const qrec2 = mgrQ._findKeyRecord(qid2)!;
+        qrec1.detectedProjectNumber = '777000111';
+        qrec2.detectedProjectNumber = '777000111';
+        const allocQ = mgrQ._getAllocatorForVerification();
+        const tQ = Date.parse('2026-12-15T18:00:00Z');
+        // Đếm mọi attempt gồm lỗi/test, gộp cùng project x model
+        for (let i = 0; i < 6; i += 1) {
+          const d = allocQ.recordQuotaAttempt(i % 2 ? qid2 : qid1, 'gemini-3.5-flash-lite', tQ + i, i === 5 ? 'test' : 'generation');
+          assert.strictEqual(d.allowed, true);
+          assert.strictEqual(d.projectKey, 'project:777000111');
+        }
+        let entryQ = allocQ.getQuotaLedgerSnapshot(tQ).find((e) => e.model === 'gemini-3.5-flash-lite')!;
+        assert.strictEqual(entryQ.attempts, 6, 'sổ phải gộp attempt 2 khóa cùng project');
+        assert.strictEqual(entryQ.pacificDate, '2026-12-15');
+        assert.ok(allocQ.getAnomalyAlerts().some((a) => a.code === 'QUOTA_RPD_LOW'), 'cảnh báo sớm khi còn <= ngưỡng');
+        // Còn 4, reserve=2: generation dùng tới còn 2 rồi bị chặn, qc/final được dùng reserve
+        assert.strictEqual(allocQ.recordQuotaAttempt(qid1, 'gemini-3.5-flash-lite', tQ + 10, 'generation').allowed, true);
+        assert.strictEqual(allocQ.recordQuotaAttempt(qid1, 'gemini-3.5-flash-lite', tQ + 11, 'generation').allowed, true);
+        const blockedGen = allocQ.recordQuotaAttempt(qid2, 'gemini-3.5-flash-lite', tQ + 12, 'generation');
+        assert.strictEqual(blockedGen.allowed, false);
+        assert.strictEqual(blockedGen.reason, 'reserve_protected');
+        assert.strictEqual(allocQ.recordQuotaAttempt(qid2, 'gemini-3.5-flash-lite', tQ + 13, 'test').allowed, false, 'test không ăn reserve');
+        assert.strictEqual(allocQ.recordQuotaAttempt(qid1, 'gemini-3.5-flash-lite', tQ + 14, 'qc').allowed, true);
+        assert.strictEqual(allocQ.recordQuotaAttempt(qid1, 'gemini-3.5-flash-lite', tQ + 15, 'final_chapter').allowed, true);
+        const blockedCap = allocQ.recordQuotaAttempt(qid1, 'gemini-3.5-flash-lite', tQ + 16, 'qc');
+        assert.strictEqual(blockedCap.allowed, false);
+        assert.strictEqual(blockedCap.reason, 'cap_exhausted');
+        entryQ = allocQ.getQuotaLedgerSnapshot(tQ).find((e) => e.model === 'gemini-3.5-flash-lite')!;
+        assert.strictEqual(entryQ.attempts, 10, 'attempt bị chặn không đếm, attempt thật đếm đủ trần');
+        // Persist sổ qua reload
+        await mgrQ.flushPersistence();
+        const mgrQ2 = new KeyPoolManager(dirQ);
+        const entryReload = mgrQ2._getAllocatorForVerification()
+          .getQuotaLedgerSnapshot(tQ)
+          .find((e) => e.model === 'gemini-3.5-flash-lite');
+        assert.strictEqual(entryReload?.attempts, 10, 'sổ quota phải persist qua reload .data');
+
+        // Mục 5 (phần testKey): reserve chặn test thật, 0 API call
+        let testApiCalls = 0;
+        qrec1.stats.lastTestedAt = null;
+        // Nạp sổ ngày Pacific hiện tại tới reserve (testKey dùng Date.now)
+        for (let i = 0; i < 20; i += 1) {
+          if (!allocQ.recordQuotaAttempt(qid1, 'gemini-3.5-flash-lite', Date.now(), 'generation').allowed) break;
+        }
+        const testBlocked = await mgrQ.testKey(qid1, {
+          model: 'gemini-3.5-flash-lite',
+          customClientFactory: () => ({
+            models: {
+              async generateContentStream() { testApiCalls += 1; throw new Error('khong duoc goi'); },
+              async generateContent() { testApiCalls += 1; return { text: 'OK' }; },
+            },
+          }),
+        });
+        assert.strictEqual(testBlocked.ok, false);
+        assert.strictEqual(testApiCalls, 0, 'test bị reserve/cap chặn phải tốn 0 API');
+
+        // Mục 3: daily model-scoped + lan peer, sweep/manual không xóa, success song song không hồi sinh
+        const mgrC = new KeyPoolManager(fs.mkdtempSync(path.join(tmpDir, 'goi1-cool-')));
+        const ck1 = fakeKey('Goi1CoolKey00000000000000000001');
+        const ck2 = fakeKey('Goi1CoolKey00000000000000000002');
+        mgrC.confirmBatchImport(mgrC.previewBatchImport(`${ck1}\n${ck2}`).previewSessionId);
+        mgrC.updateModelConfig({ defaultModel: 'gemini-3.5-flash-lite', fallbackModel: 'gemma-4-31b-it' });
+        const [cid1, cid2] = mgrC._getRawKeyIdsForVerification();
+        const crec1 = mgrC._findKeyRecord(cid1)!;
+        const crec2 = mgrC._findKeyRecord(cid2)!;
+        crec1.detectedProjectNumber = '777000222';
+        crec2.detectedProjectNumber = '777000222';
+        const allocC = mgrC._getAllocatorForVerification();
+        const dailyCls = classifyGeminiError(
+          Object.assign(new Error('429 GenerateRequestsPerDayPerProjectPerModel projects/777000222'), { status: 429 }),
+        );
+        assert.strictEqual(dailyCls.category, 'QUOTA_DAILY_EXHAUSTED');
+        allocC.recordModelIssue(cid1, 'gemini-3.5-flash-lite', dailyCls, tQ, true);
+        assert.strictEqual(crec1.status, 'ready', 'daily model mặc định không phạt cả khóa');
+        assert.ok((crec1.modelCooldowns?.['gemini-3.5-flash-lite'] ?? 0) > tQ);
+        assert.ok((crec2.modelCooldowns?.['gemini-3.5-flash-lite'] ?? 0) > tQ, 'daily phải lan peer cùng project');
+        assert.ok(!(crec1.modelCooldowns?.['gemma-4-31b-it'] ?? 0), 'fallback bucket riêng không bị cooldown oan');
+        // Sweep khi key cooldown hết hạn không xóa model-cooldown còn hạn
+        crec1.status = 'cooldown';
+        crec1.cooldownUntil = tQ - 1000;
+        crec1.cooldownReason = 'NETWORK_OR_5XX';
+        allocC.sweep(tQ);
+        assert.strictEqual(crec1.status, 'ready');
+        assert.ok((crec1.modelCooldowns?.['gemini-3.5-flash-lite'] ?? 0) > tQ, 'sweep không xóa model-cooldown');
+        // Manual test thành công model khác không xóa daily model chính
+        allocC.recordManualTestResult(cid1, true, 100, undefined, tQ + 1000, {
+          modelTested: 'gemma-4-31b-it', isDefaultModel: false,
+        });
+        assert.ok((crec1.modelCooldowns?.['gemini-3.5-flash-lite'] ?? 0) > tQ, 'manual-test không xóa model-cooldown model khác');
+        // Success song song không hồi sinh khóa đang cooldown
+        crec2.status = 'cooldown';
+        crec2.cooldownUntil = tQ + 3_600_000;
+        crec2.cooldownReason = 'NETWORK_OR_5XX';
+        allocC.recordSuccess(cid2, 100, tQ + 2000, 'gemini-3.5-flash-lite');
+        assert.strictEqual(crec2.status, 'cooldown', 'success song song không hồi sinh cooldown');
+        assert.ok((crec2.modelCooldowns?.['gemini-3.5-flash-lite'] ?? 0) > tQ);
+
+        // Mục 4: xoay theo RPD còn lại, health tie-break
+        const mgrR = new KeyPoolManager(fs.mkdtempSync(path.join(tmpDir, 'goi1-rot-')));
+        const rk1 = fakeKey('Goi1RotKey000000000000000000001');
+        const rk2 = fakeKey('Goi1RotKey000000000000000000002');
+        mgrR.confirmBatchImport(mgrR.previewBatchImport(`${rk1}\n${rk2}`).previewSessionId);
+        const [rid1, rid2] = mgrR._getRawKeyIdsForVerification();
+        const rrec1 = mgrR._findKeyRecord(rid1)!;
+        const rrec2 = mgrR._findKeyRecord(rid2)!;
+        rrec1.detectedProjectNumber = '777000333';
+        rrec2.detectedProjectNumber = '777000444';
+        rrec1.healthScore = 100;
+        rrec2.healthScore = 80;
+        const allocR = mgrR._getAllocatorForVerification();
+        for (let i = 0; i < 5; i += 1) {
+          allocR.recordQuotaAttempt(rid1, 'gemini-3.5-flash-lite', tQ + i, 'generation');
+        }
+        const leaseR = allocR.acquireLease(new Set(), new Set(), tQ + 100, {
+          defaultModel: 'gemini-3.5-flash-lite', fallbackModel: 'gemma-4-31b-it',
+        })!;
+        assert.strictEqual(leaseR.keyId, rid2, 'khóa health thấp hơn nhưng RPD còn nhiều hơn phải được chọn');
+        leaseR.release();
+
+        // Mục 2: trần API thật executor + hằng trần chương/summary/Pha7
+        assert.strictEqual(MAX_CHAPTER_LLM_CALLS, 14);
+        assert.strictEqual(MAX_CHAPTER_API_CALLS, 28);
+        assert.strictEqual(PHA7_MAX_TURNS, 2);
+        assert.strictEqual(MAX_SUMMARY_LLM_CALLS, 11);
+        assert.strictEqual(MAX_SUMMARY_API_CALLS, 22);
+        const chapterSrc = fs.readFileSync(path.join(process.cwd(), 'server/chapter-retry.ts'), 'utf8');
+        assert.ok(chapterSrc.includes('llmCallCount < MAX_CHAPTER_LLM_CALLS'), 'Pha7 phải trong trần logic 14');
+        assert.ok(chapterSrc.includes('apiCallCount < MAX_CHAPTER_API_CALLS'), 'Pha7 phải trong trần API 28');
+        const mgrA = new KeyPoolManager(fs.mkdtempSync(path.join(tmpDir, 'goi1-apicap-')));
+        mgrA.confirmBatchImport(mgrA.previewBatchImport(
+          `${fakeKey('Goi1ApiKey000000000000000000001')}\n${fakeKey('Goi1ApiKey000000000000000000002')}\n${fakeKey('Goi1ApiKey000000000000000000003')}`,
+        ).previewSessionId);
+        let apiCallsA = 0;
+        await assert.rejects(
+          mgrA.executeStream({
+            prompt: 'api cap', maxApiCalls: 2, disableJitter: true,
+            sleepFn: async () => {}, onChunk: () => {},
+            clientFactory: () => ({ models: {
+              async generateContentStream() {
+                apiCallsA += 1;
+                throw Object.assign(new Error('503 got status: UNAVAILABLE'), { status: 503 });
+              },
+              async generateContent() { return { text: 'OK' }; },
+            } }),
+          }),
+        );
+        assert.strictEqual(apiCallsA, 2, 'failover không vượt trần API thật');
+
+        // Mục 6: model-first — primary cạn daily khóa A, thử primary khóa B trước fallback
+        delete process.env.KEY_POOL_MODEL_RPD_CAPS;
+        const mgrM = new KeyPoolManager(fs.mkdtempSync(path.join(tmpDir, 'goi1-model-first-')));
+        const mk1 = fakeKey('Goi1ModelFirstKey00000000000001');
+        const mk2 = fakeKey('Goi1ModelFirstKey00000000000002');
+        mgrM.confirmBatchImport(mgrM.previewBatchImport(`${mk1}\n${mk2}`).previewSessionId);
+        mgrM.updateModelConfig({ defaultModel: 'gemini-3.5-flash-lite', fallbackModel: 'gemma-4-31b-it' });
+        const [mid1, mid2] = mgrM._getRawKeyIdsForVerification();
+        mgrM._findKeyRecord(mid1)!.detectedProjectNumber = '777000555';
+        mgrM._findKeyRecord(mid2)!.detectedProjectNumber = '777000666';
+        const orderM: string[] = [];
+        const metaM = await mgrM.executeStream({
+          prompt: 'model first', disableJitter: true,
+          sleepFn: async () => {}, onChunk: () => {},
+          clientFactory: (rawKey) => ({ models: {
+            async generateContentStream(params) {
+              orderM.push(`${rawKey === mk1 ? 'A' : 'B'}:${params.model}`);
+              if (rawKey === mk1 && params.model === 'gemini-3.5-flash-lite') {
+                throw Object.assign(new Error('429 GenerateRequestsPerDayPerProjectPerModel projects/777000555'), { status: 429 });
+              }
+              async function* gen() { yield { text: 'OK model-first' }; }
+              return gen();
+            },
+            async generateContent() { return { text: 'OK' }; },
+          } }),
+        });
+        assert.deepStrictEqual(orderM, ['A:gemini-3.5-flash-lite', 'B:gemini-3.5-flash-lite'],
+          'primary khóa B phải thử trước fallback khóa A');
+        assert.strictEqual(metaM.modelUsed, 'gemini-3.5-flash-lite');
+
+        // Mục 6b: primary cạn daily mọi khóa -> fallback bucket riêng mở
+        const mgrF = new KeyPoolManager(fs.mkdtempSync(path.join(tmpDir, 'goi1-fallback-open-')));
+        const fk1 = fakeKey('Goi1FallbackKey0000000000000001');
+        const fk2 = fakeKey('Goi1FallbackKey0000000000000002');
+        mgrF.confirmBatchImport(mgrF.previewBatchImport(`${fk1}\n${fk2}`).previewSessionId);
+        mgrF.updateModelConfig({ defaultModel: 'gemini-3.5-flash-lite', fallbackModel: 'gemma-4-31b-it' });
+        const [fid1, fid2] = mgrF._getRawKeyIdsForVerification();
+        mgrF._findKeyRecord(fid1)!.detectedProjectNumber = '777000777';
+        mgrF._findKeyRecord(fid2)!.detectedProjectNumber = '777000777';
+        const orderF: string[] = [];
+        const metaF = await mgrF.executeStream({
+          prompt: 'fallback open', disableJitter: true,
+          sleepFn: async () => {}, onChunk: () => {},
+          clientFactory: (rawKey) => ({ models: {
+            async generateContentStream(params) {
+              orderF.push(`${rawKey === fk1 ? 'A' : 'B'}:${params.model}`);
+              if (params.model === 'gemini-3.5-flash-lite') {
+                throw Object.assign(new Error('429 GenerateRequestsPerDayPerProjectPerModel projects/777000777'), { status: 429 });
+              }
+              async function* gen() { yield { text: 'OK fallback' }; }
+              return gen();
+            },
+            async generateContent() { return { text: 'OK' }; },
+          } }),
+        });
+        assert.strictEqual(metaF.modelUsed, 'gemma-4-31b-it', 'primary cạn daily mọi khóa phải mở fallback');
+        assert.ok(orderF.filter((x) => x.endsWith('gemini-3.5-flash-lite')).length >= 1);
+        assert.ok(orderF[orderF.length - 1].endsWith('gemma-4-31b-it'));
+
+        // Mục 5: harness không reset .data, không smoke thật, chặn J0sQ
+        const harnessSrc = fs.readFileSync(path.join(process.cwd(), 'scripts/goi-c-live.ts'), 'utf8');
+        assert.ok(!harnessSrc.includes('.data.bak-goic'), 'harness không reset .data');
+        assert.ok(!harnessSrc.includes('/test'), 'harness không smoke thật từng khóa');
+        assert.ok(harnessSrc.includes('DEDICATED_CONTAINS_J0sQ'), 'harness chặn J0sQ trong dedicated');
+        assert.ok(harnessSrc.includes('quota-preflight-goic.json'), 'harness kiểm sổ quota/cooldown thay smoke');
+
+        console.log('  -> Đạt Gói 1: sổ quota Pacific/reserve/cảnh báo, trần API, cooldown model-scoped+peer, xoay RPD, tách test, model-first/fallback.');
+      } finally {
+        if (prevCaps === undefined) delete process.env.KEY_POOL_MODEL_RPD_CAPS;
+        else process.env.KEY_POOL_MODEL_RPD_CAPS = prevCaps;
+      }
+    }
+
+    console.log('\n=== TẤT CẢ 36 BÀI KIỂM THỬ KHO KHÓA ĐỀU ĐẠT ===');
   } finally {
     if (origEnvKey !== undefined) process.env.GEMINI_API_KEY = origEnvKey;
     if (origEnvKeys !== undefined) process.env.GEMINI_API_KEYS = origEnvKeys;

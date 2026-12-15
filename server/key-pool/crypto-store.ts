@@ -317,6 +317,7 @@ export class KeyPoolCryptoStore {
       recentLogs: [],
       roundRobinCursor: 0,
       disabledEnvFingerprints: [],
+      quotaLedger: {},
     };
   }
 
@@ -384,6 +385,10 @@ export class KeyPoolCryptoStore {
         disabledEnvFingerprints: Array.isArray(parsed.disabledEnvFingerprints)
           ? parsed.disabledEnvFingerprints
           : [],
+        quotaLedger:
+          parsed.quotaLedger && typeof parsed.quotaLedger === 'object'
+            ? parsed.quotaLedger
+            : {},
       };
 
       return { state, rawKeysById };

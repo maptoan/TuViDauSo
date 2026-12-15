@@ -37,6 +37,7 @@ import {
   STRUCTURED_CL_REPAIR_MODEL,
   STRUCTURED_CL_TEMPERATURE,
   applyCl08Cuts,
+  applyCl03DescriptiveFix,
   cl08CutEligibility,
   buildStructuredClPrompt,
   buildStructuredClSchema,
@@ -56,6 +57,14 @@ import {
   type StructuredTargetContext,
 } from '../src/lib/dossier-v3/structured-cl.ts';
 import { generateWithRetry, MAX_CHAPTER_LLM_CALLS } from '../server/chapter-retry.ts';
+import {
+  buildGateRepairPrompt,
+  collectGateTargets,
+  deterministicOpeningShorten,
+  deterministicSplitCandidate,
+  numbersPreservedSubset,
+  parseGateRepairPayload,
+} from '../server/gate-repair.ts';
 import { convergeDossierSummaryBand } from '../server/dossier-summary.ts';
 import { generateChart } from '../src/lib/ziwei/algorithm.ts';
 import { KeyPoolManager } from '../server/key-pool/index.ts';
@@ -953,6 +962,26 @@ async function main(): Promise<void> {
     }).code, 'cut_not_cl08');
   });
 
+  await check('Run15 CL-08 giữ dự kiện và nối biểu hiện đúng miền', () => {
+    const samples = [
+      '(Sự Kiện Trong Năm) Năm 2027 mở trục biến động mạnh mẽ tại nơi Cung Lưu Mệnh Cung tọa thủ, tác động trực tiếp đến nhịp sống nghề nghiệp và các mối quan hệ xã giao của đương số.',
+      'Năm 2027 sức khỏe có xu hướng biến động mạnh mẽ trong giai đoạn này.',
+      'Năm 2027 tài chính có xu hướng biến động mạnh mẽ trong giai đoạn này.',
+    ];
+    for (const original of samples) {
+      const before = lintClarity(original, { sectionId: 'period_next' }).violations;
+      assert.ok(before.some((v) => v.rule === 'CL-08'), JSON.stringify(before));
+      const res = applyCl08Cuts(original, 'period_next');
+      assert.equal(res.cuts.length, 1, JSON.stringify(res));
+      assert.ok(res.text.includes(original.slice(0, -1)), res.text);
+      assert.ok(res.text.includes(', thể hiện qua '), res.text);
+      assert.ok(lintClarity(res.text, { sectionId: 'period_next' }).violations.length < before.length, res.text);
+      assert.equal(applyCl08Cuts(original, 'period_next', 3).text, original);
+    }
+    const noDomain = 'Năm 2027 xu hướng biến chuyển rõ rệt.';
+    assert.equal(applyCl08Cuts(noDomain, 'period_next').text, noDomain);
+  });
+
   await check('Chu kỳ mới indicatorId enum + gợi ý miền ngữ cảnh + fallback hash', () => {
     const schema = JSON.stringify(buildStructuredClSchema());
     assert.ok(schema.includes('indicatorId') && schema.includes('cong_viec#0'), 'schema thiếu indicatorId enum');
@@ -1011,6 +1040,366 @@ async function main(): Promise<void> {
     assert.ok(!res.chosenBodyText.includes('xu hướng biến chuyển rõ rệt'), 'câu CL-08 phải bị cắt sau repair thất bại');
     const cuts = (res.pha5RewriteAudit ?? []).flatMap((a) => a.cuts ?? []);
     assert.ok(cuts.length >= 1, 'audit cuts thiếu');
+  });
+
+
+  await check('Run19 không xóa hành động và sự kiện trong checkpoint run18', () => {
+    const checkpoint = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b/live-goic/run18-capbu/saint-goic-checkpoint.json';
+    const data = JSON.parse(fs.readFileSync(checkpoint, 'utf8')) as { chapters: Array<{ id: string; text: string }> };
+    const cases: Array<[string, string[]]> = [
+      ['chapter_overview', ['Ghi chép rõ ràng mọi thỏa thuận cá nhân', 'hoàn tất cam kết trước 17 giờ']],
+      ['palaces_social_health', ['va chạm', 'cạnh tranh ngầm']],
+      ['horizon_10y', ['kiểm tra kỹ điều khoản hợp đồng nhà cửa', 'giữ lại các hóa đơn bảo trì', '30 phút mỗi ngày trò chuyện']],
+      ['quick_conclusion', ['vận hành ổn định nhờ năng lực', 'đối mặt với áp lực tái cấu trúc']],
+    ];
+    for (const [id, phrases] of cases) {
+      const chapter = data.chapters.find((item) => item.id === id);
+      assert.ok(chapter, id);
+      const cut = applyCl08Cuts(chapter.text, id);
+      const fix = applyCl03DescriptiveFix(cut.text, id);
+      for (const phrase of phrases) assert.ok(fix.text.includes(phrase), id + ': ' + phrase);
+    }
+  });
+
+  await check('Run18 giữ áp lực, hành động và số liệu run17', () => {
+    const cases = [
+      ['horizon_5y', 'Đương số đối mặt với áp lực tâm lý và các vấn đề sức khỏe tiềm ẩn, cần chú ý điều chỉnh nhịp độ sinh hoạt để duy trì thể lực.', ['đối mặt với áp lực tâm lý và các vấn đề sức khỏe tiềm ẩn', 'đi bộ 20 phút mỗi ngày']],
+      ['horizon_10y', 'Việc xử lý hồ sơ pháp lý đòi hỏi kiểm tra sẵn 2 bản sao hồ sơ và hạn chót nộp giấy tờ để tránh tranh chấp ở hợp đồng dự án, ghi thu nhập sổ sách.', ['2 bản sao hồ sơ', 'hạn chót nộp giấy tờ', 'để tránh tranh chấp ở hợp đồng dự án', 'ghi thu nhập sổ sách']],
+      ['horizon_10y', 'Công việc chuyên môn biến chuyển rõ khi ký hợp đồng dự án, ghi thu nhập sổ sách nhờ sự hỗ trợ của các sao tốt hội chiếu tại nơi làm việc.', ['biến chuyển rõ khi ký hợp đồng dự án', 'hạn chót và người ký trước 3 ngày', 'ghi thu nhập vào sổ sách mỗi 1 tháng']],
+    ] as const;
+    for (const [section, sentence, expected] of cases) {
+      const result = applyCl03DescriptiveFix(sentence, section);
+      for (const phrase of expected) assert.ok(result.text.includes(phrase), result.text);
+      assert.equal(lintClarity(result.text, { sectionId: section }).violations.filter(v => v.rule === 'CL-03' || v.rule === 'CL-05').length, 0, result.text);
+      assert.ok(!/số tiền và người ký|sao tốt/u.test(result.text), result.text);
+    }
+    const contract = applyCl03DescriptiveFix(cases[2][1], 'horizon_10y');
+    assert.equal(contract.text, 'Công việc chuyên môn biến chuyển rõ khi ký hợp đồng dự án, theo hạn chót và người ký trước 3 ngày. Đương số ghi thu nhập vào sổ sách mỗi 1 tháng.');
+    assert.equal(lintClarity(contract.text, { sectionId: 'horizon_10y' }).violations.length, 0, contract.text);
+    const negative = 'Năm 2029 đương số đối mặt với áp lực tâm lý và các vấn đề sức khỏe tiềm ẩn do công việc, cần chú ý điều chỉnh nhịp độ sinh hoạt để duy trì thể lực.';
+    const result = applyCl03DescriptiveFix(negative, 'horizon_5y');
+    assert.ok(result.text.includes('2029') && result.text.includes('áp lực tâm lý') && result.text.includes('do công việc'), result.text);
+  });
+
+  await check('Chu kỳ run5 tuyến A trung hòa modal thành ngữ CL-03/CL-05', () => {
+    const text = 'Công danh của đương số giữ được sự ổn định nhờ Thiên Lương thế mạnh, Lộc Tồn và Thiên Quý đóng tại cung, dẫu đôi lúc vấp phải Địa Không và Thiên Không gây biến động bất ngờ. Đương số kiểm tra giấy tờ trong 7 ngày.';
+    const r = applyCl03DescriptiveFix(text, 'palaces_core');
+    assert.equal(r.fixes.length, 1);
+    assert.equal(r.fixes[0].route, 'idiom');
+    assert.ok(r.text.includes('gặp Địa Không'));
+    assert.ok(r.text.includes('Thiên Lương'));
+  });
+
+  await check('Chu kỳ run5 tuyến C fallback mốc câu khuyên thật thiếu mốc', () => {
+    const text = 'Đương số cần phân tách rõ việc nội bộ gia đình và việc xã hội để tránh rối trí.';
+    const r = applyCl03DescriptiveFix(text, 'horizon_5y');
+    assert.equal(r.fixes.length, 1);
+    assert.equal(r.fixes[0].route, 'milestone');
+    assert.ok(r.text.includes('trong 7 ngày'));
+  });
+
+  await check('Chu kỳ run5 âm tính: câu khuyên thật không bị cắt, Khuyên không sửa', () => {
+    const advice = 'Đương số lên lịch hẹn gặp trực tiếp, đối chiếu điều khoản hợp đồng và phân công rõ công việc cho từng thành viên tham gia dự án. Câu kề giữ mạch chương này theo trình tự đã định sẵn từ trước.';
+    const r1 = applyCl03DescriptiveFix(advice, 'horizon_10y');
+    assert.ok(r1.fixes.length >= 1, 'tuyến cuối xử lý câu khuyên thật còn vi phạm');
+    const khuyen = 'Khuyên: Đương số cần cân nhắc kỹ lưỡng mọi việc.';
+    const r2 = applyCl03DescriptiveFix(khuyen, 'palaces_core');
+    assert.ok(r2.fixes.every((f) => f.route !== 'cut'), 'Khuyên không bị cắt');
+    assert.ok(r2.text.startsWith('Khuyên:'), 'giữ tiền tố Khuyên');
+  });
+
+
+  await check('Chu kỳ run6 tuyến template advice xác định', () => {
+    const text = 'Đương số nên chủ động sắp xếp lại không gian sống và bàn làm việc để tạo ra nguồn năng lượng tích cực, hỗ trợ tốt hơn cho công việc hằng ngày [Nguồn: NH-METH-03]. Câu kề giữ mạch chương này theo trình tự đã định sẵn.';
+    const r = applyCl03DescriptiveFix(text, 'year_2027');
+    assert.equal(r.fixes.length, 1);
+    assert.equal(r.fixes[0].route, 'template');
+    assert.ok(r.text.includes('trong 7 ngày'));
+  });
+
+
+  await check('Chu kỳ run7 template Khuyên/Tóm lại + idiom sức khỏe', () => {
+    const t1 = 'Khuyên: Trò chuyện 30 phút mỗi tối với vợ.';
+    const r1 = applyCl03DescriptiveFix(t1, 'horizon_10y');
+    assert.equal(r1.fixes[0]?.route, 'template');
+    assert.ok(r1.text.startsWith('Khuyên:'));
+    const t2 = 'Thể chất và sức khỏe tạng phủ của đương số cần được chăm sóc kỹ lưỡng do Tả Phù, Văn Khúc.';
+    const r2 = applyCl03DescriptiveFix(t2, 'palaces_social_health');
+    assert.equal(r2.fixes[0]?.route, 'idiom');
+  });
+
+
+  await check('Chu kỳ run8 tách câu CL-05 dài + idiom ưu tiên sức khỏe', () => {
+    const t1 = 'Đương số cần lập biên bản ghi rõ 3 triệu đồng là mức tối đa, thời hạn chuyển khoản trước ngày 10, kèm điều kiện điểm số đạt loại khá và chữ ký xác nhận của con.';
+    const r1 = applyCl03DescriptiveFix(t1, 'palaces_family');
+    assert.ok(r1.fixes.length >= 1);
+    const t2 = 'Năm 2035 gia đạo có tin vui, tuy nhiên sức khỏe cá nhân cần được ưu tiên hàng đầu, tránh làm việc quá sức gây kiệt quệ.';
+    const r2 = applyCl03DescriptiveFix(t2, 'horizon_5y');
+    assert.ok(r2.fixes.length >= 1);
+  });
+
+  await check('Run12: ba câu An và âm tính object miền', () => {
+    const sentences = [
+      'Khuyên: Đương số tự lập tài chính, không nhờ người thân đứng tên văn bản.',
+      'Đương số cần phân định rõ rệt giới hạn công việc và tài chính khi hợp tác chung.',
+      'Đương số cần kiểm chứng kỹ năng lực và uy tín của đối tác trước khi giao phó công việc trong dài.',
+    ];
+    for (const sentence of sentences) {
+      const before = lintClarity(sentence, { sectionId: 'palaces_core' }).violations;
+      const result = applyCl03DescriptiveFix(sentence, 'palaces_core');
+      const after = lintClarity(result.text, { sectionId: 'palaces_core' }).violations;
+      assert.ok(result.fixes.some((f) => f.route === 'template' || f.route === 'milestone'), sentence);
+      assert.ok(result.fixes.every((f) => f.route !== 'cut'), sentence);
+      assert.equal(after.length, 0, result.text);
+      assert.ok(violationMultisetNonRegressing(before, after).ok);
+      if (sentence.startsWith('Khuyên:')) assert.ok(result.text.startsWith('Khuyên:'));
+    }
+    const vague = 'Khuyên: Đương số cần cân nhắc kỹ lưỡng mọi việc.';
+    const result = applyCl03DescriptiveFix(vague, 'palaces_core');
+    assert.ok(result.fixes.every((f) => f.route !== 'template'));
+  });
+
+  await check('Run13: template đối thoại và biến thể có object miền', () => {
+    const sentences = [
+      'Tóm lại: Đương số đối thoại trực tiếp với vợ mỗi tối 15 phút về chi tiêu gia đình.',
+      'Tóm lại: Đương số tâm sự trực tiếp với vợ mỗi tối 15 phút về chi tiêu gia đình.',
+      'Tóm lại: Đương số bàn bạc trực tiếp với vợ mỗi tối 15 phút về chi tiêu gia đình.',
+    ];
+    for (const sentence of sentences) {
+      const before = lintClarity(sentence, { sectionId: 'palaces_core' }).violations;
+      const result = applyCl03DescriptiveFix(sentence, 'palaces_core');
+      const after = lintClarity(result.text, { sectionId: 'palaces_core' }).violations;
+      assert.ok(before.length > 0, sentence);
+      assert.equal(result.fixes[0]?.route, 'template', sentence);
+      assert.ok(result.text.startsWith('Tóm lại:'), result.text);
+      assert.equal(after.length, 0, result.text);
+      assert.ok(violationMultisetNonRegressing(before, after).ok);
+    }
+    const vague = 'Tóm lại: Đương số đối thoại trực tiếp mỗi tối 15 phút.';
+    const result = applyCl03DescriptiveFix(vague, 'palaces_core');
+    assert.ok(result.fixes.every((f) => f.route !== 'template'), result.text);
+  });
+
+  await check('Run14: bốn câu hồi quy và âm tính ánh xạ', () => {
+    const sentences = [
+      'Tóm lại: Rà soát lại tất cả 10 hóa đơn chi tiêu trong tháng, giữ lại các biên lai quan trọng trước ngày 5 hàng tháng.',
+      'Việc tích lũy điền sản và quản lý gia đạo có nền móng vững chắc nhưng cần đề phòng tranh chấp pháp lý nhỏ.',
+      'Năm hai nghìn không trăm hai mươi chín, công việc chuyên môn đòi hỏi sự tập trung cao độ để tránh sai sót giấy tờ; sức khỏe cá nhân cần được quan tâm đúng mức.',
+    ];
+    for (const sentence of sentences) {
+      const before = lintClarity(sentence, { sectionId: 'horizon_10y' }).violations;
+      const result = applyCl03DescriptiveFix(sentence, 'horizon_10y');
+      const after = lintClarity(result.text, { sectionId: 'horizon_10y' }).violations;
+      assert.ok(before.length > 0, sentence);
+      assert.ok(result.fixes.length > 0, sentence);
+      assert.equal(after.length, 0, result.text);
+      assert.ok(violationMultisetNonRegressing(before, after).ok, result.text);
+    }
+    const trend = 'Cơ hội công việc và tài lộc của đương số trong dài hạn này biến động đan xen giữa tích lũy điền sản và ngoại giao xã.';
+    const paragraph = NEIGHBOR + ' ' + trend + ' ' + NEIGHBOR;
+    const before = lintClarity(paragraph, { sectionId: 'horizon_10y' }).violations;
+    assert.ok(before.some((v) => v.sentence.includes('tích lũy điền sản')));
+    const cut = applyCl08Cuts(paragraph, 'horizon_10y');
+    const fixed = applyCl03DescriptiveFix(cut.text, 'horizon_10y');
+    const after = lintClarity(fixed.text, { sectionId: 'horizon_10y' }).violations;
+    assert.ok(cut.cuts.length + fixed.fixes.length > 0);
+    assert.equal(after.length, 0, fixed.text);
+    assert.ok(violationMultisetNonRegressing(before, after).ok);
+    const control = 'Tóm lại: Đương số kiểm soát chi tiêu gia đình và ghi chép mỗi tối 15 phút.';
+    const controlResult = applyCl03DescriptiveFix(control, 'palaces_core');
+    assert.ok(!controlResult.fixes.some((f) => f.route === 'template') || controlResult.text.includes('kiểm soát'), controlResult.text);
+    const vague = 'Tóm lại: Đương số rà soát kỹ lưỡng mọi việc mỗi tuần.';
+    assert.ok(applyCl03DescriptiveFix(vague, 'palaces_core').fixes.every((f) => f.route !== 'template'));
+  });
+
+  await check('Run19 giữ hai hành động trong lời khuyên ghi chép', () => {
+    const original = 'Khuyên: Ghi chép rõ ràng mọi thỏa thuận cá nhân, hoàn tất cam kết trước 17 giờ hằng ngày.';
+    const result = applyCl03DescriptiveFix(original, 'chapter_overview');
+    assert.match(result.text, /Ghi chép rõ ràng mọi thỏa thuận cá nhân và hoàn tất cam kết trước 17 giờ hằng ngày/);
+    assert.deepEqual(lintClarity(result.text, { sectionId: 'chapter_overview' }).violations, []);
+    assert.ok(result.fixes.some((fix) => fix.route === 'template'));
+  });
+
+  await check('Run16 replay năm câu run15 và ca âm', () => {
+    const cases = [
+      ['quick_conclusion', 'Thể trạng và sức khỏe duy trì ổn định nhưng đòi hỏi đương số chú trọng bảo dưỡng cơ thể khi bước sang chu kỳ mới của tuổi trung niên'],
+      ['chapter_overview', 'Tóm lại: Đương số sở hữu nội tâm sâu sắc, trí tuệ minh mẫn nhưng đôi khi tự gánh vác áp lực tình cảm thái quá'],
+      ['period_next', 'Khuyên: Quyết định ngay các khoản chi dưới 5 triệu đồng, giữ lại các khoản lớn để rà soát sau 3 ngày'],
+      ['horizon_5y', 'Tóm lại: Chuyển Đại Hạn sang Tật Ách, đương số cần ưu tiên bảo dưỡng sức khỏe'],
+      ['horizon_5y', 'Góc Tây Nam thuần âm đòi hỏi sự thận trọng, không nên để người lớn tuổi ở một mình tại vị trí này nhằm tránh cảm giác cô độc và hỗ trợ tốt cho các mối quan hệ H'],
+    ];
+    for (const [sectionId, sentence] of cases) {
+      const before = lintClarity(sentence, { sectionId }).violations;
+      const result = applyCl03DescriptiveFix(sentence, sectionId);
+      const after = lintClarity(result.text, { sectionId }).violations;
+      assert.ok(before.some((v) => v.rule === 'CL-03'), sentence);
+      assert.ok(result.fixes.length > 0, sentence);
+      assert.equal(after.length, 0, result.text);
+      assert.ok(violationMultisetNonRegressing(before, after).ok, result.text);
+      assert.ok(result.fixes.every((f) => f.route !== 'cut'), sentence);
+      if (sectionId === 'period_next') {
+        assert.match(result.text, /dưới 5 triệu đồng/);
+        assert.match(result.text, /sau 3 ngày/);
+        assert.match(result.text, /giữ lại các khoản lớn/);
+      }
+      if (sentence.startsWith('Góc Tây Nam')) assert.match(result.text, /không nên để người lớn tuổi ở một mình/iu);
+      if (sentence.startsWith('Tóm lại:')) assert.ok(result.text.startsWith('Tóm lại:'));
+    }
+    const negative = 'Tóm lại: Đương số cân nhắc mọi việc thật kỹ lưỡng.';
+    const result = applyCl03DescriptiveFix(negative, 'chapter_overview');
+    assert.ok(result.fixes.every((f) => f.route !== 'cut' && f.route !== 'template'));
+    const numeric = 'Khuyên: Quyết định các khoản chi dưới 5 triệu đồng và rà soát sau 3 ngày.';
+    const guarded = applyCl03DescriptiveFix(numeric, 'period_next');
+    assert.ok(guarded.text.includes('5 triệu') && guarded.text.includes('3 ngày'));
+  });
+
+  await check('Run16 QC áp dụng sửa mô tả CL-03', async () => {
+    const sentence = 'Thể trạng và sức khỏe duy trì ổn định nhưng đòi hỏi đương số chú trọng bảo dưỡng cơ thể khi bước sang chu kỳ mới của tuổi trung niên';
+    const res = await convergeDossierSummaryBand({
+      initialText: sentence + '.', chapters: [], kind: 'qc', systemInstruction: 'mock',
+      normalizeBody: (raw: string) => raw, generateRewrite: async () => null,
+    });
+    assert.ok(!res.text.includes(sentence), res.text);
+    assert.ok(res.metrics?.clRewriteAudit?.some((a) => a.outcome.startsWith('cl03_fix_')));
+  });
+
+  await check('Run17 replay Saint toàn chương và rào C-S1', () => {
+    const checkpoint = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b/live-goic/run16-capbu/saint-goic-checkpoint.json';
+    if (fs.existsSync(checkpoint)) {
+      const data = JSON.parse(fs.readFileSync(checkpoint, 'utf8')) as { chapters: Array<{ id: string; text: string }> };
+      for (const chapter of data.chapters) {
+        const cut = applyCl08Cuts(chapter.text, chapter.id);
+        const fix = applyCl03DescriptiveFix(cut.text, chapter.id);
+        assert.deepEqual(lintClarity(fix.text, { sectionId: chapter.id }).violations, [], chapter.id);
+        assert.ok(fix.fixes.length <= 3, chapter.id);
+        if (chapter.id === 'period_next') {
+          assert.ok(fix.text.includes('Năm 2027 (51 tuổi) mở trục biến động tại Cung Lưu Mệnh Cung (Đinh Mùi) trùng cung Giao Hữu gốc, thể hiện qua '));
+        }
+      }
+    }
+    const original = 'Năm 2027 (51 tuổi) mở trục biến động tại Cung Lưu Mệnh Cung (Đinh Mùi) trùng cung Giao Hữu gốc';
+    for (const prefix of ['', '- ']) {
+      const data = JSON.parse(fs.readFileSync(checkpoint, 'utf8')) as { chapters: Array<{ id: string; text: string }> };
+      const chapter = data.chapters.find((item) => item.id === 'period_next');
+      assert.ok(chapter);
+      const text = prefix + chapter.text;
+      const result = applyCl08Cuts(text, 'period_next');
+      assert.ok(result.text.startsWith(prefix + original + ', thể hiện qua '), result.text);
+      assert.ok(result.text.split('\n')[0].startsWith(prefix + original + ', thể hiện qua '));
+      assert.ok(!lintClarity(result.text, { sectionId: 'period_next' }).violations.some((v) => v.rule === 'CL-08'));
+    }
+    const body = 'Đương số ghi 2 khoản chi vào sổ mỗi tuần.';
+    const first = 'Tóm lại: Dòng tiền và hậu phương ổn định nhờ sao tốt hỗ trợ kịp thời.';
+    const second = 'Tóm lại: Thị phi giấy tờ và chi phí bất ngờ gây căng thẳng dòng tiền.';
+    const dedup = applyCl03DescriptiveFix(body + '\n\n' + first + '\n\n' + second, 'period_next');
+    assert.equal((dedup.text.match(/Tóm lại: Đương số ghi 2 khoản chi vào sổ mỗi tuần/gu) ?? []).length, 1);
+    const otherChapter = applyCl03DescriptiveFix(first, 'chapter_overview');
+    assert.ok(!otherChapter.text.includes('Đương số ghi 3 mục tiêu công việc vào sổ mỗi tuần'), 'không tái dụng câu thân từ chương khác');
+    const isolated = 'Tóm lại: Đương số cân nhắc mọi việc thật kỹ lưỡng.';
+    assert.ok(applyCl03DescriptiveFix(isolated, 'chapter_overview').fixes.every((fix) => fix.route !== 'template'));
+    const abstract = 'Đương số cần duy trì thái độ thận trọng trong gia đình.\n\nTóm lại: Đương số cân nhắc mọi việc thật kỹ lưỡng.';
+    assert.ok(!applyCl03DescriptiveFix(abstract, 'chapter_overview').text.includes('Tóm lại: Đương số cần duy trì thái độ'));
+    assert.equal(applyCl03DescriptiveFix('Tóm lại: Đương số cân nhắc mọi việc thật kỹ lưỡng.', 'period_next', 3).fixes.length, 0);
+  });
+
+  await check('Run22 khử câu CL-08 trùng nguyên văn, giữ bản đầu', () => {
+    const dup = 'Đương số bước vào giai đoạn chuyển dịch bước ngoặt khi Đại Hạn dần khép lại để bước sang Đại Hạn mới tại Tật Ách.';
+    const text = dup + ' ' + dup;
+    const before = lintClarity(text, { sectionId: 'horizon_5y' }).violations;
+    const result = applyCl03DescriptiveFix(text, 'horizon_5y');
+    const after = lintClarity(result.text, { sectionId: 'horizon_5y' }).violations;
+    assert.equal(result.text.split(dup).length - 1, 1, result.text);
+    assert.ok(after.length < before.length, JSON.stringify({ before, after }));
+    assert.ok(result.fixes.some((f) => f.targetId === 'run22-dedupe'));
+    const clean = 'Đương số ghi 2 khoản chi vào sổ mỗi tuần.';
+    assert.equal(applyCl03DescriptiveFix(clean + ' ' + clean, 'horizon_5y').text, clean + ' ' + clean);
+  });
+
+  await check('Run23 idiom sức khỏe tách hành động + đọc điều khoản trước khi ký', () => {
+    const cases = [
+      ['palaces_social_health', 'Đương số cần duy trì chế độ ăn uống đúng giờ, ngủ đủ 7 tiếng mỗi đêm và đi khám sức khỏe tổng quát định kỳ vào tháng 6 hằng năm để kiểm soát ổn định các chỉ số cơ thể.'],
+      ['horizon_5y', 'Năm 2033 (Quý Sửu, 57 tuổi) công việc nội bộ và giấy tờ liên quan đến nhà cửa tại cung Huynh Đệ (Sửu) cần kiểm tra kỹ các điều khoản cam kết.'],
+    ];
+    for (const [sectionId, sentence] of cases) {
+      const result = applyCl03DescriptiveFix(sentence, sectionId);
+      assert.deepEqual(lintClarity(result.text, { sectionId }).violations, [], result.text);
+      assert.ok(result.fixes.length > 0, sentence);
+    }
+  });
+
+  await check('Run24 tách Khuyên đa hành động social_health', () => {
+    const cases = [
+      'Khuyên: Giữ lại toàn bộ biên lai giấy tờ và hồ sơ nhà đất của gia đình trong tủ khóa có chìa riêng, lập bảng kê chi tiết các khoản giao dịch tài chính với trưởng bối trước ngày 15 hàng tháng.',
+      'Khuyên: Lập danh sách 5 người thân thiết để giữ liên lạc định kỳ qua điện thoại vào ngày cuối tuần, không vay mượn tiền bạc với người ngoài mà không có giấy cam kết trả nợ trong 30 ngày.',
+      'Khuyên: Rà soát lại danh sách đối tác làm ăn trước ngày 20 hằng tháng, chấm dứt hợp tác với 2 cá nhân có biểu hiện gian dối tài chính hoặc chậm trễ bàn giao công việc quá 7 ngày.',
+    ];
+    for (const sentence of cases) {
+      const result = applyCl03DescriptiveFix(sentence, 'palaces_social_health');
+      assert.deepEqual(lintClarity(result.text, { sectionId: 'palaces_social_health' }).violations, [], result.text);
+      assert.ok(result.fixes.length > 0, sentence);
+    }
+  });
+
+  await check('Run25 idiom tranh chấp họ hàng + bullet điều khoản', () => {
+    const cases = [
+      ['chapter_overview', 'Khi đối diện với các tranh chấp họ hàng, đương số ghi rõ 2 nguyên tắc ứng xử và giới hạn thời gian giải quyết trong 7 ngày để tránh tranh cãi kéo dài [Nguồn: Nghê Hải Hạ].'],
+      ['horizon_10y', '3. Ghi rõ 3 điều khoản: tổng tiền 50 triệu đồng, hạn 6 tháng, điều kiện phạt cọc trên giấy tờ.'],
+    ];
+    for (const [sectionId, sentence] of cases) {
+      const result = applyCl03DescriptiveFix(sentence, sectionId);
+      assert.deepEqual(lintClarity(result.text, { sectionId }).violations, [], result.text);
+      assert.ok(result.fixes.length > 0, sentence);
+    }
+  });
+
+  await check('Run26 CL-01 kèm CL-03 vào ứng viên + idiom horizon', () => {
+    const cases = [
+      ['palaces_core', 'Điểm cần lưu ý là sự xuất hiện của Thiên Đồng tự hóa Kỵ, khiến cho các kế hoạch tài chính dễ bị thay đổi vào phút chót.'],
+      ['horizon_5y', 'Năm 2031 (Tân Hợi, 55 tuổi) quan hệ xã giao và hợp tác bên ngoài mở rộng nhưng tiềm ẩn rủi ro tranh chấp giấy tờ, dòng tiền đầu tư cần kiểm soát chặt chẽ.'],
+      ['horizon_5y', 'Năm 2033 (Quý Sửu, 57 tuổi) công việc và tài chính có chiều hướng khởi sắc nhờ sự hỗ trợ từ người thân, tuy nhiên các khoản chi lớn cần có kế hoạch dự phòng.'],
+    ];
+    for (const [sectionId, sentence] of cases) {
+      const result = applyCl03DescriptiveFix(sentence, sectionId);
+      assert.deepEqual(lintClarity(result.text, { sectionId }).violations, [], result.text);
+      assert.ok(result.fixes.length > 0, sentence);
+    }
+  });
+
+  await check('Run27 Pha7 gate-repair: đích danh r01/long/ratio + tách xác định + parse', () => {
+    const text = [
+      'Sự nghiệp và tài chính của đương số trong đại hạn hiện tại chịu sự chi phối mạnh mẽ từ các biến động tiền bạc và sự hỗ trợ ngầm của bộ sao phúc thiện, đòi hỏi sự cẩn trọng cao độ trong đầu tư.',
+      '',
+      '1. Tại Tý và Phúc Đức tại Thìn phản ánh đời sống tình cảm và nội tâm dễ phát sinh bất hòa, lo nghĩ thái quá.',
+      'Căn cứ: Phúc Đức: Cự Môn (thế yếu, Kỵ).',
+      'Khuyên: Dành 15 phút trò chuyện trực tiếp mỗi tối với vợ.',
+    ].join('\n');
+    const targets = collectGateTargets({
+      text,
+      openingSentence: text.split('\n')[0],
+      openingWords: 45,
+      ratioExceeded: true,
+    });
+    assert.ok(targets.some((t) => t.kind === 'opening' && t.maxWords === 32), JSON.stringify(targets));
+    assert.ok(targets.some((t) => t.kind === 'ratio'), JSON.stringify(targets));
+    assert.ok(!targets.some((t) => t.sentence.startsWith('Căn cứ') || t.sentence.startsWith('Khuyên')));
+    const split = deterministicSplitCandidate(
+      'Tại Tý và Phúc Đức tại Thìn phản ánh đời sống tình cảm và nội tâm dễ phát sinh bất hòa, lo nghĩ thái quá.',
+    );
+    assert.ok(split && split.includes('. Lo nghĩ thái quá.'), String(split));
+    const prompt = buildGateRepairPrompt(targets, ['[g-opening] quá dài']);
+    assert.ok(prompt.includes('g-opening') && prompt.includes('PHẢN HỒI'));
+    const parsed = parseGateRepairPayload('{"items":[{"id":"g-opening","replacement":"Đương số cần cẩn trọng khi đầu tư."}]}');
+    assert.equal(parsed?.get('g-opening'), 'Đương số cần cẩn trọng khi đầu tư.');
+    assert.equal(parseGateRepairPayload('không phải json'), null);
+    assert.ok(numbersPreservedSubset('Năm 2027 đương số 51 tuổi.', 'Năm 2027 đương số cần ghi sổ.'));
+    const famOpen = 'Hôn nhân của đương số trải qua nhiều giai đoạn thử thách và khoảng cách tình cảm do sao Thái Dương thế yếu tọa thủ hãm địa hội cùng Giải Thần gây ra [Nguồn: NH-STAR-012].';
+    const shortened = deterministicOpeningShorten(famOpen);
+    assert.ok(shortened && shortened.split('.')[0].split(/\s+/).length <= 25, String(shortened));
+    assert.deepEqual(lintClarity(shortened!, { sectionId: 'palaces_family' }).violations, []);
+    const breath = applyCl03DescriptiveFix('Khuyên: Hít thở sâu 15 phút mỗi sáng sớm.', 'quick_conclusion');
+    assert.deepEqual(lintClarity(breath.text, { sectionId: 'quick_conclusion' }).violations, [], breath.text);
+    assert.ok(breath.text.includes('15 phút') && breath.fixes.length > 0, breath.text);
+    assert.ok(!numbersPreservedSubset('Năm 2027 đương số 51 tuổi.', 'Năm 2028 đương số cần ghi sổ.'));
   });
 
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');

@@ -44,6 +44,7 @@ import {
   STRUCTURED_CL_REPAIR_MODEL,
   STRUCTURED_CL_TEMPERATURE,
   applyCl08Cuts,
+  applyCl03DescriptiveFix,
   buildStructuredClPrompt,
   buildStructuredClSchema,
   parseStructuredClPayload,
@@ -63,6 +64,13 @@ import {
   shortenPureStarListingDeterministic,
   splitGeneralLifeVerbOrCommaDeterministic,
 } from './chapter-retry.ts';
+import {
+  buildGateRepairPrompt,
+  collectGateTargets,
+  deterministicSplitCandidate,
+  numbersPreservedSubset,
+  parseGateRepairPayload,
+} from './gate-repair.ts';
 
 export type DossierSummaryKind = 'qc' | 'checklist';
 
@@ -1429,6 +1437,15 @@ export function applySummaryRatioFiller(
   return { text: curText, audit: curAudit, insertedCount };
 }
 
+/**
+ * Gói 1 mục 2: trần tường minh cho QC/checklist. Trước Pha 7 tối đa
+ * ky 2 + clarity 2 + band 2 + ratio 1 + proxy 2 = 9 lượt logic;
+ * Pha 7 (≤2) nằm trong trần 11 logic / 22 API thật, không +2 ngoài trần.
+ */
+export const MAX_SUMMARY_LLM_CALLS = 11;
+export const MAX_SUMMARY_API_CALLS = 22;
+export const SUMMARY_PHA7_MAX_TURNS = 2;
+
 export async function convergeDossierSummaryBand(params: {
   initialText: string;
   chapters: ReadonlyArray<{ id: string; text: string }>;
@@ -1439,6 +1456,8 @@ export async function convergeDossierSummaryBand(params: {
     prompt: string,
     systemInstruction: string,
     opts?: {
+      /** Ngân sách API thật còn lại của summary (trần 22 cộng failover). */
+      apiCallBudgetRemaining?: number;
       /** Lượt structured-output QC/ch.8: schema/mime/temperature/maxContinuations=0. */
       structured?: {
         responseSchema: Record<string, unknown>;
@@ -1448,7 +1467,7 @@ export async function convergeDossierSummaryBand(params: {
         model: string;
       };
     },
-  ) => Promise<string | { text: string | null; modelUsed?: string | null } | null>;
+  ) => Promise<string | { text: string | null; modelUsed?: string | null; apiCalls?: number } | null>;
 }): Promise<{
   text: string;
   audit: SummaryAuditResult;
@@ -1456,6 +1475,8 @@ export async function convergeDossierSummaryBand(params: {
     proxyFailedBefore: number;
     proxyFailedAfter: number;
     phaseCallCounts: { ratio: number; proxy: number };
+    llmCallCount?: number;
+    apiCallCount?: number;
     conclusionReuse?: ConclusionReuseTrace[];
     vagueConclusionCount?: number;
     clRewriteAudit?: Array<{
@@ -1488,14 +1509,31 @@ export async function convergeDossierSummaryBand(params: {
     cuts?: Array<{ targetId: string; rules: string[] }>;
   }> = [];
   let clOverflowTargetCount = 0;
+  let summaryLlmCallCount = 0;
+  let summaryApiCallCount = 0;
   const callGenerateRewrite = async (
     prompt: string,
     opts?: Parameters<typeof params.generateRewrite>[2],
   ): Promise<{ text: string | null; modelUsed: string | null }> => {
-    const raw = await params.generateRewrite(prompt, params.systemInstruction, opts);
+    if (
+      summaryLlmCallCount >= MAX_SUMMARY_LLM_CALLS ||
+      summaryApiCallCount >= MAX_SUMMARY_API_CALLS
+    ) {
+      return { text: null, modelUsed: null };
+    }
+    summaryLlmCallCount += 1;
+    const raw = await params.generateRewrite(prompt, params.systemInstruction, {
+      ...opts,
+      apiCallBudgetRemaining: MAX_SUMMARY_API_CALLS - summaryApiCallCount,
+    });
     if (raw && typeof raw === 'object') {
+      summaryApiCallCount +=
+        typeof raw.apiCalls === 'number' && Number.isFinite(raw.apiCalls) && raw.apiCalls >= 0
+          ? Math.floor(raw.apiCalls)
+          : 1;
       return { text: raw.text ?? null, modelUsed: raw.modelUsed ?? null };
     }
+    summaryApiCallCount += 1;
     return { text: raw ?? null, modelUsed: null };
   };
 
@@ -1509,6 +1547,23 @@ export async function convergeDossierSummaryBand(params: {
       lintClarity(afterText, summarySectionOpts).violations,
     ).ok;
   const bandDist = (wc: number) => (wc < band.min ? band.min - wc : wc > band.max ? wc - band.max : 0);
+  // QC cũng chạy sửa CL mô tả trước các bước hội tụ có thể thay câu gốc.
+  if (params.kind === 'qc') {
+    const fix = applyCl03DescriptiveFix(currentText, summarySectionOpts.sectionId);
+    if (fix.fixes.length > 0 && fix.fixes.every((f) => f.route === 'idiom')) {
+      const candidate = applyCl00Normalize(params.normalizeBody(fix.text)).text;
+      const audit = auditDossierSummaryText(candidate, params.chapters, params.kind);
+      if (clMultisetOk(currentText, candidate) &&
+          audit.clarityIssueCount <= currentAudit.clarityIssueCount &&
+          audit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
+          audit.kyViolations <= currentAudit.kyViolations &&
+          bandDist(audit.wordCount) <= bandDist(currentAudit.wordCount) + 60) {
+        currentText = candidate;
+        currentAudit = audit;
+        clRewriteAudit.push({ round: 0, targetIds: fix.fixes.map((f) => f.targetId), overflowTargetIds: [], modelUsed: null, outcome: 'cl03_fix_' + fix.fixes.length });
+      }
+    }
+  }
   const markerNorm = normalizePalaceConclusionMarkers(currentText);
   if (markerNorm.changed) {
     const candText = applyCl00Normalize(params.normalizeBody(markerNorm.text)).text;
@@ -1903,6 +1958,34 @@ export async function convergeDossierSummaryBand(params: {
           modelUsed: null,
           outcome: 'cl08_cut_' + cutResult.cuts.length,
           cuts: cutResult.cuts.map((c) => ({ targetId: c.targetId, rules: c.rules })),
+        });
+      }
+    }
+  }
+  // Chu kỳ tiếp run5 panel 5/5: CL-03/CL-05 câu mô tả QC/ch.8.
+  if (currentAudit.clarityIssueCount > 0) {
+    const sectionId = params.kind === 'qc' ? 'quick_conclusion' : 'horizon_10y';
+    const fixResult = applyCl03DescriptiveFix(currentText, sectionId);
+    if (fixResult.fixes.length > 0 && fixResult.text !== currentText) {
+      const candText = applyCl00Normalize(params.normalizeBody(fixResult.text)).text;
+      const candAudit = auditDossierSummaryText(candText, params.chapters, params.kind);
+      if (
+        candAudit.clarityIssueCount < currentAudit.clarityIssueCount &&
+        candAudit.unmatchedSourceTokens.length <= currentAudit.unmatchedSourceTokens.length &&
+        candAudit.kyViolations <= currentAudit.kyViolations &&
+        clarityErrorsNonRegressing(currentText, candText, params.kind) &&
+        clMultisetOk(currentText, candText) &&
+        bandDist(candAudit.wordCount) <= bandDist(currentAudit.wordCount) + 60
+      ) {
+        currentText = candText;
+        currentAudit = candAudit;
+        clRewriteAudit.push({
+          round: 2,
+          targetIds: fixResult.fixes.map((c) => c.targetId),
+          overflowTargetIds: [],
+          modelUsed: null,
+          outcome: 'cl03_fix_' + fixResult.fixes.length,
+          cuts: fixResult.fixes.map((c) => ({ targetId: c.targetId, rules: c.rules })),
         });
       }
     }
@@ -2953,6 +3036,142 @@ export async function convergeDossierSummaryBand(params: {
   // C-1 điểm áp cuối: bắt pha LLM viết lại làm dòng kết luận mơ hồ trở lại.
   runConclusionFixes('late');
   currentAudit = auditDossierSummaryText(currentText, params.chapters, params.kind);
+
+  // Pha 7 (panel chiến lược run27 b+d): QC/checklist còn trượt ratio/câu
+  // dài sau filler (hết chỗ band) thì giảm tử số đích danh: tách xác định
+  // trước, repair model tối đa 2 lượt, nhận chỉ khi ratio giảm và không
+  // hồi quy clarity/token lạ/Kỵ/checklist/mơ hồ/band/proxy.
+  {
+    const ratioCap =
+      params.kind === 'qc'
+        ? STAR_PALACE_RATIO_THRESHOLDS.quick_conclusion
+        : STAR_PALACE_RATIO_THRESHOLDS.horizon_10y;
+    const gateAcceptSummary = (candText: string): boolean => {
+      if (!candText || candText === currentText) return false;
+      const candAudit = auditDossierSummaryText(candText, params.chapters, params.kind);
+      const ratioProgress =
+        (candAudit.starPalaceSentenceWordRatio ?? 1) <
+        (currentAudit.starPalaceSentenceWordRatio ?? 1) - 0.0001;
+      if (!ratioProgress && !candAudit.passed) return false;
+      if (candAudit.clarityIssueCount > currentAudit.clarityIssueCount) return false;
+      if (candAudit.unmatchedSourceTokens.length > currentAudit.unmatchedSourceTokens.length) return false;
+      if (candAudit.kyViolations > currentAudit.kyViolations) return false;
+      if (candAudit.checklistViolations > currentAudit.checklistViolations) return false;
+      if ((candAudit.vagueConclusionCount ?? 0) > (currentAudit.vagueConclusionCount ?? 0)) return false;
+      if ((candAudit.r03Violations ?? 0) > (currentAudit.r03Violations ?? 0)) return false;
+      if (bandDist(candAudit.wordCount) > bandDist(currentAudit.wordCount)) return false;
+      if (
+        auditProxyClarity(candText, summarySectionOpts).failedCount >
+        auditProxyClarity(currentText, summarySectionOpts).failedCount
+      )
+        return false;
+      currentText = candText;
+      currentAudit = candAudit;
+      return true;
+    };
+    const summaryTargets = () =>
+      collectGateTargets({
+        text: currentText,
+        ratioExceeded:
+          (currentAudit.starPalaceSentenceWordRatio ?? 0) > ratioCap,
+      });
+    const gate7Eligible =
+      !currentAudit.passed &&
+      currentAudit.clarityIssueCount === 0 &&
+      currentAudit.unmatchedSourceTokens.length === 0 &&
+      currentAudit.kyViolations === 0 &&
+      currentAudit.checklistViolations === 0 &&
+      (currentAudit.vagueConclusionCount ?? 0) === 0 &&
+      bandDist(currentAudit.wordCount) === 0 &&
+      (currentAudit.starPalaceSentenceWordRatio ?? 0) > ratioCap;
+    if (gate7Eligible) {
+      for (let round = 0; round < 3 && !currentAudit.passed; round += 1) {
+        let progressed = false;
+        for (const t of summaryTargets()) {
+          const cand = deterministicSplitCandidate(t.sentence);
+          if (!cand || !currentText.includes(t.sentence)) continue;
+          if (gateAcceptSummary(currentText.replace(t.sentence, cand))) {
+            progressed = true;
+            if (currentAudit.passed) break;
+          }
+        }
+        if (!progressed) break;
+      }
+    }
+    let gateFeedback: string[] = [];
+    for (let turn = 1; turn <= SUMMARY_PHA7_MAX_TURNS && gate7Eligible && !currentAudit.passed && summaryLlmCallCount < MAX_SUMMARY_LLM_CALLS && summaryApiCallCount < MAX_SUMMARY_API_CALLS; turn += 1) {
+      const targets = summaryTargets();
+      if (targets.length === 0) break;
+      qcPhaseCallCounts.ratio += 1;
+      const { text: raw } = await callGenerateRewrite(
+        buildGateRepairPrompt(targets, gateFeedback),
+        {
+          structured: {
+            responseSchema: {
+              type: 'object',
+              properties: {
+                items: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      id: { type: 'string' },
+                      replacement: { type: 'string' },
+                    },
+                    required: ['id', 'replacement'],
+                  },
+                },
+              },
+              required: ['items'],
+            },
+            responseMimeType: 'application/json',
+            temperature: STRUCTURED_CL_TEMPERATURE,
+            maxContinuations: 0,
+            model: STRUCTURED_CL_REPAIR_MODEL,
+          },
+        },
+      );
+      const payload = raw ? parseGateRepairPayload(raw) : null;
+      if (!payload) {
+        gateFeedback = ['Bản trước không phải JSON đúng dạng {"items":[{"id":...,"replacement":...}]}.'];
+        continue;
+      }
+      gateFeedback = [];
+      let applied = 0;
+      for (const t of targets) {
+        if (currentAudit.passed) break;
+        const rep = payload.get(t.id)?.trim();
+        if (!rep) {
+          gateFeedback.push('[' + t.id + '] thiếu bản thay thế.');
+          continue;
+        }
+        if (countWords(rep) > t.maxWords) {
+          gateFeedback.push('[' + t.id + '] bản thay thế vượt trần ' + t.maxWords + ' từ; rút ngắn thêm.');
+          continue;
+        }
+        if (!numbersPreservedSubset(t.sentence, rep)) {
+          gateFeedback.push('[' + t.id + '] bản thay thế chứa số không có trong câu gốc; bỏ số mới.');
+          continue;
+        }
+        if (!currentText.includes(t.sentence)) continue;
+        if (gateAcceptSummary(currentText.replace(t.sentence, rep))) {
+          applied += 1;
+        } else {
+          gateFeedback.push(
+            '[' + t.id + '] bản thay thế bị audit từ chối (ratio không giảm hoặc sinh lỗi clarity/proxy/token lạ); rút ngắn hơn nữa, giữ nguyên tên sao/cung/Hóa, câu đời sống rõ chủ thể + động từ.',
+          );
+        }
+      }
+      console.info(
+        '[dossier-summary] gate7 (' + params.kind + ') turn=' + turn +
+          ' applied=' + applied + ' ratio=' +
+          (currentAudit.starPalaceSentenceWordRatio ?? 0).toFixed(4) +
+          '/' + ratioCap + ' passed=' + currentAudit.passed,
+      );
+      if (applied === 0 && gateFeedback.length === 0) break;
+    }
+    qcProxyFailedAfter = auditProxyClarity(currentText, summarySectionOpts).failedCount;
+  }
   // Vết chỉ tính thay thế còn tồn tại trong văn cuối.
   const finalTrace = conclusionReuseState.trace.filter((t) =>
     c1Norm(currentText).includes(c1Norm(t.replacementLine)),
@@ -2971,6 +3190,8 @@ export async function convergeDossierSummaryBand(params: {
       proxyFailedBefore: qcProxyFailedBefore,
       proxyFailedAfter: qcProxyFailedAfter,
       phaseCallCounts: qcPhaseCallCounts,
+      llmCallCount: summaryLlmCallCount,
+      apiCallCount: summaryApiCallCount,
       conclusionReuse: finalTrace,
       vagueConclusionCount: currentAudit.vagueConclusionCount ?? 0,
       ...(clRewriteAudit.length > 0 ? { clRewriteAudit } : {}),

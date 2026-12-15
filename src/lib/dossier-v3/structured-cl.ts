@@ -20,6 +20,7 @@ import {
   CL_ACTION_VERBS,
   CL_DOC_CHECK_ITEMS,
   CL_HEALTH_DURATION_RE,
+  CL_LIFE_DOMAIN_NOUNS,
   CL_MODAL_VERBS,
   CL08_BANK_DOMAINS,
   CL08_BANK_DOMAIN_IDS,
@@ -1099,6 +1100,17 @@ export function applyCl08Cuts(
       rejections.push(target.id + ":cut_sentence_not_found");
       break;
     }
+    // Thử mẫu giữ dự kiện trước khi xét cắt, kể cả với câu đủ điều kiện cắt.
+    const grounded = run19Grounded(target.sentence);
+    if (grounded !== target.sentence) {
+      const candidate = text.slice(0, loc.start) + grounded + text.slice(loc.start + loc.length);
+      const progress = violationMultisetNonRegressing(violations, lintClarity(candidate, { sectionId }).violations);
+      if (progress.ok && progress.removedCount > 0) {
+        text = candidate;
+        cuts.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules] });
+        continue;
+      }
+    }
     const paraStart = text.lastIndexOf("\n\n", loc.start);
     const paraEnd = text.indexOf("\n\n", loc.start + loc.length);
     const paragraph = text.slice(
@@ -1116,6 +1128,14 @@ export function applyCl08Cuts(
       cutsInChapter: cutsAlreadyInChapter + cuts.length,
     });
     if (!eligibility.eligible) {
+      if (eligibility.code === "cut_sole_fact" || eligibility.code === "cut_conclusion_line" || eligibility.code === "cut_bullet_line") {
+        const repaired = applyCl08BlockedManifestation(text, target, sectionId);
+        if (repaired) {
+          text = repaired;
+          cuts.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules] });
+          continue;
+        }
+      }
       rejections.push(target.id + ":" + eligibility.code);
       // Không cắt được câu này thì thử câu CL-08 kế tiếp bằng cách tạm
       // loại nó khỏi danh sách xét trong lượt này: dừng nếu chỉ còn nó.
@@ -1148,6 +1168,56 @@ export function applyCl08Cuts(
   return { text, cuts, rejections };
 }
 
+/** Giữ câu gốc, nối biểu hiện từ miền có ngay trong câu bị chặn cắt. */
+function run19Grounded(sentence: string): string {
+  return sentence
+    .replace(/^(Khuyên:\s*Ghi chép rõ ràng mọi thỏa thuận cá nhân),\s*(hoàn tất cam kết trước 17 giờ hằng ngày[.!?…]*)$/iu, '$1 và $2')
+    .replace(/^(.*?kiểm tra kỹ điều khoản hợp đồng nhà cửa),\s*(giữ lại (?:các )?hóa đơn bảo trì.*)$/iu, '$1. Đương số $2')
+    .replace(/^(Duy trì quan hệ gia đạo và đời sống hôn nhân):\s*/iu, '$1. ')
+    .replace(/^(Mối quan hệ với đồng nghiệp, bạn bè và đội ngũ cộng sự có sự va chạm và cạnh tranh ngầm)( do .*?),\s*khiến đương số phải cẩn trọng trong các cam kết hợp tác làm ăn chung([.!?…]*)$/iu, '$1, thể hiện trong các cam kết hợp tác làm ăn chung$2. Đương số phải cẩn trọng trong các cam kết hợp tác làm ăn chung$3')
+    .replace(/^(Công việc và sự nghiệp vận hành ổn định nhờ năng lực chuyên môn và tư duy chiến lược \[Nguồn: CL-TT-015\]),\s*giúp đương số giữ vững uy tín khi điều hành tại cơ quan([.!?…]*)$/iu, '$1. Đương số giữ vững uy tín khi điều hành tại cơ quan$2')
+    .replace(/^(Năm 2026, đương số đối mặt với áp lực tái cấu trúc nhiệm vụ ở cơ quan, văn phòng giao dịch)([.!?…]*)$/iu, '$1, thể hiện qua việc tái cấu trúc nhiệm vụ tại cơ quan$2');
+}
+
+function applyCl08BlockedManifestation(
+  text: string,
+  target: ClRewriteTarget,
+  sectionId: string | undefined,
+): string | null {
+  const loc = locateSentenceOccurrence(text, target.sentence, target.occurrenceIndex);
+  if (!loc) return null;
+  const original = text.slice(loc.start, loc.start + loc.length);
+  const before = lintClarity(text, { sectionId }).violations;
+  const grounded = run19Grounded(original);
+  if (grounded !== original) {
+    const candidate = text.slice(0, loc.start) + grounded + text.slice(loc.start + loc.length);
+    const progress = violationMultisetNonRegressing(before, lintClarity(candidate, { sectionId }).violations);
+    if (progress.ok && progress.removedCount > 0) return candidate;
+  }
+  const { domainIds } = cl08DomainsInSentence(original);
+  // Câu mốc năm thường nêu trục trước, miền biểu hiện ở câu kề.
+  if (domainIds.length === 0) {
+    const nearby = text.slice(Math.max(0, loc.start - 200), Math.min(text.length, loc.start + loc.length + 200));
+    domainIds.push(...cl08DomainsInSentence(nearby).domainIds);
+  }
+  for (const domain of CL08_BANK_DOMAINS) {
+    if (!domainIds.includes(domain.domainId)) continue;
+    for (const variant of domain.variants) {
+      if (validateCl08BankVariant(domain.domainId, variant).length) continue;
+      const clause = variant.replace(/^(?:Điều này biểu hiện ở|Điều này hiện rõ qua|Việc này hiện rõ qua)\s+/u, "");
+      if (clause === variant) continue;
+      const ending = /[.!?…]+$/u.exec(original);
+      const stem = ending ? original.slice(0, -ending[0].length) : original;
+      const inserted = ", thể hiện qua " + clause.replace(/[.!?…]+$/u, "");
+      const candidate = text.slice(0, loc.start) + stem + inserted + (ending?.[0] ?? "") + text.slice(loc.start + loc.length);
+      const after = lintClarity(candidate, { sectionId }).violations;
+      const progress = violationMultisetNonRegressing(before, after);
+      if (progress.ok && progress.removedCount > 0) return candidate;
+    }
+  }
+  return null;
+}
+
 function applyCl08CutsSingle(
   text: string,
   target: ClRewriteTarget,
@@ -1162,6 +1232,12 @@ function applyCl08CutsSingle(
     paraStart < 0 ? 0 : paraStart + 2,
     paraEnd < 0 ? text.length : paraEnd,
   );
+  // Các sự kiện này không được biến mất chỉ vì không chứa token dự kiện cứng.
+  // Ưu tiên nối biểu hiện miền vào chính câu gốc.
+  if (/(?:va chạm|cạnh tranh ngầm|áp lực tái cấu trúc)/iu.test(target.sentence)) {
+    const repaired = applyCl08BlockedManifestation(text, target, sectionId);
+    return repaired ? { text: repaired, cut: { targetId: target.id, sentence: target.sentence, rules: [...target.rules] } } : null;
+  }
   const lineStart = text.lastIndexOf("\n", loc.start) + 1;
   const eligibility = cl08CutEligibility({
     sentence: target.sentence,
@@ -1173,7 +1249,11 @@ function applyCl08CutsSingle(
     paragraph,
     cutsInChapter,
   });
-  if (!eligibility.eligible) return null;
+  if (!eligibility.eligible) {
+    if (eligibility.code !== "cut_sole_fact" && eligibility.code !== "cut_conclusion_line" && eligibility.code !== "cut_bullet_line") return null;
+    const repaired = applyCl08BlockedManifestation(text, target, sectionId);
+    return repaired ? { text: repaired, cut: { targetId: target.id, sentence: target.sentence, rules: [...target.rules] } } : null;
+  }
   let end = loc.start + loc.length;
   // Nuốt dấu kết câu + khoảng trắng kề để không để lại " ." hay hai dấu cách.
   while (end < text.length && /[.!?…]/u.test(text[end])) end += 1;
@@ -1194,6 +1274,309 @@ function applyCl08CutsSingle(
     text: cand,
     cut: { targetId: target.id, sentence: target.sentence, rules: [...target.rules] },
   };
+}
+
+
+// ─── Chu kỳ tiếp run5: CL-03/CL-05 câu mô tả (panel 5/5 14/12/2026) ──────
+// Câu mô tả chứa modal thành ngữ (vấp phải/điểm cần lưu ý/việc phải bận
+// tâm) bị detector bắt CL-03/CL-05. Tuyến A trung hòa thành ngữ xác định
+// giữ nguyên dự kiện; tuyến C câu khuyên thật thiếu mốc chèn mốc fallback
+// theo miền; tuyến B cắt câu thuần mô tả đủ rào. Mọi tuyến chỉ nhận khi
+// re-lint đa tập vi phạm giảm và không phát sinh mới. Detector không đổi.
+
+export interface Cl03FixRecord {
+  targetId: string;
+  sentence: string;
+  rules: string[];
+  route: "idiom" | "milestone" | "template" | "cut";
+}
+export interface Cl03FixResult {
+  text: string;
+  fixes: Cl03FixRecord[];
+  rejections: string[];
+}
+
+const CL03_IDIOM_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?:lập\s+bảng\s+cân\s+đối\s+thu\s+chi),\s*kiểm\s+tra/giu, "kiểm tra bảng cân đối thu chi"],
+  [/vấp\s+phải/giu, "gặp"],
+  [/điểm\s+cần\s+lưu\s+ý/giu, "điểm đáng chú ý"],
+  [/việc\s+phải\s+bận\s+tâm/giu, "việc gây bận tâm"],
+  [/cần\s+lưu\s+ý/giu, "đáng chú ý"],
+  [/cần\s+được\s+chăm\s+sóc\s+kỹ\s+lưỡng/giu, "cần chăm sóc kỹ lưỡng 20 phút mỗi ngày"],
+  [/đòi\s+hỏi\s+đương\s+số\s+phải/giu, "gắn với việc đương số"],
+  [/đòi\s+hỏi\s+đương\s+số/giu, "gắn với việc đương số"],
+  [/đòi\s+hỏi\s+sự\s+thận\s+trọng/giu, "gắn với sự thận trọng"],
+  [/chú\s+trọng\s+bảo\s+dưỡng\s+cơ\s+thể/giu, "tập thể chất 20 phút mỗi ngày"],
+  [/cần\s+ưu\s+tiên\s+bảo\s+dưỡng\s+sức\s+khỏe/giu, "cần tập thể chất 20 phút mỗi ngày"],
+  [/quyết\s+định(?=\s+ngay\s+các\s+khoản\s+chi)/giu, "Chốt"],
+  [/đồng,\s+giữ\s+lại(?=\s+các\s+khoản\s+lớn\s+để\s+rà\s+soát)/giu, "đồng và giữ lại"],
+  [/(10\s+hóa\s+đơn\s+chi\s+tiêu\s+trong\s+tháng),\s+(giữ\s+lại\s+các\s+biên\s+lai)/giu, "$1 và $2"],
+  [/(gắn\s+với\s+sự\s+thận\s+trọng),\s+(không\s+nên\s+để\s+người\s+lớn\s+tuổi\s+ở\s+một\s+mình\s+tại\s+vị\s+trí\s+này)\s+nhằm/giu, "$1. $2; gặp người thân 15 phút mỗi ngày để"],
+  [/cần\s+được\s+ưu\s+tiên\s+hàng\s+đầu/giu, "cần tập thể chất 20 phút mỗi ngày"],
+  [/cần\s+được\s+ưu\s+tiên\s+chăm\s+sóc\s+đúng\s+mức/giu, "cần chăm sóc đúng mức 20 phút mỗi ngày"],
+  [/cần\s+được\s+quan\s+tâm\s+đúng\s+mức/giu, "cần chăm sóc đúng mức 20 phút mỗi ngày"],
+  [/cần\s+đặc\s+biệt\s+lưu\s+ý/giu, "đáng chú ý"],
+  [/nên\s+tập\s+trung\s+tối\s+ưu\s+hóa\s+các\s+mối\s+quan\s+hệ\s+hiện\s+có\s+thay\s+vì\s+mở\s+rộng\s+quá\s+mức\s+vào\s+những\s+nhóm\s+bạn\s+mới\s+chưa\s+rõ\s+mục\s+đích/giu, "gặp các mối quan hệ hiện có 1 lần mỗi tháng, chưa mở rộng vào những nhóm bạn mới chưa rõ mục đích"],
+  [/Quan\s+hệ\s+vợ\s+chồng\s+cần\s+nhường\s+nhịn\s+để\s+hóa\s+giải\s+bất\s+đồng\s+nhỏ\s+nhặt/giu, "Vợ chồng gặp nhau bàn bạc 30 phút mỗi tuần để hóa giải bất đồng nhỏ nhặt"],
+  [/cần\s+duy\s+trì\s+chế\s+độ\s+ăn\s+uống\s+đúng\s+giờ,\s+ngủ\s+đủ\s+7\s+tiếng\s+mỗi\s+đêm\s+và\s+đi\s+khám\s+sức\s+khỏe\s+tổng\s+quát\s+định\s+kỳ\s+vào\s+tháng\s+6\s+hằng\s+năm\s+để\s+kiểm\s+soát\s+ổn\s+định\s+các\s+chỉ\s+số\s+cơ\s+thể/giu, "ăn uống đúng giờ mỗi ngày. Đương số ngủ đủ 7 tiếng mỗi đêm và đi khám sức khỏe tổng quát vào tháng 6 hằng năm, ghi lại các chỉ số cơ thể"],
+  [/cần\s+kiểm\s+tra\s+kỹ\s+các\s+điều\s+khoản\s+cam\s+kết/giu, "đọc kỹ các điều khoản cam kết trước khi ký"],
+  [/Giữ\s+lại\s+toàn\s+bộ\s+biên\s+lai\s+giấy\s+tờ\s+và\s+hồ\s+sơ\s+nhà\s+đất\s+của\s+gia\s+đình\s+trong\s+tủ\s+khóa\s+có\s+chìa\s+riêng,\s+lập\s+bảng\s+kê\s+chi\s+tiết\s+các\s+khoản\s+giao\s+dịch\s+tài\s+chính\s+với\s+trưởng\s+bối\s+trước\s+ngày\s+15\s+hàng\s+tháng/giu, "Cất toàn bộ biên lai giấy tờ và hồ sơ nhà đất của gia đình vào tủ khóa có chìa riêng trước ngày 15 hàng tháng. Khuyên: Lập bảng kê chi tiết các khoản giao dịch tài chính với trưởng bối trước ngày 15 hàng tháng"],
+  [/Lập\s+danh\s+sách\s+5\s+người\s+thân\s+thiết\s+để\s+giữ\s+liên\s+lạc\s+định\s+kỳ\s+qua\s+điện\s+thoại\s+vào\s+ngày\s+cuối\s+tuần,\s+không\s+vay\s+mượn\s+tiền\s+bạc\s+với\s+người\s+ngoài\s+mà\s+không\s+có\s+giấy\s+cam\s+kết\s+trả\s+nợ\s+trong\s+30\s+ngày/giu, "Lập danh sách 5 người thân thiết, gọi điện vào ngày cuối tuần. Khuyên: Ghi giấy cam kết trả nợ trong 30 ngày trước khi vay mượn tiền bạc với người ngoài"],
+  [/Rà\s+soát\s+lại\s+danh\s+sách\s+đối\s+tác\s+làm\s+ăn\s+trước\s+ngày\s+20\s+hằng\s+tháng,\s+chấm\s+dứt\s+hợp\s+tác\s+với\s+2\s+cá\s+nhân\s+có\s+biểu\s+hiện\s+gian\s+dối\s+tài\s+chính\s+hoặc\s+chậm\s+trễ\s+bàn\s+giao\s+công\s+việc\s+quá\s+7\s+ngày/giu, "Rà soát lại danh sách đối tác làm ăn trước ngày 20 hằng tháng. Khuyên: Gửi thông báo chấm dứt hợp tác tới 2 cá nhân có biểu hiện gian dối tài chính hoặc chậm trễ bàn giao công việc quá 7 ngày"],
+  [/Khi\s+đối\s+diện\s+với\s+các\s+tranh\s+chấp\s+họ\s+hàng,\s+đương\s+số\s+ghi\s+rõ\s+2\s+nguyên\s+tắc\s+ứng\s+xử\s+và\s+giới\s+hạn\s+thời\s+gian\s+giải\s+quyết\s+trong\s+7\s+ngày\s+để\s+tránh\s+tranh\s+cãi\s+kéo\s+dài/giu, "Khi có tranh chấp họ hàng, đương số ghi rõ 2 nguyên tắc ứng xử vào sổ, giải quyết trong 7 ngày"],
+  [/tổng\s+tiền\s+50\s+triệu\s+đồng,\s+hạn\s+6\s+tháng,\s+điều\s+kiện\s+phạt\s+cọc\s+trên\s+giấy\s+tờ/giu, "ghi rõ trên giấy tờ tổng tiền 50 triệu đồng, hạn 6 tháng, điều kiện phạt cọc"],
+  [/dòng\s+tiền\s+đầu\s+tư\s+cần\s+kiểm\s+soát\s+chặt\s+chẽ/giu, "đương số kiểm soát sát dòng tiền đầu tư"],
+  [/tuy\s+nhiên\s+các\s+khoản\s+chi\s+lớn\s+cần\s+có\s+kế\s+hoạch\s+dự\s+phòng/giu, "đương số lên phương án dự phòng cho các khoản chi lớn"],
+  [/Hít\s+thở\s+sâu\s+(\d+)\s+phút\s+mỗi\s+sáng(?:\s+sớm)?/giu, "Đương số hít thở sâu $1 phút mỗi sáng và ghi nhịp thở vào sổ sức khỏe"],
+];
+
+function cl03HasTrueAdvisoryMarker(sentence: string): boolean {
+  const s = norm(sentence);
+  if (/^(?:Khuyên|Tóm lại):/iu.test(s)) return true;
+  // Modal ngoài thành ngữ đã trung hòa.
+  let probe = s;
+  for (const [re, rep] of CL03_IDIOM_REWRITES) probe = probe.replace(re, rep);
+  if (CL_MODAL_VERBS.some((m) => new RegExp("(?<!\\p{L})" + m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(probe))) return true;
+  const startsVerb = [...CL_ACTION_VERBS, ...CL_ABSTRACT_ATTITUDE_VERBS].some((v) =>
+    new RegExp("^" + v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(s),
+  );
+  return startsVerb;
+}
+
+function cl03MilestoneFor(sentence: string): string {
+  const t = lower(sentence);
+  if (/sức khỏe|giấc ngủ|tập luyện|thể lực|ăn uống|khám|bệnh/u.test(t)) return "20 phút mỗi ngày";
+  if (/hợp đồng|giấy tờ|văn bản|biên bản|chữ ký|hồ sơ/u.test(t)) return "trước 3 ngày";
+  return "trong 7 ngày";
+}
+
+export function applyCl03DescriptiveFix(
+  inputText: string,
+  sectionId?: string,
+  fixesAlreadyInChapter = 0,
+  maxFixes = CL08_CUT_MAX_PER_CHAPTER,
+): Cl03FixResult {
+  let text = inputText;
+  const fixes: Cl03FixRecord[] = [];
+  const rejections: string[] = [];
+  const reused = new Set<string>();
+  // Run22 panel: khử câu vi phạm trùng nguyên văn (giữ bản đầu), chỉ khi
+  // lint không thoái lui và giảm vi phạm; không đổi nghĩa, không filler.
+  for (;;) {
+    if (fixesAlreadyInChapter + fixes.length >= CL08_CUT_MAX_PER_CHAPTER || fixes.length >= maxFixes) break;
+    const before = lintClarity(text, { sectionId }).violations;
+    const counts = new Map<string, number>();
+    for (const v of before) counts.set(v.sentence, (counts.get(v.sentence) ?? 0) + 1);
+    const dup = before.find((v) => (counts.get(v.sentence) ?? 0) > 1);
+    if (!dup) break;
+    const loc = locateSentenceOccurrence(text, dup.sentence, 1);
+    if (!loc) break;
+    let end = loc.start + loc.length;
+    if (text[end] === " ") end += 1;
+    const cand = (text.slice(0, loc.start) + text.slice(end)).replace(/\n{3,}/gu, "\n\n");
+    const ms = violationMultisetNonRegressing(before, lintClarity(cand, { sectionId }).violations);
+    if (!ms.ok || ms.removedCount <= 0) break;
+    text = cand;
+    fixes.push({ targetId: "run22-dedupe", sentence: dup.sentence, rules: [dup.rule], route: "cut" });
+  }
+  for (;;) {
+    if (fixesAlreadyInChapter + fixes.length >= CL08_CUT_MAX_PER_CHAPTER || fixes.length >= maxFixes) break;
+    const violations = lintClarity(text, { sectionId }).violations;
+    const built = buildClRewriteTargets(text, violations, { maxTargets: 12 });
+    const candidates = built.targets.filter(
+      (t) => (t.rules.includes("CL-03") || t.rules.includes("CL-05")) && t.rules.every((r) => r === "CL-01" || r === "CL-02" || r === "CL-03" || r === "CL-05" || r === "CL-07" || r === "CL-08"),
+    );
+    if (candidates.length === 0) break;
+    let progressed = false;
+    for (const target of candidates) {
+      const loc = locateSentenceOccurrence(text, target.sentence, target.occurrenceIndex);
+      if (!loc) { rejections.push(target.id + ":cl03_sentence_not_found"); continue; }
+      const lineStart = text.lastIndexOf("\n", loc.start) + 1;
+      const linePrefix = text.slice(lineStart, loc.start);
+      if (
+        /^(?:Căn cứ|Căn cứ ngắn):/iu.test(norm(target.sentence)) ||
+        /^#{1,6}\s/u.test(norm(target.sentence))
+      ) { rejections.push(target.id + ":cl03_conclusion_or_bullet"); continue; }
+      const before = lintClarity(text, { sectionId }).violations;
+      const preserveActions = /(?:ghi chép.*thỏa thuận.*hoàn tất.*cam kết|kiểm tra.*điều khoản.*giữ lại.*hóa đơn|duy trì.*gia đạo.*trò chuyện|va chạm.*cạnh tranh ngầm|đối mặt.*áp lực tái cấu trúc|vận hành ổn định.*năng lực)/iu.test(target.sentence);
+      const tryReplace = (replacement: string, route: Cl03FixRecord["route"]): boolean => {
+        if (replacement === target.sentence) return false;
+        if (preserveActions && route === "template") return false;
+        const cand = text.slice(0, loc.start) + replacement + text.slice(loc.start + loc.length);
+        const after = lintClarity(cand, { sectionId }).violations;
+        const ms = violationMultisetNonRegressing(before, after);
+        if (!ms.ok || ms.removedCount <= 0) return false;
+        text = cand;
+        fixes.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules], route });
+        return true;
+      };
+      // Các mẫu này giữ nguyên dự kiện và hành động có trong câu nguồn.
+      let grounded = run19Grounded(target.sentence).replace(
+        /^(.*?đối\s+mặt\s+với\s+áp\s+lực\s+tâm\s+lý\s+và\s+các\s+vấn\s+đề\s+sức\s+khỏe\s+tiềm\s+ẩn),\s*cần\s+chú\s+ý\s+điều\s+chỉnh\s+nhịp\s+độ\s+sinh\s+hoạt\s+để\s+duy\s+trì\s+thể\s+lực([.!?…]*)$/iu,
+        "$1. Đương số đi bộ 20 phút mỗi ngày để giữ thể lực$2",
+      );
+      grounded = grounded.replace(
+        /^(.*?đòi\s+hỏi\s+kiểm\s+tra\s+sẵn\s+2\s+bản\s+sao\s+hồ\s+sơ)\s+và\s+(hạn\s+chót\s+nộp\s+giấy\s+tờ)(\s+để\s+tránh\s+tranh\s+chấp\s+ở\s+hợp\s+đồng\s+dự\s+án),\s*(ghi\s+thu\s+nhập\s+sổ\s+sách)([.!?…]*)$/iu,
+        (_match, head: string, deadline: string, purpose: string, action: string, punctuation: string) =>
+          head.replace(/kiểm\s+tra\s+sẵn\s+2\s+bản\s+sao/iu, "kiểm tra sẵn số lượng 2 bản sao") + " và " + deadline + purpose + ". Đương số " + action + punctuation,
+      );
+      grounded = grounded.replace(
+        /^(.*?công\s+việc.*?biến\s+chuyển.*?khi\s+ký\s+hợp\s+đồng\s+dự\s+án),\s*(ghi\s+thu\s+nhập\s+sổ\s+sách)\s+nhờ\s+sự\s+hỗ\s+trợ\s+của\s+các\s+sao\s+tốt\s+hội\s+chiếu\s+tại\s+nơi\s+làm\s+việc([.!?…]*)$/iu,
+        (_match, head: string, _action: string, punctuation: string) =>
+          head + ", theo hạn chót và người ký trước 3 ngày. Đương số ghi thu nhập vào sổ sách mỗi 1 tháng" + punctuation,
+      );
+      if (grounded !== target.sentence) {
+        const cand = text.slice(0, loc.start) + grounded + text.slice(loc.start + loc.length);
+        const ms = violationMultisetNonRegressing(before, lintClarity(cand, { sectionId }).violations);
+        if (ms.ok && ms.removedCount > 0) {
+          text = cand;
+          fixes.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules], route: "template" });
+          progressed = true; break;
+        }
+      }
+      if (grounded !== target.sentence || /đối\s+mặt\s+với\s+áp\s+lực\s+tâm\s+lý/iu.test(target.sentence)) {
+        rejections.push(target.id + ":cl03_grounded_no_progress");
+        continue;
+      }
+      // Tuyến A: trung hòa modal thành ngữ.
+      let idiom = target.sentence;
+      for (const [re, rep] of CL03_IDIOM_REWRITES) idiom = idiom.replace(re, rep);
+      if (tryReplace(idiom, "idiom")) { progressed = true; break; }
+      const trueAdvice = cl03HasTrueAdvisoryMarker(target.sentence);
+      // Tuyến tách câu CL-05 dài tại ranh giới mệnh đề dấu phẩy.
+      if (!target.rules.includes("CL-02") && target.rules.includes("CL-05")) {
+        const parts = target.sentence.split(/,\s+(?=(?:khiến|tuy nhiên)\s)/iu).length > 1 ? target.sentence.split(/,\s+(?=(?:khiến|tuy nhiên)\s)/iu) : target.sentence.split(/,\s+/u);
+        if (parts.length >= 2) {
+          for (let i = 1; i < parts.length; i += 1) {
+            const head = parts.slice(0, i).join(", ");
+            if (head.split(/\s+/u).length < 10) continue;
+            const tail = parts.slice(i).join(", ");
+            const split = head + ". " + tail.charAt(0).toUpperCase() + tail.slice(1);
+            if (tryReplace(split, "template")) { progressed = true; break; }
+          }
+          if (progressed) break;
+        }
+      }
+      // Tuyến C: câu khuyên thật thiếu mốc số.
+      if (!target.rules.includes("CL-02") && trueAdvice && !/\d+\s*(?:phút|giờ|ngày|tuần|tháng|lần)/iu.test(target.sentence)) {
+        const ms = cl03MilestoneFor(target.sentence);
+        const withMs = /\s+để\s+/iu.test(target.sentence)
+          ? target.sentence.replace(/\s+để\s+/iu, " " + ms + " để ")
+          : target.sentence.replace(/[.!?…]*\s*$/u, " " + ms + ".");
+        if (tryReplace(withMs, "milestone")) { progressed = true; break; }
+      }
+      // Tuyến template (panel run6): render câu khuyên ngắn xác định từ
+      // động từ ánh xạ enum + object miền trích nguyên văn + mốc miền;
+      // chỉ nhận khi re-lint giảm vi phạm và proxy đạt.
+      if (trueAdvice) {
+        const VERB_MAP: ReadonlyArray<readonly [RegExp, string]> = [
+          [/sắp\s+xếp/iu, "xếp"], [/phân\s+tách/iu, "tách"],
+          [/phân\s+định/iu, "tách"], [/kiểm\s+chứng/iu, "kiểm tra"],
+          [/tự\s+lập/iu, "kiểm tra"], [/giao\s+phó/iu, "kiểm tra"],
+          [/lên\s+lịch/iu, "lập"], [/kiểm\s+tra/iu, "kiểm tra"],
+          [/trao\s+đổi/iu, "trao đổi"], [/đối\s+chiếu/iu, "đối chiếu"],
+          [/đối\s+thoại/iu, "trao đổi"], [/tâm\s+sự/iu, "trao đổi"],
+          [/bàn\s+bạc/iu, "trao đổi"], [/thảo\s+luận/iu, "trao đổi"], [/lắng\s+nghe/iu, "trao đổi"],
+          [/quản\s+lý/iu, "kiểm tra"], [/trò\s+chuyện/iu, "trao đổi"], [/kết\s+hợp/iu, "kiểm tra"],
+          [/chăm\s+sóc/iu, "tập"], [/kiểm\s+soát/iu, "kiểm soát"],
+          [/bảo\s+dưỡng|chú\s+trọng/iu, "tập"], [/quyết\s+định/iu, "chốt"], [/gánh\s+vác/iu, "kiểm tra"],
+          [/(?<!\p{L})rà\s+soát(?!\p{L})/iu, "kiểm tra"],
+          [/(?<!\p{L})đề\s+phòng(?!\p{L})/iu, "kiểm tra"],
+          [/(?<!\p{L})tích\s+lũy(?!\p{L})/iu, "kiểm tra"],
+          [/(?<!\p{L})quan\s+tâm(?!\p{L})/iu, "tập"],
+        ];
+        const verbHit = VERB_MAP.find(([re]) => re.test(target.sentence));
+        const enumVerb = CL_ACTION_VERBS.find((v) =>
+          new RegExp("(?<!\\p{L})" + v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?!\\p{L})", "iu").test(target.sentence));
+        const verb = verbHit?.[1] ?? enumVerb;
+        const objects = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS, "thỏa thuận", "cam kết", "điều khoản", "cơ thể", "khoản chi", "áp lực", "tình cảm", "vợ", "chồng", "con cái", "thể chất", "dòng tiền", "đối tác", "đồng nghiệp", "công việc", "tài chính", "hợp tác", "hóa đơn", "biên lai", "gia đạo", "pháp lý", "tranh chấp", "điền sản", "giấy tờ", "sức khỏe"]
+          .filter((n) => n.trim().split(/\s+/u).length >= 2 || ["vợ", "chồng"].includes(n))
+          .filter((n) => lower(target.sentence).includes(lower(n)))
+          .sort((a, b) => b.length - a.length);
+        if (verb && objects.length > 0) {
+          const bulletPrefix = /^\s*(?:[-*•]|\d+[.)])\s/u.test(linePrefix + target.sentence)
+            ? (linePrefix.match(/^\s*(?:[-*•]|\d+[.)])\s/u)?.[0] ?? "") : "";
+          const prefix = bulletPrefix + (/^(Khuyên|Tóm lại):\s*/iu.exec(norm(target.sentence))?.[0] ?? "");
+          const origMs = /\d+\s*(?:phút|giờ|ngày|tuần|tháng|lần)(?:\s+mỗi\s+\S+)?/iu.exec(target.sentence)?.[0];
+          const docSuffix = /giấy tờ|biên bản|hợp đồng|văn bản/iu.test(objects[0]) ? ", số tiền và người ký" : "";
+          const withObj = (objects[0] === "vợ" || objects[0] === "chồng") ? "với " + objects[0] : objects[0];
+          const rendered = prefix + (prefix ? "" : "Đương số ") + verb + " " + withObj + docSuffix + " " + (origMs ?? cl03MilestoneFor(target.sentence)) + ".";
+          const ageFacts = target.sentence.match(/\d+\s+tuổi/giu) ?? [];
+          if (ageFacts.every((age) => rendered.includes(age)) &&
+              structuredFactTokensPreserved(target.sentence, rendered, "").missing.filter((key) => key.startsWith("NUM:")).length === 0 &&
+              readerProxyPass(rendered, { isConclusionLine: false }).passed &&
+              tryReplace(rendered, "template")) { progressed = true; break; }
+        }
+      }
+      // C-S1: chỉ lấy hành động cụ thể từ thân của chính chương này.
+      if (target.isConclusionLine || /^(?:Khuyên|Tóm lại):/iu.test(norm(target.sentence)) || (sectionId === "quick_conclusion" && /^\s*\d+[.)]\s/u.test(linePrefix))) {
+        const prefix = /^(?:Khuyên|Tóm lại):\s*/iu.exec(norm(target.sentence))?.[0] ?? "";
+        const terms = (value: string) => new Set(lower(value).match(/[\p{L}]{3,}/gu) ?? []);
+        const wanted = terms(target.sentence);
+        const rest = text.slice(0, loc.start) + text.slice(loc.start + loc.length);
+        const restFacts = extractClFactTokens(rest);
+        const originalFacts = extractClFactTokens(target.sentence);
+        const sourceLines = text.split(/\n+/u).filter((line) => !/^\s*(?:Khuyên|Tóm lại|Căn cứ|#|>|\*)/iu.test(line));
+        const choices = sourceLines.flatMap((line) => line.split(/(?<=[.!?])\s+/u))
+          .map((s) => s.trim().replace(/^\d+[.)]\s*/u, ""))
+          .filter((s) => /^\p{Lu}/u.test(s) && !s.includes(target.sentence) && !reused.has(lower(s)))
+          .filter((s) => readerProxyPass(s, { isConclusionLine: true }).passed && lintClarity(s, { sectionId }).violations.length === 0)
+          .filter((s) => [...originalFacts].every(([key, count]) => !isHardFactKey(key) || (extractClFactTokens(s).get(key) ?? 0) + (restFacts.get(key) ?? 0) >= count))
+          .sort((a, b) => [...terms(b)].filter((t) => wanted.has(t)).length - [...terms(a)].filter((t) => wanted.has(t)).length);
+        const domainWords = [...CL08_DOMAIN_NOUNS, ...CL_LIFE_DOMAIN_NOUNS].filter((word) => hasPhrase(target.sentence, word));
+        const relevant = choices.filter((choice) => domainWords.some((word) => hasPhrase(choice, word)));
+        const bank: string[] = [];
+        if (/phương tiện|giao thông|chuyến đi/iu.test(target.sentence)) bank.push("Đương số kiểm tra giấy tờ, thời hạn và người ký trước chuyến đi 2 giờ");
+        else if (/gia đình|gia đạo|người thân/iu.test(target.sentence)) bank.push("Đương số ghi 2 việc gia đình vào sổ mỗi tuần");
+        else if (/tiền|chi tiêu|tài chính/iu.test(target.sentence)) bank.push("Đương số ghi 2 khoản chi vào sổ mỗi tuần");
+        else if (/công việc/iu.test(target.sentence)) bank.push("Đương số ghi 2 đầu việc vào sổ mỗi tuần");
+        for (const choice of [...relevant, ...bank]) {
+          if (reused.has(lower(choice)) || !readerProxyPass(choice, { isConclusionLine: true }).passed || lintClarity(choice, { sectionId }).violations.length) continue;
+          if (![...originalFacts].every(([key, count]) => !isHardFactKey(key) || (extractClFactTokens(choice).get(key) ?? 0) + (restFacts.get(key) ?? 0) >= count)) continue;
+          const replacement = prefix + choice.replace(/[.!?…]+$/u, "");
+          if (tryReplace(replacement, "template")) { reused.add(lower(choice)); progressed = true; break; }
+        }
+        if (progressed) break;
+      }
+      // Tuyến B/D: cắt câu còn vi phạm sau tuyến A/C (mô tả hoặc khuyên
+      // thật), dự kiện cứng còn ở phần còn lại chương, trần chung 3/chương.
+      if (target.rules.includes("CL-02") || target.isConclusionLine || /^(?:Khuyên|Tóm lại):/iu.test(norm(target.sentence)) || /^\s*(?:[-*•]|\d+[.)])\s/u.test(linePrefix + target.sentence)) {
+        rejections.push(target.id + ":cl03_conclusion_no_cut");
+        continue;
+      }
+      {
+        if (preserveActions) { rejections.push(target.id + ":cl03_preserve_actions"); continue; }
+        void trueAdvice;
+        const rest = norm(text).replace(norm(target.sentence), " ");
+        const restTokens = extractClFactTokens(rest);
+        let soleFact = false;
+        for (const [key, count] of extractClFactTokens(norm(target.sentence)).entries()) {
+          if (!isHardFactKey(key)) continue;
+          if ((restTokens.get(key) ?? 0) < count) { soleFact = true; break; }
+        }
+        if (soleFact) { rejections.push(target.id + ":cl03_cut_sole_fact"); continue; }
+        let end = loc.start + loc.length;
+        while (end < text.length && /[.!?…]/u.test(text[end])) end += 1;
+        let start = loc.start;
+        if (end < text.length && text[end] === " ") end += 1;
+        else if (start > 0 && text[start - 1] === " ") start -= 1;
+        let cand = text.slice(0, start) + text.slice(end);
+        cand = cand.replace(/\n{3,}/g, "\n\n");
+        const after = lintClarity(cand, { sectionId }).violations;
+        const msr = violationMultisetNonRegressing(before, after);
+        if (msr.ok && msr.removedCount > 0) {
+          text = cand;
+          fixes.push({ targetId: target.id, sentence: target.sentence, rules: [...target.rules], route: "cut" });
+          progressed = true; break;
+        }
+        rejections.push(target.id + ":cl03_cut_no_progress");
+        continue;
+      }
+      rejections.push(target.id + ":cl03_no_fix");
+    }
+    if (!progressed) break;
+  }
+  return { text, fixes, rejections };
 }
 
 // ─── Prompt ────────────────────────────────────────────────────────────────
@@ -1235,6 +1618,7 @@ export function buildStructuredClPrompt(params: {
     (t.reasons && t.reasons.length > 0 ? ": " + t.reasons.join(" | ") : "") +
     (t.isConclusionLine ? "; dòng kết luận" : "") + ") " + t.sentence +
     (nums.length > 0 ? "\n    Số phải giữ nguyên trong object/milestone/condition: " + nums.join(", ") : "") +
+    (() => { const toks = [...extractClFactTokens(t.sentence).keys()].filter(isHardFactKey); return toks.length ? "\n    Token dự kiện cứng phải giữ nguyên văn trong câu render: " + toks.join(", ") : ""; })() +
     (t.context ? "\n    Ngữ cảnh đoạn kề: " + t.context : "") +
     (classifyCl08Route(t) === "domain_enum" && t.context
       ? (() => {

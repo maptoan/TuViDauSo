@@ -1,10 +1,12 @@
-// Gói C C-3 harness (coordinator glue, not app code). Panel C-3 phan xu:
-// smoke nhe tung khoa (khong sinh la tron bo lam smoke), mot lan goi
+// Gói C C-3 harness (coordinator glue, not app code). Gói 1 kho khóa
+// 15/12/2026: KHONG smoke that tung khoa, KHONG reset .data moi run
+// (giu so quota/cooldown), dedicated test khong chua J0sQ (chi san xuat).
+// Mot lan goi
 // endpoint moi chuong (khong retry harness), checkpoint danh tinh, dung
 // khi truot cong co hoc/quota, khoa SHA-256 truoc khi cham CL-06'.
 // Run: node_modules/.bin/tsx scripts/goi-c-live.ts <saint|an|all>
 import { spawn, ChildProcess } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
 import { generateChart } from '../src/lib/ziwei/algorithm.ts';
@@ -121,31 +123,64 @@ function stripTail(text: string): string {
 async function importKeys(): Promise<void> {
   const raw = readFileSync('/home/hatch/workspace/ziwei-kb-distill/work/keys-tuvi-server-dedicated.txt', 'utf8');
   const keys = Array.from(new Set(raw.match(/AIza[\w-]+|AQ\.[\w-]+/g) ?? []));
-  console.log(`keys found: ${keys.length} (khong in khoa)`);
+  const dedicatedTails = keys.map((k) => k.slice(-4));
+  console.log(`dedicated test keys: ${keys.length} tails=${dedicatedTails.join(',')} (khong in khoa)`);
+  if (dedicatedTails.includes('J0sQ')) {
+    throw new Error('DEDICATED_CONTAINS_J0sQ khoa san xuat lot vao dedicated test, dung truoc khi sinh');
+  }
+  if (keys.length === 0) throw new Error('DEDICATED_EMPTY khong co khoa test');
   const prev = await postJson('/api/key-pool/preview', { rawInput: keys.join('\n') });
   console.log('preview status', prev.status, 'recognized', prev.json?.recognizedCount);
   if (prev.json?.previewSessionId) {
     const imp = await postJson('/api/key-pool/import', { previewSessionId: prev.json.previewSessionId });
     console.log('import status', imp.status, JSON.stringify(imp.json).slice(0, 200));
   }
+  // Tach test/san xuat tuyet doi trong pool cuc bo ben (.data khong reset):
+  // go khoa khong thuoc dedicated (vd J0sQ con sot) khoi pool test,
+  // giu nguyen so quota/cooldown cua khoa dedicated.
+  let snap = await (await fetch(`${BASE}/api/key-pool`)).json();
+  let poolKeys: any[] = snap?.keys ?? snap?.pool?.keys ?? [];
+  for (const k of poolKeys) {
+    const tail = String(k.maskedKey ?? '').slice(-4);
+    if (!dedicatedTails.includes(tail)) {
+      const del = await fetch(`${BASE}/api/key-pool/${k.id}`, { method: 'DELETE' });
+      console.log(`removed non-dedicated key tail=${tail} status=${del.status}`);
+      if (!del.ok) throw new Error(`POOL_SEPARATION_FAIL khong go duoc khoa tail=${tail}`);
+    }
+  }
+  snap = await (await fetch(`${BASE}/api/key-pool`)).json();
+  poolKeys = snap?.keys ?? snap?.pool?.keys ?? [];
+  const poolTails = poolKeys.map((k: any) => String(k.maskedKey ?? '').slice(-4)).sort();
   const diag = await (await fetch(`${BASE}/api/ai-diagnostics`)).json();
   console.log('diagnostics', JSON.stringify(diag));
-  // Smoke nhe C-3 (panel phan xu): diagnostics 2/2 + test thuc te tung khoa
-  // theo duong production, khong sinh la chuan tron bo lam smoke.
-  const snap = await (await fetch(`${BASE}/api/key-pool`)).json();
-  const poolKeys: any[] = snap?.keys ?? snap?.pool?.keys ?? [];
-  console.log('pool snapshot keys', poolKeys.length, poolKeys.map((k: any) => `${k.status}`).join(','));
-  const smokeResults: any[] = [];
-  for (const k of poolKeys) {
-    const t = await postJson(`/api/key-pool/${k.id}/test`, { model: 'gemini-3.5-flash-lite' });
-    console.log('key test status', t.status);
-    smokeResults.push({ status: t.status, ok: t.status === 200 && t.json?.ok !== false && !t.json?.error });
-  }
-  const smokeOk = diag.ready === 2 && diag.total === 2 && poolKeys.length === 2 && smokeResults.every((r) => r.ok);
-  writeFileSync(`${OUT_DIR}/smoke-goic.json`, JSON.stringify({ at: new Date().toISOString(), diag, smokeResults, smokeOk }, null, 2));
+  // Khong smoke that: kiem so quota + cooldown tu snapshot.
+  const quotaLedger: any[] = snap?.quotaLedger ?? [];
+  const now = Date.now();
+  const keyStates = poolKeys.map((k: any) => ({
+    tail: String(k.maskedKey ?? '').slice(-4),
+    status: k.status,
+    modelCooldowns: k.modelCooldowns ?? {},
+    flashLiteCoolingUntil: k.modelCooldowns?.['gemini-3.5-flash-lite'] ?? null,
+  }));
+  const usable = keyStates.filter(
+    (k: any) => k.status === 'ready' && !(k.flashLiteCoolingUntil > now),
+  );
+  const quotaSummary = quotaLedger.map((e: any) => ({
+    projectKey: e.projectKey, model: e.model, pacificDate: e.pacificDate,
+    attempts: e.attempts, cap: e.cap,
+    remaining: e.cap === null ? null : Math.max(0, e.cap - e.attempts),
+  }));
+  const preflightOk =
+    JSON.stringify(poolTails) === JSON.stringify([...dedicatedTails].sort()) &&
+    !poolTails.includes('J0sQ') &&
+    usable.length > 0;
+  writeFileSync(
+    `${OUT_DIR}/quota-preflight-goic.json`,
+    JSON.stringify({ at: new Date().toISOString(), diag, dedicatedTails, poolTails, keyStates, quotaSummary, usableCount: usable.length, preflightOk, smokeRealCalls: 0 }, null, 2),
+  );
   if (diag.model !== 'gemini-3.5-flash-lite' || diag.defaultModel !== 'gemini-3.5-flash-lite') throw new Error(`MODEL_MISMATCH ${diag.model}/${diag.defaultModel}, dung truoc khi sinh`);
-  if (!smokeOk) throw new Error('SMOKE_FAIL pool san xuat chua dat: dung truoc khi sinh ban do');
-  console.log('SMOKE_OK pool san xuat 2/2 ready + test tung khoa dat');
+  if (!preflightOk) throw new Error(`QUOTA_PREFLIGHT_FAIL poolTails=${poolTails.join(',')} usable=${usable.length} quota=${JSON.stringify(quotaSummary)} keyStates=${JSON.stringify(keyStates)}`);
+  console.log(`QUOTA_PREFLIGHT_OK dedicated=${poolTails.join(',')} usable=${usable.length} smokeRealCalls=0 quota=${JSON.stringify(quotaSummary)}`);
 }
 
 interface ChapterResult { id: string; title: string; text: string; words: number; meta: any; error?: string }
@@ -356,7 +391,9 @@ async function main() {
   }
   writeFileSync(`${OUT_DIR}/preflight-cl08b.json`, JSON.stringify({ commit, pipelineHashes, at: new Date().toISOString() }, null, 2));
   console.log(`HEAD ${commit} preflight CL-08-B sach, hash pipeline da ghi`);
-  if (existsSync('.data')) renameSync('.data', `.data.bak-goic-${Date.now()}`);
+  // Gói 1 mục 5: KHÔNG reset/đổi tên .data mỗi run — sổ quota +
+  // cooldown phải sống qua các run để không import lại khóa cạn
+  // thành ready 100. Tách test/sản xuất xử lý trong importKeys.
   const server: ChildProcess = spawn('node_modules/.bin/tsx', ['server.ts'], {
     env: { ...process.env, NODE_ENV: 'production' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
