@@ -107,6 +107,14 @@ import {
 } from "./gate-repair.ts";
 
 export const MAX_CHAPTER_LLM_CALLS = 14;
+/**
+ * Gói 1 mục 2: trần API thật/chương cộng failover (2x trần logic).
+ * Pha 7 nằm TRONG trần logic 14 (dùng phần dư, không +2 ngoài trần)
+ * và trong trần API này; ngân sách còn lại truyền xuống executor
+ * qua apiCallBudgetRemaining để failover không vượt trần.
+ */
+export const MAX_CHAPTER_API_CALLS = 28;
+export const PHA7_MAX_TURNS = 2;
 /** Gói C mục 6.2: dành cứng 2 lượt rewrite Pha 5 trong trần 14 bằng hạ trần các pha trước xuống 12. */
 export const PHA5_REWRITE_MAX_TURNS = 2;
 export const PRE_PHA5_LLM_CEILING = MAX_CHAPTER_LLM_CALLS - PHA5_REWRITE_MAX_TURNS;
@@ -195,6 +203,8 @@ export interface GenerateWithRetryParams<TMeta = unknown> {
       /** Model repair chu kỳ mới; caller truyền preferredModel + cấm fallback. */
       model: string;
     };
+    /** Ngân sách API thật còn lại của chương (trần 28 cộng failover). */
+    apiCallBudgetRemaining?: number;
   }) => Promise<ChapterAttemptResult<TMeta>>;
   transformTextBeforeAudit?: (rawText: string) => TransformedChapterAttempt;
   onRetrying?: (info: {
@@ -220,6 +230,8 @@ export interface GenerateWithRetryResult<TMeta = unknown> {
   wasInterrupted: boolean;
   retryCount: number;
   llmCallCount: number;
+  /** Số API thật đã dùng cộng failover (meta.failoverAttempts). */
+  apiCallCount?: number;
   retryReasons: ChapterRetryReason[];
   deterministicRepairs: DeterministicRepairRecord[];
   unrepairableCases: UnrepairableCriticalCase[];
@@ -5675,10 +5687,32 @@ export async function generateWithRetry<TMeta = unknown>(
   };
 
   let llmCallCount = 0;
+  let apiCallCount = 0;
+  const apiCallsOf = (meta: unknown): number => {
+    const n = (meta as { failoverAttempts?: unknown } | null)?.failoverAttempts;
+    return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 1;
+  };
+  const executeAttemptCounted: typeof params.executeAttempt = async (args) => {
+    if (apiCallCount >= MAX_CHAPTER_API_CALLS) {
+      return {
+        rawText: '',
+        wasInterrupted: true,
+        error: new Error(
+          `CHAPTER_API_CALL_CAP apiCallCount=${apiCallCount}/${MAX_CHAPTER_API_CALLS}`,
+        ),
+      } as ChapterAttemptResult<TMeta>;
+    }
+    const result = await params.executeAttempt({
+      ...args,
+      apiCallBudgetRemaining: MAX_CHAPTER_API_CALLS - apiCallCount,
+    });
+    apiCallCount += apiCallsOf(result.meta);
+    return result;
+  };
   const initialAttempt = params.initialAttempt
-    ? ((llmCallCount = 1), params.initialAttempt)
+    ? ((llmCallCount = 1), (apiCallCount = apiCallsOf(params.initialAttempt.meta)), params.initialAttempt)
     : ((llmCallCount = 1),
-      await params.executeAttempt({
+      await executeAttemptCounted({
         prompt: params.basePrompt,
         attemptIndex: 0,
         reason: null,
@@ -5696,6 +5730,7 @@ export async function generateWithRetry<TMeta = unknown>(
       wasInterrupted: initialAttempt.wasInterrupted,
       retryCount: 0,
       llmCallCount,
+      apiCallCount,
       retryReasons: [],
       deterministicRepairs: [],
       unrepairableCases: [],
@@ -5885,7 +5920,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
     let retryAttempt: ChapterAttemptResult<TMeta>;
     try {
-      retryAttempt = await params.executeAttempt({
+      retryAttempt = await executeAttemptCounted({
         prompt: retryPrompt,
         attemptIndex: mainAttemptIdx,
         reason,
@@ -5998,7 +6033,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
     let citeAttempt: ChapterAttemptResult<TMeta>;
     try {
-      citeAttempt = await params.executeAttempt({
+      citeAttempt = await executeAttemptCounted({
         prompt: citePromptParts.join(""),
         attemptIndex: nextAttemptIdx,
         reason: "citations",
@@ -6261,7 +6296,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
         let expAttempt: ChapterAttemptResult<TMeta>;
         try {
-          expAttempt = await params.executeAttempt({
+          expAttempt = await executeAttemptCounted({
             prompt: expPromptLines.join("\n"),
             attemptIndex: expAttemptIdx,
             reason: "style",
@@ -6450,7 +6485,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
       let u3Attempt: ChapterAttemptResult<TMeta>;
       try {
-        u3Attempt = await params.executeAttempt({
+        u3Attempt = await executeAttemptCounted({
           prompt: u3Prompt,
           attemptIndex: u3AttemptIdx,
           reason: "opening_rewrite",
@@ -6603,7 +6638,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
       let u4bAttempt: ChapterAttemptResult<TMeta>;
       try {
-        u4bAttempt = await params.executeAttempt({
+        u4bAttempt = await executeAttemptCounted({
           prompt: u4bLines.join("\n"),
           attemptIndex: u4bAttemptIdx,
           reason: "long_sentence_rewrite",
@@ -6774,7 +6809,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
       let clAttempt: ChapterAttemptResult<TMeta>;
       try {
-        clAttempt = await params.executeAttempt({
+        clAttempt = await executeAttemptCounted({
           prompt: clLines.join("\n"),
           attemptIndex: clAttemptIdx,
           reason: "clarity_sentence_rewrite",
@@ -6875,7 +6910,7 @@ export async function generateWithRetry<TMeta = unknown>(
       });
       let omAttempt: ChapterAttemptResult<TMeta>;
       try {
-        omAttempt = await params.executeAttempt({
+        omAttempt = await executeAttemptCounted({
           prompt: omPrompt,
           attemptIndex: omIdx,
           reason: "style",
@@ -6996,7 +7031,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
       let w3Attempt: ChapterAttemptResult<TMeta>;
       try {
-        w3Attempt = await params.executeAttempt({
+        w3Attempt = await executeAttemptCounted({
           prompt: w3PromptLines.join("\n"),
           attemptIndex: w3AttemptIdx,
           reason: "style",
@@ -7325,7 +7360,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
       let y5Attempt: ChapterAttemptResult<TMeta>;
       try {
-        y5Attempt = await params.executeAttempt({
+        y5Attempt = await executeAttemptCounted({
           prompt: y5PromptLines.join("\n"),
           attemptIndex: y5AttemptIdx,
           reason: "style",
@@ -7538,7 +7573,7 @@ export async function generateWithRetry<TMeta = unknown>(
 
       let bcAttempt: ChapterAttemptResult<TMeta>;
       try {
-        bcAttempt = await params.executeAttempt({
+        bcAttempt = await executeAttemptCounted({
           prompt: bcPromptLines.join("\n"),
           attemptIndex: bcAttemptIdx,
           reason: "band_converge",
@@ -8043,7 +8078,7 @@ export async function generateWithRetry<TMeta = unknown>(
       phaseCallCounts.completeness += 1;
       let cAttempt: ChapterAttemptResult<TMeta>;
       try {
-        cAttempt = await params.executeAttempt({
+        cAttempt = await executeAttemptCounted({
           prompt: tier2Prompt,
           attemptIndex: cIdx,
           reason: "style",
@@ -8225,7 +8260,7 @@ export async function generateWithRetry<TMeta = unknown>(
       phaseCallCounts.ratio += 1;
       let rAttempt: ChapterAttemptResult<TMeta>;
       try {
-        rAttempt = await params.executeAttempt({
+        rAttempt = await executeAttemptCounted({
           prompt: ratioPrompt,
           attemptIndex: rIdx,
           reason: "style",
@@ -8653,7 +8688,7 @@ export async function generateWithRetry<TMeta = unknown>(
         phaseCallCounts.proxy += 1;
         let pAttempt: ChapterAttemptResult<TMeta>;
         try {
-          pAttempt = await params.executeAttempt({
+          pAttempt = await executeAttemptCounted({
             prompt: proxyPrompt,
             attemptIndex: pIdx,
             reason: "clarity_sentence_rewrite",
@@ -9483,7 +9518,8 @@ export async function generateWithRetry<TMeta = unknown>(
   // Pha 7 (panel chiến lược run27 b+d): hội tụ cổng cứng cuối chương.
   // Còn trượt r01/câu dài/ratio sau mọi pha trước thì sửa đích danh câu
   // vi phạm: tách xác định trước (0 lượt), repair model tối đa 2 lượt
-  // ngoài trần 14 (trong trần exec repair của caller), nhận từng câu chỉ
+  // TRONG trần logic 14 + trần API thật 28 (Gói 1 mục 2, dùng phần dư
+  // của các pha trước, không +2 ngoài trần), nhận từng câu chỉ
   // khi audit tiến bộ và không hồi quy clarity/omission/r03/proxy/band.
   if (
     styleEnabled &&
@@ -9599,7 +9635,9 @@ export async function generateWithRetry<TMeta = unknown>(
     let gateFeedback: string[] = [];
     for (
       let turn = 1;
-      turn <= 2 &&
+      turn <= PHA7_MAX_TURNS &&
+      llmCallCount < MAX_CHAPTER_LLM_CALLS &&
+      apiCallCount < MAX_CHAPTER_API_CALLS &&
       chosenStyleAudit &&
       !chosenStyleAudit.passed &&
       !(params.isAborted?.() ?? false);
@@ -9613,7 +9651,7 @@ export async function generateWithRetry<TMeta = unknown>(
       phaseCallCounts.proxy += 1;
       let attempt: ChapterAttemptResult<TMeta>;
       try {
-        attempt = await params.executeAttempt({
+        attempt = await executeAttemptCounted({
           prompt,
           attemptIndex: idx,
           reason: "clarity_sentence_rewrite",
@@ -9743,6 +9781,7 @@ export async function generateWithRetry<TMeta = unknown>(
     wasInterrupted: false,
     retryCount,
     llmCallCount,
+    apiCallCount,
     retryReasons,
     deterministicRepairs,
     unrepairableCases,

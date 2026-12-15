@@ -13,6 +13,7 @@ import {
   MAX_KEYS_IN_POOL,
   MAX_KEY_ATTEMPTS,
   type ModelThinkingLevel,
+  type QuotaPurpose,
   SSE_KEEPALIVE_EARLY_TRIGGER_MS,
   type StreamExecutionMeta,
   type StreamInterruptedEvent,
@@ -159,6 +160,10 @@ export interface ExecuteStreamOptions {
   responseSchema?: unknown;
   responseMimeType?: string;
   temperature?: number;
+  /** Mục đích sổ quota/reserve (mặc định generation). */
+  quotaPurpose?: QuotaPurpose;
+  /** Trần API thật cho lượt logic này, cộng mọi failover (Gói 1 mục 2). */
+  maxApiCalls?: number;
 }
 
 export type PoolFailureCategory =
@@ -323,6 +328,11 @@ export class GeminiStreamExecutor {
     let fallbackWaitUsed = false;
     let pendingProbeRetried = false;
     let fastEliminatedSweeps = 0;
+    // Fast-sweep chặn fallback chỉ cho lỗi cấp project/khóa; daily
+    // model-scoped không chặn fallback bucket riêng (mục 6).
+    let fastSweepBlockingSweeps = 0;
+    let primaryDailyExhausted = false;
+    const quotaBlockedPairs = new Set<string>();
     let seenFallbackEligibleError = false;
     let totalCallsMade = 0;
     let firstChunkEverSent = false;
@@ -345,7 +355,7 @@ export class GeminiStreamExecutor {
     const isPureFastSweepBlocked = () =>
       primaryKeyAttemptsUsed === 0 &&
       fallbackKeyAttemptsUsed === 0 &&
-      fastEliminatedSweeps > 0 &&
+      fastSweepBlockingSweeps > 0 &&
       !firstChunkEverSent;
 
     const isUnknownOnlyPrimaryBlocked = () =>
@@ -353,7 +363,13 @@ export class GeminiStreamExecutor {
       !seenFallbackEligibleError &&
       lastClassifiedError?.category === 'UNKNOWN';
 
+    const apiCallCapReached = () =>
+      typeof options.maxApiCalls === 'number' &&
+      options.maxApiCalls >= 0 &&
+      totalCallsMade >= options.maxApiCalls;
+
     const isPrimaryLegAvailable = (now: number) =>
+      !apiCallCapReached() &&
       !fallbackWaitUsed &&
       !tpmSkippedModels.has(defaultModel) &&
       primaryKeyAttemptsUsed < MAX_KEY_ATTEMPTS &&
@@ -361,6 +377,7 @@ export class GeminiStreamExecutor {
       getAbsRemainingMs(now) > 0;
 
     const isFallbackLegAvailable = (now: number) =>
+      !apiCallCapReached() &&
       hasDistinctFallback &&
       effectiveFallbackModel !== undefined &&
       !tpmSkippedModels.has(effectiveFallbackModel) &&
@@ -616,6 +633,27 @@ export class GeminiStreamExecutor {
 
             const modelToUse = usableModels[0];
             const pairKey = `${lease.keyId}::${modelToUse}`;
+
+            // Mục 6 model-first: primary cạn daily thì thử primary ở
+            // khóa/project khác trước khi mở fallback; chỉ khi không
+            // còn khóa primary khả dụng mới dùng fallback bucket riêng.
+            if (
+              primaryDailyExhausted &&
+              effectiveFallbackModel &&
+              modelToUse === effectiveFallbackModel &&
+              !firstChunkEverSent
+            ) {
+              const otherPrimary = state.keys.some(
+                (k) =>
+                  k.id !== lease.keyId &&
+                  k.status === 'ready' &&
+                  !excludedKeyIds.has(k.id) &&
+                  !(k.detectedProjectNumber && excludedProjectNumbers.has(k.detectedProjectNumber)) &&
+                  !attemptedPairs.has(`${k.id}::${defaultModel}`) &&
+                  !this.allocator.isModelCoolingDown(k, defaultModel, innerNow),
+              );
+              if (otherPrimary) break;
+            }
             attemptedPairs.add(pairKey);
 
             const activePrompt = firstChunkEverSent
@@ -639,6 +677,31 @@ export class GeminiStreamExecutor {
                 );
                 continue;
               }
+            }
+
+            // Mục 1: đếm attempt vào sổ quota trước API; bị chặn
+            // trần/reserve thì không gọi, chuyển model/khóa khác
+            // (fallback bucket riêng vẫn mở khi primary cạn).
+            const quotaDecision = this.allocator.recordQuotaAttempt(
+              lease.keyId,
+              modelToUse,
+              innerNow,
+              options.quotaPurpose ?? 'generation',
+            );
+            if (!quotaDecision.allowed) {
+              quotaBlockedPairs.add(pairKey);
+              if (modelToUse === defaultModel) primaryDailyExhausted = true;
+              lastClassifiedError = {
+                category: 'QUOTA_DAILY_EXHAUSTED',
+                projectNumber: lease.detectedProjectNumber,
+                retryDelaySec: null,
+                sanitizedSummary:
+                  quotaDecision.reason === 'reserve_protected'
+                    ? `QUOTA_RESERVE_PROTECTED ${modelToUse} remaining=${quotaDecision.remaining} reserve=${quotaDecision.reserve}`
+                    : `QUOTA_RPD_EXHAUSTED ${modelToUse} ${quotaDecision.attempts}/${quotaDecision.cap}`,
+              };
+              seenFallbackEligibleError = true;
+              continue;
             }
 
             const isFallbackAttempt =
@@ -825,6 +888,9 @@ export class GeminiStreamExecutor {
               // Fast-Sweep (QĐ-F1 / FS2-02 / FS2-05): Đếm theo lượt gọi API bị loại cố định trước chunk đầu
               if (!attemptSentAnyChunk && FAST_SWEEP_CATEGORIES.has(classified.category)) {
                 fastEliminatedSweeps += 1;
+                if (classified.category !== 'QUOTA_DAILY_EXHAUSTED') {
+                  fastSweepBlockingSweeps += 1;
+                }
               } else if (isFallbackAttempt) {
                 leaseTriedFallbackTransient = true;
               } else {
@@ -832,10 +898,13 @@ export class GeminiStreamExecutor {
               }
 
               // Ghi nhận lỗi đúng bản chất — KHÔNG ép MODEL_UNAVAILABLE sang NETWORK_OR_5XX
+              if (classified.category === 'QUOTA_DAILY_EXHAUSTED' && modelToUse === defaultModel) {
+                primaryDailyExhausted = true;
+              }
               if (
                 classified.category === 'MODEL_UNAVAILABLE' ||
                 classified.category === 'RATE_LIMIT_RPM' ||
-                (classified.category === 'QUOTA_DAILY_EXHAUSTED' && modelToUse !== state.modelConfig.defaultModel)
+                classified.category === 'QUOTA_DAILY_EXHAUSTED'
               ) {
                 const { keyEscalatedToCooldown } = this.allocator.recordModelIssue(
                   lease.keyId,
@@ -843,7 +912,7 @@ export class GeminiStreamExecutor {
                   classified,
                   errNow,
                   options.disableJitter,
-                  classified.category === 'QUOTA_DAILY_EXHAUSTED' ? state.modelConfig.defaultModel : defaultModel,
+                  defaultModel,
                   effectiveFallbackModel ?? configuredFallbackModel,
                 );
                 if (keyEscalatedToCooldown && classified.projectNumber) {
@@ -855,12 +924,14 @@ export class GeminiStreamExecutor {
                   classified,
                   errNow,
                   options.disableJitter,
+                  modelToUse,
                 );
+                // Daily model-scoped không loại cả project: fallback
+                // bucket riêng cùng project vẫn mở (mục 6).
                 if (
                   classified.projectNumber &&
                   (classified.category === 'QUOTA_PROJECT_ZERO' ||
-                    classified.category === 'API_NOT_ENABLED' ||
-                    classified.category === 'QUOTA_DAILY_EXHAUSTED')
+                    classified.category === 'API_NOT_ENABLED')
                 ) {
                   excludedProjectNumbers.add(classified.projectNumber);
                 }

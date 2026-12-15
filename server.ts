@@ -1633,6 +1633,10 @@ export function registerApiRoutes(
         prompt,
         systemInstruction,
         signal: abortController.signal,
+        maxApiCalls: 28,
+        quotaPurpose: computeIsLastRemainingChapter(completedSectionIds, periodSectionId ?? undefined)
+          ? 'final_chapter'
+          : 'generation',
         onSseKeepAliveRequired: ensureSseStarted,
         onMeta: (meta) => {
           ensureSseStarted();
@@ -1721,19 +1725,21 @@ export function registerApiRoutes(
               });
             }
           },
-          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured }) => {
+          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured, apiCallBudgetRemaining }) => {
             let attemptText = '';
             let attemptInterrupted = false;
             let attemptMeta = finalMeta;
             try {
               const codexRepair = structured ? await maybeCodexRepair(attemptPrompt, structured) : null;
               if (codexRepair) {
-                return { rawText: codexRepair.text, meta: { ...(finalMeta as object), modelUsed: codexRepair.modelUsed } as typeof finalMeta, wasInterrupted: false };
+                return { rawText: codexRepair.text, meta: { ...(finalMeta as object), modelUsed: codexRepair.modelUsed, failoverAttempts: 0 } as typeof finalMeta, wasInterrupted: false };
               }
               attemptMeta = await keyPoolManager.executeStream({
                 prompt: attemptPrompt,
                 systemInstruction,
                 signal: abortController.signal,
+                maxApiCalls: apiCallBudgetRemaining,
+                quotaPurpose: structured ? 'repair' : 'generation',
                 ...(structured
                   ? {
                       responseSchema: structured.responseSchema,
@@ -1770,7 +1776,9 @@ export function registerApiRoutes(
               );
               return {
                 rawText: '',
-                meta: attemptMeta,
+                meta: attemptMeta === finalMeta
+                  ? { ...attemptMeta, failoverAttempts: 1 }
+                  : attemptMeta,
                 wasInterrupted: true,
                 error: retryErr,
               };
@@ -1996,6 +2004,10 @@ export function registerApiRoutes(
         prompt,
         systemInstruction,
         signal: abortController.signal,
+        maxApiCalls: 28,
+        quotaPurpose: computeIsLastRemainingChapter(reqBody?.completedSectionIds, validated.sectionId)
+          ? 'final_chapter'
+          : 'generation',
         onSseKeepAliveRequired: ensureSseStarted,
         onMeta: (meta) => {
           ensureSseStarted();
@@ -2087,19 +2099,21 @@ export function registerApiRoutes(
               });
             }
           },
-          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured }) => {
+          executeAttempt: async ({ prompt: attemptPrompt, attemptIndex, structured, apiCallBudgetRemaining }) => {
             let attemptText = '';
             let attemptInterrupted = false;
             let attemptMeta = finalMeta;
             try {
               const codexRepair = structured ? await maybeCodexRepair(attemptPrompt, structured) : null;
               if (codexRepair) {
-                return { rawText: codexRepair.text, meta: { ...(finalMeta as object), modelUsed: codexRepair.modelUsed } as typeof finalMeta, wasInterrupted: false };
+                return { rawText: codexRepair.text, meta: { ...(finalMeta as object), modelUsed: codexRepair.modelUsed, failoverAttempts: 0 } as typeof finalMeta, wasInterrupted: false };
               }
               attemptMeta = await keyPoolManager.executeStream({
                 prompt: attemptPrompt,
                 systemInstruction,
                 signal: abortController.signal,
+                maxApiCalls: apiCallBudgetRemaining,
+                quotaPurpose: structured ? 'repair' : 'generation',
                 ...(structured
                   ? {
                       responseSchema: structured.responseSchema,
@@ -2136,7 +2150,9 @@ export function registerApiRoutes(
               );
               return {
                 rawText: '',
-                meta: attemptMeta,
+                meta: attemptMeta === finalMeta
+                  ? { ...attemptMeta, failoverAttempts: 1 }
+                  : attemptMeta,
                 wasInterrupted: true,
                 error: retryErr,
               };
@@ -2542,6 +2558,7 @@ export function registerApiRoutes(
         prompt,
         systemInstruction,
         signal: abortController.signal,
+        quotaPurpose: 'qc',
         onChunk: (text) => {
           const safeChunk = sanitizeLayer3AOnly(text);
           if (safeChunk) {
@@ -2581,13 +2598,16 @@ export function registerApiRoutes(
           let rewriteAcc = '';
           let rewriteInterrupted = false;
           let rewriteModelUsed: string | null = null;
+          let rewriteApiCalls = 1;
           try {
             const codexRepair = opts?.structured ? await maybeCodexRepair(rewritePrompt, opts.structured, 'summary') : null;
-            if (codexRepair) return { text: codexRepair.text, modelUsed: codexRepair.modelUsed };
+            if (codexRepair) return { text: codexRepair.text, modelUsed: codexRepair.modelUsed, apiCalls: 0 };
             const rewriteMeta = await keyPoolManager.executeStream({
               prompt: rewritePrompt,
               systemInstruction: sysInst,
               signal: abortController.signal,
+              quotaPurpose: 'qc',
+              maxApiCalls: opts?.apiCallBudgetRemaining,
               ...(opts?.structured
                 ? {
                     responseSchema: opts.structured.responseSchema,
@@ -2608,11 +2628,12 @@ export function registerApiRoutes(
               },
             });
             rewriteModelUsed = rewriteMeta?.modelUsed ?? null;
+            rewriteApiCalls = rewriteMeta?.failoverAttempts ?? 1;
           } catch {
             return null;
           }
           if (rewriteInterrupted || !rewriteAcc.trim()) return null;
-          return { text: rewriteAcc, modelUsed: rewriteModelUsed };
+          return { text: rewriteAcc, modelUsed: rewriteModelUsed, apiCalls: rewriteApiCalls };
         },
       });
 

@@ -324,6 +324,7 @@ export class KeyPoolManager {
       recentLogs: redacted ? [] : [...this.state.recentLogs].reverse(),
       adminSessionExpiresAt: redacted ? null : (context.adminSessionExpiresAt ?? null),
       anomalyAlerts: redacted ? [] : this.allocator.getAnomalyAlerts(),
+      quotaLedger: redacted ? [] : this.allocator.getQuotaLedgerSnapshot(now),
     };
   }
 
@@ -542,6 +543,32 @@ export class KeyPoolManager {
     const rawKey = this.rawKeysById.get(keyId);
     if (!rawKey) {
       throw new Error('Không tìm thấy khóa giải mã trên máy chủ.');
+    }
+
+    // Gói 1 mục 1/5: test/smoke đếm vào sổ quota và không được ăn
+    // reserve QC/chương cuối; bị chặn thì không gọi API thật.
+    const quotaDecision = this.allocator.recordQuotaAttempt(
+      keyId,
+      modelToTest,
+      Date.now(),
+      'test',
+    );
+    if (!quotaDecision.allowed) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        modelUsed: modelToTest,
+        isDefaultModel,
+        status: key.status,
+        healthScore: key.healthScore,
+        detectedProjectNumber: key.detectedProjectNumber,
+        errorCategory: 'QUOTA_DAILY_EXHAUSTED',
+        sanitizedMessage:
+          quotaDecision.reason === 'reserve_protected'
+            ? `Sổ quota: ${modelToTest} còn ${quotaDecision.remaining} RPD, giữ reserve QC/chương cuối (${quotaDecision.reserve}); không test thật.`
+            : `Sổ quota: ${modelToTest} đã hết RPD ngày Pacific ${quotaDecision.pacificDate}; không test thật.`,
+        cooldownUntil: key.modelCooldowns?.[modelToTest] ?? key.cooldownUntil,
+      };
     }
 
     const mergedProfiles = this.mergeProfiles(this.state.modelConfig.profiles);

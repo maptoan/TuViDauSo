@@ -1437,6 +1437,15 @@ export function applySummaryRatioFiller(
   return { text: curText, audit: curAudit, insertedCount };
 }
 
+/**
+ * Gói 1 mục 2: trần tường minh cho QC/checklist. Trước Pha 7 tối đa
+ * ky 2 + clarity 2 + band 2 + ratio 1 + proxy 2 = 9 lượt logic;
+ * Pha 7 (≤2) nằm trong trần 11 logic / 22 API thật, không +2 ngoài trần.
+ */
+export const MAX_SUMMARY_LLM_CALLS = 11;
+export const MAX_SUMMARY_API_CALLS = 22;
+export const SUMMARY_PHA7_MAX_TURNS = 2;
+
 export async function convergeDossierSummaryBand(params: {
   initialText: string;
   chapters: ReadonlyArray<{ id: string; text: string }>;
@@ -1447,6 +1456,8 @@ export async function convergeDossierSummaryBand(params: {
     prompt: string,
     systemInstruction: string,
     opts?: {
+      /** Ngân sách API thật còn lại của summary (trần 22 cộng failover). */
+      apiCallBudgetRemaining?: number;
       /** Lượt structured-output QC/ch.8: schema/mime/temperature/maxContinuations=0. */
       structured?: {
         responseSchema: Record<string, unknown>;
@@ -1456,7 +1467,7 @@ export async function convergeDossierSummaryBand(params: {
         model: string;
       };
     },
-  ) => Promise<string | { text: string | null; modelUsed?: string | null } | null>;
+  ) => Promise<string | { text: string | null; modelUsed?: string | null; apiCalls?: number } | null>;
 }): Promise<{
   text: string;
   audit: SummaryAuditResult;
@@ -1464,6 +1475,8 @@ export async function convergeDossierSummaryBand(params: {
     proxyFailedBefore: number;
     proxyFailedAfter: number;
     phaseCallCounts: { ratio: number; proxy: number };
+    llmCallCount?: number;
+    apiCallCount?: number;
     conclusionReuse?: ConclusionReuseTrace[];
     vagueConclusionCount?: number;
     clRewriteAudit?: Array<{
@@ -1496,14 +1509,31 @@ export async function convergeDossierSummaryBand(params: {
     cuts?: Array<{ targetId: string; rules: string[] }>;
   }> = [];
   let clOverflowTargetCount = 0;
+  let summaryLlmCallCount = 0;
+  let summaryApiCallCount = 0;
   const callGenerateRewrite = async (
     prompt: string,
     opts?: Parameters<typeof params.generateRewrite>[2],
   ): Promise<{ text: string | null; modelUsed: string | null }> => {
-    const raw = await params.generateRewrite(prompt, params.systemInstruction, opts);
+    if (
+      summaryLlmCallCount >= MAX_SUMMARY_LLM_CALLS ||
+      summaryApiCallCount >= MAX_SUMMARY_API_CALLS
+    ) {
+      return { text: null, modelUsed: null };
+    }
+    summaryLlmCallCount += 1;
+    const raw = await params.generateRewrite(prompt, params.systemInstruction, {
+      ...opts,
+      apiCallBudgetRemaining: MAX_SUMMARY_API_CALLS - summaryApiCallCount,
+    });
     if (raw && typeof raw === 'object') {
+      summaryApiCallCount +=
+        typeof raw.apiCalls === 'number' && Number.isFinite(raw.apiCalls) && raw.apiCalls >= 0
+          ? Math.floor(raw.apiCalls)
+          : 1;
       return { text: raw.text ?? null, modelUsed: raw.modelUsed ?? null };
     }
+    summaryApiCallCount += 1;
     return { text: raw ?? null, modelUsed: null };
   };
 
@@ -3069,7 +3099,7 @@ export async function convergeDossierSummaryBand(params: {
       }
     }
     let gateFeedback: string[] = [];
-    for (let turn = 1; turn <= 2 && gate7Eligible && !currentAudit.passed; turn += 1) {
+    for (let turn = 1; turn <= SUMMARY_PHA7_MAX_TURNS && gate7Eligible && !currentAudit.passed && summaryLlmCallCount < MAX_SUMMARY_LLM_CALLS && summaryApiCallCount < MAX_SUMMARY_API_CALLS; turn += 1) {
       const targets = summaryTargets();
       if (targets.length === 0) break;
       qcPhaseCallCounts.ratio += 1;
@@ -3160,6 +3190,8 @@ export async function convergeDossierSummaryBand(params: {
       proxyFailedBefore: qcProxyFailedBefore,
       proxyFailedAfter: qcProxyFailedAfter,
       phaseCallCounts: qcPhaseCallCounts,
+      llmCallCount: summaryLlmCallCount,
+      apiCallCount: summaryApiCallCount,
       conclusionReuse: finalTrace,
       vagueConclusionCount: currentAudit.vagueConclusionCount ?? 0,
       ...(clRewriteAudit.length > 0 ? { clRewriteAudit } : {}),

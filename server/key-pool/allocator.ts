@@ -1,6 +1,11 @@
 import {
-  DEFAULT_KEY_DAILY_CALL_CAP,
   DEFAULT_KEY_SPIKE_THRESHOLD,
+  DEFAULT_MODEL_RPD_CAPS,
+  QUOTA_LOW_WARN_RATIO,
+  QUOTA_RESERVE_MIN,
+  QUOTA_RESERVE_RATIO,
+  type QuotaLedgerEntry,
+  type QuotaPurpose,
   DEFAULT_KEY_SPIKE_WINDOW_MS,
   FALLBACK_COOLDOWN_WAIT_CAP_MS,
   type GeminiKeyRecord,
@@ -90,6 +95,9 @@ export function classifyGeminiError(
 ): ClassifiedGeminiError {
   const sanitizedFull = sanitizeSecretText(err, rawKeys);
   const normalizedText = sanitizedFull
+    // Bỏ stack frame (đường dẫn:số dòng) để số dòng như 401/403/429
+    // trong stack không kích nhầm phân loại lỗi.
+    .replace(/\bat\s+[^|]*?\.(?:ts|js|mjs|cjs):\d+:\d+\)?/g, ' ')
     .replace(/\\+"/g, '"')
     .replace(/\\n/g, ' ')
     .replace(/\s+/g, ' ');
@@ -328,6 +336,56 @@ export function computeMsUntilNextPTMidnightPlus5Min(now: number): number {
   return Math.min(maxMs, Math.max(minMs, remainingMs));
 }
 
+/** Ngày Pacific (YYYY-MM-DD) của mốc ms — cửa sổ quota Google reset nửa đêm Pacific. */
+export function pacificDateString(now: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(now));
+  const get = (t: string) => parts.find((x) => x.type === t)?.value ?? '00';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+export function modelRpdCap(model: string): number | null {
+  const raw = process.env.KEY_POOL_MODEL_RPD_CAPS;
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const v = parsed[model];
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) return Math.floor(v);
+      if (v === null) return null;
+    } catch {
+      // env hỏng: rơi về mặc định đã biết, không chặn oan
+    }
+  }
+  return DEFAULT_MODEL_RPD_CAPS[model] ?? null;
+}
+
+export function quotaReserveForCap(cap: number | null): number {
+  if (cap === null) return 0;
+  return Math.max(QUOTA_RESERVE_MIN, Math.ceil(cap * QUOTA_RESERVE_RATIO));
+}
+
+export function quotaLowWarnThreshold(cap: number | null): number {
+  if (cap === null) return 0;
+  return Math.max(quotaReserveForCap(cap) * 2, Math.ceil(cap * QUOTA_LOW_WARN_RATIO));
+}
+
+export interface QuotaAttemptDecision {
+  allowed: boolean;
+  reason: 'ok' | 'cap_exhausted' | 'reserve_protected';
+  pacificDate: string;
+  projectKey: string;
+  model: string;
+  attempts: number;
+  cap: number | null;
+  remaining: number | null;
+  reserve: number;
+  lowWarning: boolean;
+}
+
 export function computeCooldownDurationMs(
   category: KeyErrorCategory,
   consecutiveErrors: number,
@@ -379,12 +437,6 @@ export class KeyAllocator {
   private readonly anomalyAlerts: KeyPoolAnomalyAlert[] = [];
   private readonly lastSpikeAlertAt = new Map<string, number>();
 
-  private getDailyCallCap(): number {
-    const raw = Number(process.env.KEY_POOL_DAILY_CALL_CAP);
-    if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
-    return DEFAULT_KEY_DAILY_CALL_CAP;
-  }
-
   private pushAnomalyAlert(alert: Omit<KeyPoolAnomalyAlert, 'id'>): void {
     const entry: KeyPoolAnomalyAlert = {
       id: `al_${alert.timestamp}_${Math.random().toString(36).slice(2, 8)}`,
@@ -407,16 +459,208 @@ export class KeyAllocator {
     return this.anomalyAlerts.slice();
   }
 
-  private trackDailyAndSpikeUsage(key: GeminiKeyRecord, now: number): void {
-    const d = new Date(now);
-    const todayStr = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
-    if (key.stats.dailyCallsDate !== todayStr) {
-      key.stats.dailyCallsDate = todayStr;
+  private quotaLedgerMap(): Record<string, QuotaLedgerEntry> {
+    const state = this.getState();
+    if (!state.quotaLedger || typeof state.quotaLedger !== 'object') {
+      state.quotaLedger = {};
+    }
+    return state.quotaLedger;
+  }
+
+  public quotaProjectKey(key: GeminiKeyRecord): string {
+    return key.detectedProjectNumber
+      ? `project:${key.detectedProjectNumber}`
+      : `key:${key.id}`;
+  }
+
+  public getQuotaEntry(
+    key: GeminiKeyRecord,
+    model: string,
+    now = Date.now(),
+  ): QuotaLedgerEntry {
+    const pacificDate = pacificDateString(now);
+    const projectKey = this.quotaProjectKey(key);
+    const map = this.quotaLedgerMap();
+    const id = `${projectKey}|${model}|${pacificDate}`;
+    let entry = map[id];
+    if (!entry) {
+      entry = {
+        projectKey,
+        model,
+        pacificDate,
+        attempts: 0,
+        cap: modelRpdCap(model),
+        lastAttemptAt: null,
+        lowWarnedAt: null,
+      };
+      map[id] = entry;
+      // Dọn ô ngày Pacific cũ để sổ không phình vô hạn.
+      for (const [k, v] of Object.entries(map)) {
+        if (v.pacificDate < pacificDate) delete map[k];
+      }
+    } else {
+      entry.cap = modelRpdCap(model);
+    }
+    return entry;
+  }
+
+  public getQuotaRemaining(
+    key: GeminiKeyRecord,
+    model: string,
+    now = Date.now(),
+  ): number | null {
+    const entry = this.getQuotaEntry(key, model, now);
+    return entry.cap === null ? null : Math.max(0, entry.cap - entry.attempts);
+  }
+
+  /** Khi biết project muộn, gộp attempt đã đếm dưới key:id vào ô project. */
+  public mergeQuotaBucketToProject(
+    key: GeminiKeyRecord,
+    model: string,
+    projectNumber: string,
+    now = Date.now(),
+  ): void {
+    const pacificDate = pacificDateString(now);
+    const map = this.quotaLedgerMap();
+    const fromId = `key:${key.id}|${model}|${pacificDate}`;
+    const from = map[fromId];
+    if (!from || from.attempts === 0) return;
+    const toId = `project:${projectNumber}|${model}|${pacificDate}`;
+    let to = map[toId];
+    if (!to) {
+      to = {
+        projectKey: `project:${projectNumber}`,
+        model,
+        pacificDate,
+        attempts: 0,
+        cap: modelRpdCap(model),
+        lastAttemptAt: null,
+        lowWarnedAt: null,
+      };
+      map[toId] = to;
+    }
+    to.attempts += from.attempts;
+    to.lastAttemptAt = Math.max(to.lastAttemptAt ?? 0, from.lastAttemptAt ?? 0) || null;
+    to.lowWarnedAt = to.lowWarnedAt ?? from.lowWarnedAt;
+    delete map[fromId];
+  }
+
+  public getQuotaLedgerSnapshot(now = Date.now()): QuotaLedgerEntry[] {
+    const pacificDate = pacificDateString(now);
+    return Object.values(this.quotaLedgerMap())
+      .filter((e) => e.pacificDate === pacificDate)
+      .map((e) => ({ ...e, cap: modelRpdCap(e.model) }))
+      .sort((a, b) => a.projectKey.localeCompare(b.projectKey) || a.model.localeCompare(b.model));
+  }
+
+  /**
+   * Đếm MỌI attempt API thật (thành công, lỗi, test, smoke) vào sổ
+   * project x model x ngày Pacific TRƯỚC khi gọi. Lượt bị chặn bởi
+   * trần/reserve không phải attempt API nên không đếm. Reserve chỉ
+   * mở cho qc/final_chapter; generation/repair/test/smoke bị chặn
+   * khi phần còn lại chạm reserve.
+   */
+  public recordQuotaAttempt(
+    keyId: string,
+    model: string,
+    now = Date.now(),
+    purpose: QuotaPurpose = 'generation',
+  ): QuotaAttemptDecision {
+    const state = this.getState();
+    const key = state.keys.find((k) => k.id === keyId);
+    const pacificDate = pacificDateString(now);
+    if (!key) {
+      return {
+        allowed: false,
+        reason: 'cap_exhausted',
+        pacificDate,
+        projectKey: `key:${keyId}`,
+        model,
+        attempts: 0,
+        cap: modelRpdCap(model),
+        remaining: 0,
+        reserve: quotaReserveForCap(modelRpdCap(model)),
+        lowWarning: false,
+      };
+    }
+    const entry = this.getQuotaEntry(key, model, now);
+    const cap = entry.cap;
+    const reserve = quotaReserveForCap(cap);
+    const remainingBefore = cap === null ? null : Math.max(0, cap - entry.attempts);
+    const reserveExempt = purpose === 'qc' || purpose === 'final_chapter';
+    if (remainingBefore !== null && remainingBefore <= 0) {
+      if (!entry.blockWarnedAt) {
+        entry.blockWarnedAt = now;
+        this.pushAnomalyAlert({
+          timestamp: now,
+          severity: 'warn',
+          code: 'QUOTA_RPD_RESERVE_BLOCK',
+          keyId: key.id,
+          maskedKey: key.maskedKey,
+          message: `Sổ quota: ${model} project ${entry.projectKey} đã hết RPD ngày Pacific ${pacificDate} (${entry.attempts}/${cap}), chặn attempt ${purpose} trước khi gọi API.`,
+        });
+      }
+      return {
+        allowed: false, reason: 'cap_exhausted', pacificDate,
+        projectKey: entry.projectKey, model, attempts: entry.attempts,
+        cap, remaining: 0, reserve, lowWarning: true,
+      };
+    }
+    if (remainingBefore !== null && !reserveExempt && remainingBefore <= reserve) {
+      if (!entry.blockWarnedAt) {
+        entry.blockWarnedAt = now;
+        this.pushAnomalyAlert({
+          timestamp: now,
+          severity: 'warn',
+          code: 'QUOTA_RPD_RESERVE_BLOCK',
+          keyId: key.id,
+          maskedKey: key.maskedKey,
+          message: `Sổ quota: ${model} còn ${remainingBefore} RPD (reserve QC/chương cuối ${reserve}), chặn attempt ${purpose} để giữ reserve.`,
+        });
+      }
+      return {
+        allowed: false, reason: 'reserve_protected', pacificDate,
+        projectKey: entry.projectKey, model, attempts: entry.attempts,
+        cap, remaining: remainingBefore, reserve, lowWarning: true,
+      };
+    }
+    entry.attempts += 1;
+    entry.lastAttemptAt = now;
+    // Thống kê ngày theo khóa (hiển thị) cũng theo ngày Pacific, đếm attempt.
+    if (key.stats.dailyCallsDate !== pacificDate) {
+      key.stats.dailyCallsDate = pacificDate;
       key.stats.dailyCallsCount = 0;
     }
-    const nextDailyCount = (key.stats.dailyCallsCount ?? 0) + 1;
-    key.stats.dailyCallsCount = nextDailyCount;
+    key.stats.dailyCallsCount = (key.stats.dailyCallsCount ?? 0) + 1;
+    const remaining = cap === null ? null : Math.max(0, cap - entry.attempts);
+    const lowWarning =
+      remaining !== null && remaining <= quotaLowWarnThreshold(cap);
+    if (lowWarning && entry.lowWarnedAt === null) {
+      entry.lowWarnedAt = now;
+      this.pushAnomalyAlert({
+        timestamp: now,
+        severity: 'warn',
+        code: 'QUOTA_RPD_LOW',
+        keyId: key.id,
+        maskedKey: key.maskedKey,
+        message: `Cảnh báo sớm quota: ${model} project ${entry.projectKey} còn ${remaining}/${cap} RPD ngày Pacific ${pacificDate} (reserve ${reserve}).`,
+      });
+      this.appendLog({
+        timestamp: now, keyId: key.id, maskedKey: key.maskedKey,
+        fromStatus: key.status, toStatus: key.status,
+        reason: `QUOTA_RPD_LOW (${model} remaining=${remaining}/${cap} reserve=${reserve})`,
+      });
+    }
+    this.trackSpikeUsage(key, now);
+    this.onStateMutated(false);
+    return {
+      allowed: true, reason: 'ok', pacificDate,
+      projectKey: entry.projectKey, model, attempts: entry.attempts,
+      cap, remaining, reserve, lowWarning,
+    };
+  }
 
+  private trackSpikeUsage(key: GeminiKeyRecord, now: number): void {
     const cutoff = now - DEFAULT_KEY_SPIKE_WINDOW_MS;
     const arr = this.recentKeyCallTimestamps.get(key.id) ?? [];
     arr.push(now);
@@ -424,7 +668,6 @@ export class KeyAllocator {
       arr.shift();
     }
     this.recentKeyCallTimestamps.set(key.id, arr);
-
     if (arr.length >= DEFAULT_KEY_SPIKE_THRESHOLD) {
       const lastAlert = this.lastSpikeAlertAt.get(key.id) ?? 0;
       if (now - lastAlert >= DEFAULT_KEY_SPIKE_WINDOW_MS) {
@@ -438,31 +681,6 @@ export class KeyAllocator {
           message: `Lưu lượng tăng đột biến (${arr.length} lượt/10 phút). Khóa vẫn giữ hoạt động, chỉ cảnh báo.`,
         });
       }
-    }
-
-    const dailyCap = this.getDailyCallCap();
-    if (nextDailyCount >= dailyCap) {
-      const nextMidnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0, 0);
-      key.status = 'cooldown';
-      key.cooldownUntil = nextMidnight;
-      key.cooldownReason = 'QUOTA_DAILY_EXHAUSTED';
-      this.appendLog({
-        timestamp: now,
-        keyId: key.id,
-        maskedKey: key.maskedKey,
-        fromStatus: 'ready',
-        toStatus: 'cooldown',
-        reason: `DAILY_CAP_REACHED (${nextDailyCount}/${dailyCap})`,
-        cooldownSeconds: Math.max(1, Math.ceil((nextMidnight - now) / 1000)),
-      });
-      this.pushAnomalyAlert({
-        timestamp: now,
-        severity: 'warn',
-        code: 'KEY_DAILY_CAP_REACHED',
-        keyId: key.id,
-        maskedKey: key.maskedKey,
-        message: `Khóa đã chạm trần sử dụng ngày (${nextDailyCount}/${dailyCap}) và chuyển sang tạm nghỉ đến hết ngày UTC.`,
-      });
     }
   }
   private readonly leaseTimers = new Map<string, number[]>();
@@ -621,7 +839,8 @@ export class KeyAllocator {
         key.status = 'ready';
         key.pendingProbe = true;
         key.cooldownUntil = null;
-        key.modelCooldowns = {};
+        // Gói 1 mục 3: sweep KHÔNG xóa model-cooldown còn hạn (daily
+        // model-scoped sống tới reset Pacific); chỉ ô hết hạn bị dọn ở bước 0.
         key.updatedAt = now;
         changed = true;
         this.appendLog({
@@ -693,10 +912,10 @@ export class KeyAllocator {
 
     if (candidates.length === 0) return null;
 
-    // Tính effectiveScore và bậc sức khỏe (mỗi bậc rộng 5 điểm):
-    // - probeFloorScore = 95 để key vừa hết cooldown không bị bỏ đói dưới bóng key 100đ
-    // - latencyPenalty bước mịn 250ms (trần 10đ)
-    // - ưu tiên nhẹ (+8đ) cho key vẫn chạy được defaultModel so với key chỉ còn fallbackModel
+    // Gói 1 mục 4: xoay theo RPD còn lại của project (model đích),
+    // health chỉ tie-break; hòa cả hai mới round-robin. Khóa còn chạy
+    // được model đích thắng khóa chỉ còn fallback. Trần chưa biết
+    // (cap=null) coi tỉ lệ còn lại = 1 để health quyết.
     const scored = candidates.map((key) => {
       const baseScore = key.pendingProbe ? Math.max(key.healthScore, 95) : key.healthScore;
       const latencyPenalty = key.stats.avgLatencyMs
@@ -706,22 +925,45 @@ export class KeyAllocator {
       const defaultModelAvailable = defaultModel
         ? !this.isModelCoolingDown(key, defaultModel, now) && !attemptedPairs?.has(`${key.id}::${defaultModel}`)
         : true;
-      const modelBonus = defaultModel && defaultModelAvailable ? 8 : 0;
-      const effectiveScore = Math.max(0, baseScore + modelBonus - latencyPenalty - inFlightPenalty);
-      const healthTier = Math.floor(effectiveScore / 5);
-      return { key, effectiveScore, healthTier };
+      const effectiveScore = Math.max(0, baseScore - latencyPenalty - inFlightPenalty);
+      const quotaModel = defaultModelAvailable ? defaultModel : fallbackModel;
+      let remainingRatio = 1;
+      let remainingAbs = Number.POSITIVE_INFINITY;
+      if (quotaModel) {
+        const entry = this.getQuotaEntry(key, quotaModel, now);
+        if (entry.cap !== null && entry.cap > 0) {
+          remainingAbs = Math.max(0, entry.cap - entry.attempts);
+          remainingRatio = remainingAbs / entry.cap;
+        }
+      }
+      return { key, effectiveScore, defaultModelAvailable, remainingRatio, remainingAbs };
     });
 
-    const maxTier = Math.max(...scored.map((s) => s.healthTier));
-    const topTierIds = new Set(scored.filter((s) => s.healthTier === maxTier).map((s) => s.key.id));
+    const best = [...scored].sort((a, b) =>
+      Number(b.defaultModelAvailable) - Number(a.defaultModelAvailable) ||
+      b.remainingRatio - a.remainingRatio ||
+      b.remainingAbs - a.remainingAbs ||
+      b.effectiveScore - a.effectiveScore,
+    )[0];
+    const topIds = new Set(
+      scored
+        .filter(
+          (x) =>
+            x.defaultModelAvailable === best.defaultModelAvailable &&
+            x.remainingRatio === best.remainingRatio &&
+            x.remainingAbs === best.remainingAbs &&
+            x.effectiveScore === best.effectiveScore,
+        )
+        .map((x) => x.key.id),
+    );
 
-    // Chọn theo con trỏ vòng tròn roundRobinCursor trong nhóm topTier
+    // Chọn theo con trỏ vòng tròn roundRobinCursor trong nhóm hòa tuyệt đối
     const total = state.keys.length;
     const startCursor = total > 0 ? state.roundRobinCursor % total : 0;
     let chosenIndex = -1;
     for (let offset = 0; offset < total; offset++) {
       const idx = (startCursor + offset) % total;
-      if (topTierIds.has(state.keys[idx].id)) {
+      if (topIds.has(state.keys[idx].id)) {
         chosenIndex = idx;
         break;
       }
@@ -811,6 +1053,25 @@ export class KeyAllocator {
       key.stats.avgLatencyMs === null
         ? Math.round(ttfbLatencyMs)
         : Math.round(key.stats.avgLatencyMs * 0.7 + ttfbLatencyMs * 0.3);
+    key.updatedAt = now;
+
+    // Gói 1 mục 3: success song song (lượt đang bay từ trước khi lỗi
+    // daily/cooldown được ghi) KHÔNG hồi sinh khóa/model đang cooldown.
+    if (
+      key.status === 'disabled' ||
+      (key.status === 'cooldown' && (key.cooldownUntil ?? 0) > now)
+    ) {
+      this.appendLog({
+        timestamp: now,
+        keyId: key.id,
+        maskedKey: key.maskedKey,
+        fromStatus: prevStatus,
+        toStatus: key.status,
+        reason: `CALL_SUCCESS_PARALLEL_NO_RESURRECT (${modelUsed ? `model=${modelUsed}, ` : ''}status=${key.status} preserved)`,
+      });
+      this.onStateMutated(false);
+      return;
+    }
 
     key.consecutiveErrors = 0;
     key.consecutiveForbiddenErrors = 0;
@@ -818,11 +1079,12 @@ export class KeyAllocator {
     key.cooldownReason = 'NONE';
     key.pendingProbe = false;
     key.status = 'ready';
-    if (modelUsed && key.modelCooldowns?.[modelUsed]) {
+    // Chỉ xóa model-cooldown đã hết hạn của model vừa thành công;
+    // model-cooldown còn hạn (daily) giữ nguyên.
+    if (modelUsed && key.modelCooldowns?.[modelUsed] && key.modelCooldowns[modelUsed] <= now) {
       delete key.modelCooldowns[modelUsed];
     }
     key.lastScoreRecoveryAt = now;
-    key.updatedAt = now;
 
     if (wasProbe) {
       key.healthScore = Math.min(100, Math.max(70, key.healthScore + 25));
@@ -846,8 +1108,40 @@ export class KeyAllocator {
       });
     }
 
-    this.trackDailyAndSpikeUsage(key, now);
+    // Attempt đã đếm vào sổ quota trước khi gọi (recordQuotaAttempt);
+    // success không đếm lại.
     this.onStateMutated(false);
+  }
+
+  /** Lan model-cooldown sang peer cùng project đã biết (Gói 1 mục 3). */
+  public propagateModelCooldown(
+    sourceKey: GeminiKeyRecord,
+    modelName: string,
+    expiry: number,
+    projectNumber: string | null,
+    now: number,
+    reason: string,
+  ): void {
+    const project = projectNumber ?? sourceKey.detectedProjectNumber;
+    if (!project) return;
+    const state = this.getState();
+    for (const peer of state.keys) {
+      if (peer.id === sourceKey.id) continue;
+      if (peer.status === 'disabled') continue;
+      if (peer.detectedProjectNumber !== project) continue;
+      if (!peer.modelCooldowns) peer.modelCooldowns = {};
+      const prev = peer.modelCooldowns[modelName] ?? 0;
+      if (expiry > prev) {
+        peer.modelCooldowns[modelName] = expiry;
+        peer.updatedAt = now;
+        this.appendLog({
+          timestamp: now, keyId: peer.id, maskedKey: peer.maskedKey,
+          fromStatus: peer.status, toStatus: peer.status,
+          reason: `${reason}_PEER (${modelName}, project #${project} từ ${sourceKey.maskedKey})`,
+          cooldownSeconds: Math.max(1, Math.round((expiry - now) / 1000)),
+        });
+      }
+    }
   }
 
   public recordModelIssue(
@@ -867,16 +1161,24 @@ export class KeyAllocator {
       key.modelCooldowns = {};
     }
 
-    if (classified.category === 'QUOTA_DAILY_EXHAUSTED' && modelName !== (defaultModel || state.modelConfig.defaultModel)) {
+    if (classified.category === 'QUOTA_DAILY_EXHAUSTED') {
+      // Gói 1 mục 3: daily LUÔN model-scoped kể cả model mặc định;
+      // model khác cùng khóa/project còn quota vẫn dùng được.
       const cooldownMs = computeCooldownDurationMs('QUOTA_DAILY_EXHAUSTED', 1, classified.retryDelaySec, now, disableJitter) ?? 0;
-      key.modelCooldowns[modelName] = now + cooldownMs;
+      const expiry = now + cooldownMs;
+      key.modelCooldowns[modelName] = expiry;
+      if (classified.projectNumber) {
+        this.mergeQuotaBucketToProject(key, modelName, classified.projectNumber, now);
+        key.detectedProjectNumber = classified.projectNumber;
+      }
       key.stats.totalCalls += 1;
       key.stats.errorCalls += 1;
       key.stats.lastErrorType = classified.category;
       key.stats.lastErrorMessage = classified.sanitizedSummary;
       key.stats.lastErrorAt = now;
       key.updatedAt = now;
-      this.appendLog({ timestamp: now, keyId: key.id, maskedKey: key.maskedKey, fromStatus: key.status, toStatus: key.status, reason: `QUOTA_DAILY_EXHAUSTED (${modelName}, model-cooldown)` });
+      this.appendLog({ timestamp: now, keyId: key.id, maskedKey: key.maskedKey, fromStatus: key.status, toStatus: key.status, reason: `QUOTA_DAILY_EXHAUSTED (${modelName}, model-cooldown)`, cooldownSeconds: Math.round(cooldownMs / 1000) });
+      this.propagateModelCooldown(key, modelName, expiry, classified.projectNumber, now, 'QUOTA_DAILY_EXHAUSTED');
       this.onStateMutated(false);
       return { keyEscalatedToCooldown: false };
     }
@@ -963,10 +1265,17 @@ export class KeyAllocator {
     classified: ClassifiedGeminiError,
     now = Date.now(),
     disableJitter = false,
+    modelName?: string,
   ): void {
     const state = this.getState();
     const key = state.keys.find((k) => k.id === keyId);
     if (!key) return;
+
+    // Daily không bao giờ phạt cả khóa: chuyển model-scoped khi biết model.
+    if (classified.category === 'QUOTA_DAILY_EXHAUSTED' && modelName) {
+      this.recordModelIssue(keyId, modelName, classified, now, disableJitter);
+      return;
+    }
 
     key.stats.totalCalls += 1;
     key.stats.errorCalls += 1;
@@ -1109,7 +1418,6 @@ export class KeyAllocator {
       classified.projectNumber &&
       (classified.category === 'QUOTA_PROJECT_ZERO' ||
         classified.category === 'API_NOT_ENABLED' ||
-        classified.category === 'QUOTA_DAILY_EXHAUSTED' ||
         classified.category === 'RATE_LIMIT_RPM')
     ) {
       for (const peer of state.keys) {
@@ -1154,7 +1462,13 @@ export class KeyAllocator {
     key.pendingProbe = true;
     key.cooldownUntil = null;
     key.cooldownReason = 'NONE';
-    key.modelCooldowns = {};
+    // Giữ model-cooldown còn hạn (daily tới reset Pacific) cả khi
+    // reactivate thủ công; chỉ dọn ô đã hết hạn.
+    if (key.modelCooldowns) {
+      for (const [m, exp] of Object.entries(key.modelCooldowns)) {
+        if (typeof exp !== 'number' || exp <= now) delete key.modelCooldowns[m];
+      }
+    }
     key.consecutiveErrors = 0;
     key.consecutiveForbiddenErrors = 0;
     key.healthScore = Math.max(key.healthScore, 75);
@@ -1222,7 +1536,11 @@ export class KeyAllocator {
       key.consecutiveForbiddenErrors = 0;
       key.cooldownUntil = null;
       key.cooldownReason = 'NONE';
-      key.modelCooldowns = {};
+      // Gói 1 mục 3: manual-test không xóa model-cooldown của model
+      // khác; chỉ model vừa test thành công được gỡ ô của chính nó.
+      if (key.modelCooldowns?.[modelTested]) {
+        delete key.modelCooldowns[modelTested];
+      }
       key.healthScore = 100;
       key.lastScoreRecoveryAt = now;
       key.updatedAt = now;
@@ -1283,7 +1601,20 @@ export class KeyAllocator {
         }
       }
 
-      this.recordFailure(keyId, classified, now, options?.disableJitter ?? false);
+      if (classified.category === 'QUOTA_DAILY_EXHAUSTED') {
+        // Kể cả model mặc định: model-scoped + lan peer, giữ trạng thái khóa.
+        this.recordModelIssue(
+          keyId,
+          modelTested,
+          classified,
+          now,
+          options?.disableJitter ?? false,
+          state.modelConfig.defaultModel,
+          state.modelConfig.fallbackModel,
+        );
+        return;
+      }
+      this.recordFailure(keyId, classified, now, options?.disableJitter ?? false, modelTested);
     }
   }
 }

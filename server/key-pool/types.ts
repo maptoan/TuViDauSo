@@ -40,7 +40,12 @@ export interface KeyPoolAnomalyAlert {
   id: string;
   timestamp: number;
   severity: "warn" | "critical";
-  code: "KEY_DAILY_CAP_REACHED" | "KEY_TRAFFIC_SPIKE" | "KEY_AUTH_FORBIDDEN_REPEATED";
+  code:
+    | "KEY_DAILY_CAP_REACHED"
+    | "KEY_TRAFFIC_SPIKE"
+    | "KEY_AUTH_FORBIDDEN_REPEATED"
+    | "QUOTA_RPD_LOW"
+    | "QUOTA_RPD_RESERVE_BLOCK";
   keyId: string;
   maskedKey: string;
   message: string;
@@ -100,6 +105,28 @@ export interface KeyPoolLogEntry {
   cooldownSeconds?: number;
 }
 
+/** Mục đích lượt gọi cho sổ quota/reserve (Gói 1 kho khóa 15/12/2026). */
+export type QuotaPurpose =
+  | 'generation'
+  | 'repair'
+  | 'qc'
+  | 'final_chapter'
+  | 'test'
+  | 'smoke';
+
+/** Một ô sổ quota: project x model x ngày Pacific. cap=null = chưa biết trần
+ * thật (chỉ đếm, không chặn, không bịa số). */
+export interface QuotaLedgerEntry {
+  projectKey: string;
+  model: string;
+  pacificDate: string;
+  attempts: number;
+  cap: number | null;
+  lastAttemptAt: number | null;
+  lowWarnedAt: number | null;
+  blockWarnedAt?: number | null;
+}
+
 export interface KeyPoolState {
   version: number;
   modelConfig: PoolModelConfig;
@@ -107,6 +134,7 @@ export interface KeyPoolState {
   recentLogs: KeyPoolLogEntry[];
   roundRobinCursor: number;
   disabledEnvFingerprints: string[];
+  quotaLedger?: Record<string, QuotaLedgerEntry>;
 }
 
 export interface GeminiKeyPublicView {
@@ -148,6 +176,7 @@ export interface KeyPoolPublicSnapshot {
   recentLogs: KeyPoolLogEntry[];
   adminSessionExpiresAt?: number | null;
   anomalyAlerts?: KeyPoolAnomalyAlert[];
+  quotaLedger?: QuotaLedgerEntry[];
 }
 
 export type PreviewTokenStatus =
@@ -282,6 +311,22 @@ export const PREVIEW_SESSION_TTL_MS = 5 * 60_000;
 export const MAX_PREVIEW_SESSIONS = 20;
 export const MAX_RECENT_LOGS = 100;
 export const DEFAULT_KEY_DAILY_CALL_CAP = 500;
+/**
+ * Trần RPD thật đã biết từ log/tài liệu trong repo (rà soát 15/12/2026):
+ * flash-lite 500/project/ngày Pacific, hydrogen 20 (log 429 limit: 20).
+ * Model khác (gồm gemma: repo chỉ có trần TPM, không có RPD) = null,
+ * chỉ đếm attempt, không chặn theo số bịa. Ghi đè qua env
+ * KEY_POOL_MODEL_RPD_CAPS (JSON model->số) khi có số đo thật.
+ */
+export const DEFAULT_MODEL_RPD_CAPS: Record<string, number> = {
+  'gemini-3.5-flash-lite': 500,
+  'gemini-4-hydrogen': 20,
+};
+/** Reserve RPD cho QC/chương cuối: max(2, ceil(5% trần)). */
+export const QUOTA_RESERVE_MIN = 2;
+export const QUOTA_RESERVE_RATIO = 0.05;
+/** Cảnh báo sớm khi còn lại <= max(2*reserve, ceil(20% trần)). */
+export const QUOTA_LOW_WARN_RATIO = 0.2;
 export const DEFAULT_KEY_SPIKE_WINDOW_MS = 10 * 60 * 1000;
 export const DEFAULT_KEY_SPIKE_THRESHOLD = 80;
 
