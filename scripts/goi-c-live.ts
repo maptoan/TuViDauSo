@@ -331,7 +331,7 @@ async function runChart(key: string): Promise<void> {
       const before = auditOne(qc);
       const fresh = await regenQc();
       const after = auditOne(fresh);
-      const keep = after.passed || after.score < before.score || chaptersChanged;
+      const keep = after.passed || after.score < before.score; // khong giu QC loi/xau hon du chuong nguon doi
       regenLog.push({ round, id: 'quick_conclusion', before, after, kept: keep });
       console.log(`[${key}] regen quick_conclusion: score ${before.score}->${after.score} passed=${after.passed} kept=${keep}`);
       if (keep) qc = fresh;
