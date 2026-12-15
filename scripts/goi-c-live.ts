@@ -289,7 +289,7 @@ async function runChart(key: string): Promise<void> {
       } as any);
       const score = (a.clarityViolations?.length ?? 0) + (a.r01Violations ?? 0)
         + (a.omissionViolations?.length ?? 0) + (a.wordCount < band.min || a.wordCount > band.max ? 1 : 0);
-      return { passed: !!a.passed && !c.error && !!c.text, score };
+      return { passed: !!a.passed && !c.error && !!c.text, score: c.error || !c.text ? 999 : score };
     } catch { return { passed: false, score: 999 }; }
   };
   const regenChapter = async (id: string): Promise<ChapterResult> => {
