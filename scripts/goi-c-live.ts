@@ -256,12 +256,89 @@ async function runChart(key: string): Promise<void> {
   await push(ch8);
 
   const src8 = chapters.map((c) => ({ id: summaryId(c), text: c.text }));
-  const qc: ChapterResult = resumeMap.get('quick_conclusion') ?? await (async () => {
+  let qc: ChapterResult = resumeMap.get('quick_conclusion') ?? await (async () => {
     const qcRes = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src8, kind: 'qc' }, 'qc');
     return { id: 'quick_conclusion', title: 'Kết Luận Nhanh', text: qcRes.json?.text ?? '', words: countWords(qcRes.json?.text ?? ''), meta: qcRes.json?.audit ?? null, error: qcRes.status === 200 ? undefined : `HTTP ${qcRes.status}: ${qcRes.text.slice(0, 200)}` } as ChapterResult;
   })();
   chapters.push(qc); saveCkpt(); chapters.pop();
   console.log(`[${key}] quick_conclusion: ${qc.words} words err=${qc.error ?? '-'}`);
+
+
+  // Thiet ke test toi uu 15/12/2026 (panel 5 ghe): sinh lai dich danh
+  // chuong truot, khoa chuong dat, QC sinh lai cuoi cung. Tran 2 vong
+  // qua GOI_C_TARGETED_REGEN; mac dinh 0 giu hanh vi cu.
+  const REGEN_ROUNDS = Math.min(2, Math.max(0, Number(process.env.GOI_C_TARGETED_REGEN ?? 0)));
+  const REGEN_CFG: Record<string, { sectionId: string; chapterMode: string; bandKey: string }> = {
+    quick_conclusion: { sectionId: 'quick_conclusion', chapterMode: 'overview', bandKey: 'quick_conclusion' },
+    chapter_overview: { sectionId: 'chapter_overview', chapterMode: 'overview', bandKey: 'chapter_1' },
+    palaces_core: { sectionId: 'palaces_core', chapterMode: 'palace_group', bandKey: 'chapter_2' },
+    palaces_family: { sectionId: 'palaces_family', chapterMode: 'palace_group', bandKey: 'chapter_3' },
+    palaces_social_health: { sectionId: 'palaces_social_health', chapterMode: 'palace_group', bandKey: 'chapter_4' },
+    period_current: { sectionId: `year_${dyn.currentYear}`, chapterMode: 'period', bandKey: 'chapter_5' },
+    period_next: { sectionId: `year_${dyn.nextYear}`, chapterMode: 'period', bandKey: 'chapter_6' },
+    horizon_5y: { sectionId: 'horizon_5y', chapterMode: 'horizon', bandKey: 'chapter_7' },
+    horizon_10y: { sectionId: 'horizon_10y', chapterMode: 'horizon', bandKey: 'chapter_8' },
+  };
+  const auditOne = (c: ChapterResult): { passed: boolean; score: number } => {
+    try {
+      const cfg = REGEN_CFG[c.id];
+      const band = (DOSSIER_V3_WORD_BANDS as any)[cfg.bandKey];
+      const a: any = auditChapterStyle(stripTail(c.text), {
+        sectionId: cfg.sectionId, chapterMode: cfg.chapterMode,
+        expectedMinWords: band.min, expectedMaxWords: band.max, chart,
+      } as any);
+      const score = (a.clarityViolations?.length ?? 0) + (a.r01Violations ?? 0)
+        + (a.omissionViolations?.length ?? 0) + (a.wordCount < band.min || a.wordCount > band.max ? 1 : 0);
+      return { passed: !!a.passed && !c.error && !!c.text, score };
+    } catch { return { passed: false, score: 999 }; }
+  };
+  const regenChapter = async (id: string): Promise<ChapterResult> => {
+    const others = chapters.filter((c) => c.id !== id);
+    const words = others.reduce((t, c) => t + c.words, 0);
+    const ids = others.map((c) => c.id);
+    if (id === 'period_current') return genPeriod(chart, dyn.currentYear, words, ids);
+    if (id === 'period_next') return genPeriod(chart, dyn.nextYear, words, ids);
+    if (id === 'horizon_10y') {
+      const src = chapters.slice(0, 7).map((c) => ({ id: summaryId(c), text: c.text }));
+      const chk = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src, kind: 'checklist' }, 'checklist-regen');
+      return { id, title: 'Việc Nên Làm và Điều Cần Nhớ', text: chk.json?.text ?? '', words: countWords(chk.json?.text ?? ''), meta: chk.json?.audit ?? null, error: chk.status === 200 ? undefined : `HTTP ${chk.status}` };
+    }
+    return genSection(chart, id, words, ids);
+  };
+  const regenQc = async (): Promise<ChapterResult> => {
+    const src = chapters.map((c) => ({ id: summaryId(c), text: c.text }));
+    const r = await postJsonRetry('/api/interpret-dossier-summary', { chart, chapters: src, kind: 'qc' }, 'qc-regen');
+    return { id: 'quick_conclusion', title: 'Kết Luận Nhanh', text: r.json?.text ?? '', words: countWords(r.json?.text ?? ''), meta: r.json?.audit ?? null, error: r.status === 200 ? undefined : `HTTP ${r.status}` };
+  };
+  const regenLog: any[] = [];
+  for (let round = 1; round <= REGEN_ROUNDS; round++) {
+    const failed = [qc, ...chapters].filter((c) => !auditOne(c).passed).map((c) => c.id);
+    console.log(`[${key}] targeted-regen round ${round}: failed=${failed.join(',') || 'none'}`);
+    if (failed.length === 0) break;
+    let chaptersChanged = false;
+    for (const id of failed.filter((x) => x !== 'quick_conclusion')) {
+      const idx = chapters.findIndex((c) => c.id === id);
+      const before = auditOne(chapters[idx]);
+      const fresh = await regenChapter(id);
+      const after = auditOne(fresh);
+      const keep = after.passed || after.score < before.score;
+      regenLog.push({ round, id, before, after, kept: keep });
+      console.log(`[${key}] regen ${id}: score ${before.score}->${after.score} passed=${after.passed} kept=${keep}`);
+      if (keep) { chapters[idx] = fresh; chaptersChanged = true; }
+      await new Promise((res) => setTimeout(res, 25000));
+    }
+    if (failed.includes('quick_conclusion') || chaptersChanged) {
+      const before = auditOne(qc);
+      const fresh = await regenQc();
+      const after = auditOne(fresh);
+      const keep = after.passed || after.score < before.score || chaptersChanged;
+      regenLog.push({ round, id: 'quick_conclusion', before, after, kept: keep });
+      console.log(`[${key}] regen quick_conclusion: score ${before.score}->${after.score} passed=${after.passed} kept=${keep}`);
+      if (keep) qc = fresh;
+    }
+    saveCkpt();
+  }
+  if (REGEN_ROUNDS > 0) writeFileSync(`${OUT_DIR}/${key}-goic-regen-log.json`, JSON.stringify(regenLog, null, 2));
 
   // Appendix
   const allTexts = [qc.text, ...chapters.map((c) => c.text)];
