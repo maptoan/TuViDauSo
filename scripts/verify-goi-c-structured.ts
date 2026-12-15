@@ -1352,6 +1352,38 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('Run30 kế hoạch phân công giữ các việc và hạn', () => {
+    const cases = [
+      'Đương số lập danh sách việc họ tộc cần xử lý, phân công rõ người phụ trách và ấn định hạn hoàn thành trong 10 ngày.',
+      'Đương số lập danh sách việc gia tộc cần xử lý, phân công rõ người phụ trách và ấn định hạn hoàn thành trong 14 ngày.',
+    ];
+    for (const sentence of cases) {
+      assert.ok(lintClarity(sentence, { sectionId: 'chapter_overview' }).violations.some(v => v.rule === 'CL-03'), sentence);
+      const result = applyCl03DescriptiveFix(sentence, 'chapter_overview');
+      assert.equal(result.text, sentence.replace(', phân công', ' và phân công'));
+      assert.ok(!lintClarity(result.text, { sectionId: 'chapter_overview' }).violations.some(v => v.rule === 'CL-03'), result.text);
+      for (const part of sentence.replace(/[.,]/gu, '').split(/\s+/u)) assert.ok(result.text.includes(part), result.text);
+    }
+    const clean = 'Đương số ghi 2 khoản chi vào sổ mỗi tuần.';
+    assert.equal(applyCl03DescriptiveFix(clean, 'chapter_overview').text, clean);
+    const cleanPlan = 'Đương số lập danh sách công việc cần xử lý, phân công rõ người phụ trách và ấn định hạn hoàn thành trong 14 ngày.';
+    assert.equal(applyCl03DescriptiveFix(cleanPlan, 'chapter_overview').text, cleanPlan);
+  });
+
+  await check('Run30 câu đa hành động QC/Tóm lại/checklist tách giữ dự kiện', () => {
+    const cases: [string, string, string[]][] = [
+      ['quick_conclusion', '4. Vận hạn và sức khỏe: Đương số ghi 2 đầu việc vào sổ mỗi tuần. Đương số duy trì chế độ sinh hoạt điều độ, kiểm soát chặt chẽ các chi phí sửa sang nhà cửa và giấy tờ giao dịch.', ['sinh hoạt điều độ', 'chi phí sửa sang nhà cửa', 'giấy tờ giao dịch']],
+      ['chapter_overview', 'Tóm lại: Đương số giữ vững tinh thần hướng thiện, phân loại hồ sơ gia tộc và giải quyết dứt điểm từng việc theo danh sách.', ['tinh thần hướng thiện', 'hồ sơ gia tộc', 'danh sách']],
+      ['horizon_10y', '2. Điều hành công việc và chuyên môn: Đương số lập bảng đầu việc theo tuần, ghi rõ người phụ trách và hạn bàn giao trước 17 giờ thứ Sáu khi ký hợp đồng dự án, ghi thu nhập sổ sách.', ['bảng đầu việc theo tuần', 'người phụ trách', '17 giờ thứ Sáu', 'hợp đồng dự án', 'thu nhập']],
+    ];
+    for (const [sectionId, text, keep] of cases) {
+      assert.ok(lintClarity(text, { sectionId }).violations.length > 0, text);
+      const result = applyCl03DescriptiveFix(text, sectionId);
+      assert.deepEqual(lintClarity(result.text, { sectionId }).violations, [], result.text);
+      for (const part of keep) assert.ok(result.text.includes(part), result.text);
+    }
+  });
+
   await check('Run26 CL-01 kèm CL-03 vào ứng viên + idiom horizon', () => {
     const cases = [
       ['palaces_core', 'Điểm cần lưu ý là sự xuất hiện của Thiên Đồng tự hóa Kỵ, khiến cho các kế hoạch tài chính dễ bị thay đổi vào phút chót.'],

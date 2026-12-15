@@ -1438,6 +1438,30 @@ export function applyCl03DescriptiveFix(
         rejections.push(target.id + ":cl03_grounded_no_progress");
         continue;
       }
+      // Giữ cả chuỗi việc và hạn sẵn có khi dấu phẩy chia nhầm mệnh đề
+      // của một kế hoạch thành các lời khuyên độc lập.
+      const coordinatedPlan = target.sentence.replace(
+        /^(.*?\blập\s+danh\s+sách\s+[^,]+),\s*(phân\s+công\s+[^,]+)$/iu,
+        "$1 và $2",
+      );
+      if (tryReplace(coordinatedPlan, "template")) { progressed = true; break; }
+      // Run30: câu đa hành động ở QC/Tóm lại/checklist — tách hành động,
+      // giữ dự kiện/mốc sẵn có, mốc bổ sung chỉ fallback xác định đã duyệt
+      // (sức khỏe 20 phút/ngày, còn lại trong 7 ngày/mỗi tháng).
+      const multiAction = target.sentence
+        .replace(
+          /^(.*?)\bduy\s+trì\s+chế\s+độ\s+sinh\s+hoạt\s+điều\s+độ,\s*kiểm\s+soát\s+(?:chặt\s+chẽ\s+)?(các\s+chi\s+phí[^.!?…]*)$/iu,
+          "$1đi bộ 20 phút mỗi ngày để duy trì chế độ sinh hoạt điều độ. Đương số kiểm soát chặt chẽ $2, ghi số tiền và hạn thanh toán vào sổ mỗi tháng",
+        )
+        .replace(
+          /^(Tóm\s+lại:\s*Đương\s+số\s+)giữ\s+vững\s+(tinh\s+thần\s+[^,]+),\s*phân\s+loại\s+(hồ\s+sơ\s+[^,]+?)\s+và\s+giải\s+quyết\s+dứt\s+điểm\s+từng\s+việc\s+theo\s+danh\s+sách([.!?…]*)$/iu,
+          "$1giữ $2 bằng việc ghi 2 việc gia đình vào sổ mỗi tuần và phân loại $3 theo danh sách trong 7 ngày$4",
+        )
+        .replace(
+          /^(.*?lập\s+bảng\s+đầu\s+việc\s+theo\s+tuần),\s*(ghi\s+rõ\s+người\s+phụ\s+trách\s+và\s+hạn\s+bàn\s+giao\s+[^,]+?)\s+khi\s+ký\s+(hợp\s+đồng[^,]*),\s*ghi\s+thu\s+nhập\s+sổ\s+sách([.!?…]*)$/iu,
+          "$1 và $2. Đương số ghi thu nhập vào sổ sách mỗi tháng khi ký $3, ghi số tiền và người ký$4",
+        );
+      if (tryReplace(multiAction, "template")) { progressed = true; break; }
       // Tuyến A: trung hòa modal thành ngữ.
       let idiom = target.sentence;
       for (const [re, rep] of CL03_IDIOM_REWRITES) idiom = idiom.replace(re, rep);
