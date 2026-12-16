@@ -1467,6 +1467,24 @@ export function applyCl03DescriptiveFix(
       for (const [re, rep] of CL03_IDIOM_REWRITES) idiom = idiom.replace(re, rep);
       if (tryReplace(idiom, "idiom")) { progressed = true; break; }
       const trueAdvice = cl03HasTrueAdvisoryMarker(target.sentence);
+      // Câu mô tả dài có thể đồng thời vướng modal thành ngữ và CL-05;
+      // trung hòa và tách trong một ứng viên để kiểm tra toàn bộ bằng lint.
+      if (target.rules.includes("CL-03") && target.rules.includes("CL-05") && !target.rules.includes("CL-02")) {
+        const descriptive = target.sentence.replace(/\bphải\s+đối\s+mặt\s+với\b/giu, "gặp");
+        const advisoryProbe = descriptive.replace(/tạo\s+nên/giu, "tạo ra");
+        if (descriptive !== target.sentence && !cl03HasTrueAdvisoryMarker(advisoryProbe)) {
+          const parts = descriptive.split(/,\s+/u);
+          for (let i = 1; i < parts.length; i += 1) {
+            const head = parts.slice(0, i).join(", ");
+            if (head.split(/\s+/u).length < 10) continue;
+            const tail = parts.slice(i).join(", ");
+            if (tryReplace(head + ". " + tail.charAt(0).toUpperCase() + tail.slice(1), "idiom")) {
+              progressed = true; break;
+            }
+          }
+          if (progressed) break;
+        }
+      }
       // Tuyến tách câu CL-05 dài tại ranh giới mệnh đề dấu phẩy.
       if (!target.rules.includes("CL-02") && target.rules.includes("CL-05")) {
         const parts = target.sentence.split(/,\s+(?=(?:khiến|tuy nhiên)\s)/iu).length > 1 ? target.sentence.split(/,\s+(?=(?:khiến|tuy nhiên)\s)/iu) : target.sentence.split(/,\s+/u);

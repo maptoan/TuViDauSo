@@ -1352,6 +1352,27 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('Run33 mô tả dài trung hòa thành ngữ và tách câu', () => {
+    const cases = [
+      'Sự kết hợp giữa các hóa tinh tạo nên quỹ đạo cuộc đời hanh thông, danh vọng và tài lộc luôn song hành dù đôi khi phải đối mặt với thử thách bất ngờ từ bên ngoài.',
+      'Bức tranh sự nghiệp của đương số có nhiều cơ hội phát triển thuận lợi trong tương lai, công việc và thu nhập thường song hành dù đôi khi phải đối mặt với những thay đổi bất ngờ từ môi trường bên ngoài.',
+      'Các sao trong cung Quan Lộc đem đến nhiều cơ hội phát triển thuận lợi cho công việc của đương số trong cuộc sống, danh vọng và thu nhập vẫn song hành dù đôi khi phải đối mặt với những thay đổi bất ngờ từ môi trường làm việc bên ngoài.',
+    ];
+    for (const sentence of cases) {
+      const before = lintClarity(sentence, { sectionId: 'chapter_overview' }).violations;
+      assert.ok(before.some(v => v.rule === 'CL-03') && before.some(v => v.rule === 'CL-05'), sentence);
+      const result = applyCl03DescriptiveFix(sentence, 'chapter_overview');
+      assert.ok(result.fixes.length > 0, sentence);
+      assert.deepEqual(lintClarity(result.text, { sectionId: 'chapter_overview' }).violations, [], result.text);
+      assert.equal(result.text, sentence.replace('phải đối mặt với', 'gặp').replace(', ', '. ').replace(/\. (\p{L})/u, (_, c: string) => '. ' + c.toUpperCase()));
+    }
+    const clean = 'Danh vọng và tài lộc luôn song hành dù đôi khi gặp thử thách từ bên ngoài.';
+    assert.deepEqual(lintClarity(clean, { sectionId: 'chapter_overview' }).violations, []);
+    assert.equal(applyCl03DescriptiveFix(clean, 'chapter_overview').text, clean);
+    const advice = 'Đương số cần chuẩn bị kế hoạch cho công việc và gia đình trong thời gian sắp tới, khi phải đối mặt với những thay đổi bất ngờ từ môi trường bên ngoài và các mối quan hệ xung quanh.';
+    assert.ok(applyCl03DescriptiveFix(advice, 'chapter_overview').fixes.every(f => f.route !== 'idiom'));
+  });
+
   await check('Run30 kế hoạch phân công giữ các việc và hạn', () => {
     const cases = [
       'Đương số lập danh sách việc họ tộc cần xử lý, phân công rõ người phụ trách và ấn định hạn hoàn thành trong 10 ngày.',
