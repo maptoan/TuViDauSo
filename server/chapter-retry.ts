@@ -8595,6 +8595,61 @@ export async function generateWithRetry<TMeta = unknown>(
     }
 
 
+    // Tối ưu test 2 (panel 17/12/2026 mục B): sửa xác định CL-08 cut +
+    // CL-03 fix chạy TRƯỚC Pha 5 repair LLM (trước đây chỉ chạy sau),
+    // cùng cổng chấp nhận hard-gate/ratio/band/proxy như bản sau LLM.
+    // Câu sửa được xác định không còn đốt attempt hydrogen; bản sau
+    // Pha 5 giữ nguyên làm lưới cuối (idempotent).
+    {
+      const fillDetFirst = (candidate: GateCandidateSnapshot, ratioLimit: number): GateCandidateSnapshot => {
+        const maxWords = params.expectedMaxWords;
+        if (candidate.styleAudit.starPalaceSentenceWordRatio <= ratioLimit ||
+            typeof maxWords !== "number" || candidate.styleAudit.wordCount >= maxWords) return candidate;
+        const goal = computeRatioFillGoal(candidate.styleAudit.wordCount, candidate.styleAudit.starPalaceSentenceWordRatio, ratioLimit, maxWords);
+        const filled = applyDeterministicLifeFillers(candidate.text, candidate.styleAudit, goal, maxWords, styleAuditOptions, { targetWords: goal });
+        if (!filled.changed) return candidate;
+        return {
+          text: filled.text,
+          audit: verifyAcademicCitationsAndClaims(filled.text, params.allowedEntries, params.verifyOptions),
+          styleAudit: filled.styleAudit,
+        };
+      };
+      const acceptDetFirst = (nextText: string): boolean => {
+        if (!nextText || nextText === bestGateCand.text) return false;
+        const ratioLimit = Math.max(targetRatioCap, bestGateCand.styleAudit.starPalaceSentenceWordRatio);
+        const cand = fillDetFirst({
+          text: nextText,
+          audit: verifyAcademicCitationsAndClaims(nextText, params.allowedEntries, params.verifyOptions),
+          styleAudit: auditChapterStyle(nextText, styleAuditOptions),
+        }, ratioLimit);
+        const candProxy = auditProxyClarity(cand.text, clarityOpts).failedCount;
+        const gateRes = checkHardGatesNonRegressing(bestGateCand, cand, { chapterMode: params.chapterMode });
+        const ratioOk = cand.styleAudit.starPalaceSentenceWordRatio <= ratioLimit;
+        const bandOk = bandDistance(cand.styleAudit.wordCount) <= prePha5BandDist + 60;
+        if (gateRes.ok && ratioOk && bandOk && candProxy <= curProxyCount) {
+          bestGateCand = cand;
+          curProxyCount = candProxy;
+          return true;
+        }
+        return false;
+      };
+      // CL-08 cut KHÔNG đưa lên trước: bank biểu hiện + repair phải
+      // có cơ hội giữ nội dung trước, cắt là lưới cuối sau Pha 5.
+      for (let accepted = 0; accepted < 3; accepted += 1) {
+        const fixFirst = applyCl03DescriptiveFix(bestGateCand.text, params.verifyOptions.sectionId, accepted, 1);
+        if (fixFirst.fixes.length === 0 || fixFirst.text === bestGateCand.text) break;
+        if (!acceptDetFirst(fixFirst.text)) break;
+        pha5RewriteAudit.push({
+          turn: 0,
+          targetIds: fixFirst.fixes.map((c) => c.targetId),
+          overflowTargetIds: [],
+          modelUsed: null,
+          outcome: "cl03_fix_det_first_" + fixFirst.fixes.length,
+          cuts: fixFirst.fixes.map((c) => ({ targetId: c.targetId, rules: c.rules })),
+        });
+      }
+    }
+
     // Gói C mục 6.2–6.5: Pha 5 rewrite theo câu, dành cứng tối đa 2 lượt
     // trong trần MAX_CHAPTER_LLM_CALLS=14 (pha trước trần 12). Target theo
     // (offset, occurrence) + ID ổn định; hai khuôn CL-03/CL-08; nhận theo
@@ -8724,8 +8779,18 @@ export async function generateWithRetry<TMeta = unknown>(
           // Bank vẫn áp dưới đây trước khi vòng lặp dừng vì cooldown.
           modelFailureCode = "rpm_cooldown";
         } else if (pAttempt.wasInterrupted || pAttempt.error !== undefined || !pAttempt.rawText.trim()) {
-          modelFailureCode = "json_parse";
-          proxyRejections.push("try" + proxyTry + ":empty_or_error");
+          // Tối ưu test 2 mục C: repair lỗi unavailable (503/high
+          // demand) thì fail-fast, không đốt vòng 2 cùng chương;
+          // bank xác định vòng này vẫn áp dưới đây.
+          const errText = pAttempt.error instanceof Error ? pAttempt.error.message : String(pAttempt.error ?? "");
+          if (/503|MODEL_UNAVAILABLE|high demand|unavailable/iu.test(errText)) {
+            modelFailureCode = "model_unavailable";
+            proxyCooldownHit = true;
+            proxyRejections.push("try" + proxyTry + ":model_unavailable_fail_fast");
+          } else {
+            modelFailureCode = "json_parse";
+            proxyRejections.push("try" + proxyTry + ":empty_or_error");
+          }
         } else {
           const parsedStructured = parseStructuredClPayload(pAttempt.rawText);
           if (!parsedStructured.ok) {

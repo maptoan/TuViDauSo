@@ -1455,6 +1455,42 @@ async function main(): Promise<void> {
     assert.ok(!numbersPreservedSubset('Năm 2027 đương số 51 tuổi.', 'Năm 2028 đương số cần ghi sổ.'));
   });
 
+  await check('Tối ưu test 2: det-first trước Pha5 + repair 503 fail-fast không vòng 2', async () => {
+    const chart = generateChart({
+      name: 'Kiểm Chứng', year: 1977, month: 7, day: 26, hour: 5,
+      gender: 'male', city: 'Hà Nội', longitude: 105.85,
+    } as never);
+    const chapterText = [
+      '1. Tổng quan', '',
+      'Phần mở đầu nêu mạch luận giải chung của chương này. Năm 2027 xu hướng tài chính khó khăn rõ. Đương số cần phân tách rõ việc nội bộ gia đình và việc xã hội để tránh rối trí. Phần tiếp nối giữ cùng mạch luận giải chung ấy.',
+    ].join('\n');
+    let structuredCalls = 0;
+    const res = await generateWithRetry({
+      basePrompt: '',
+      citationRetryAddendum: '',
+      initialAttempt: { rawText: chapterText, meta: {}, wasInterrupted: false },
+      executeAttempt: async (attempt: { prompt: string; structured?: unknown }) => {
+        if (attempt.structured) {
+          structuredCalls += 1;
+          throw new Error('503 MODEL_UNAVAILABLE high demand');
+        }
+        return { rawText: chapterText, meta: { modelUsed: 'mock' }, wasInterrupted: false };
+      },
+      allowedEntries: [],
+      verifyOptions: { chart, sectionId: 'horizon_5y', chapterMode: 'horizon' },
+      chapterMode: 'horizon',
+      expectedMinWords: 20,
+      expectedMaxWords: 400,
+      maxRetries: 2,
+    } as never);
+    assert.ok(structuredCalls <= 1, 'repair 503 phải fail-fast tối đa 1 lượt structured, nhận ' + structuredCalls);
+    const outcomes = (res.pha5RewriteAudit ?? []).map((a) => a.outcome);
+    assert.ok(
+      outcomes.some((o) => o.includes('det_first')) || structuredCalls === 0,
+      'thiếu audit det-first hoặc structured 0 lượt: ' + outcomes.join(','),
+    );
+  });
+
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');
   if (failures.length > 0) {
     for (const f of failures) console.error('FAIL:', f);

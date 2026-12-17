@@ -170,14 +170,41 @@ async function importKeys(): Promise<void> {
     attempts: e.attempts, cap: e.cap,
     remaining: e.cap === null ? null : Math.max(0, e.cap - e.attempts),
   }));
+  // Toi uu test 2 (panel 17/12/2026 muc A/D): ngan sach hydrogen theo
+  // project trong so quota, moi project <=18 attempt/ngay Pacific
+  // (reserve 2 so tran that 20, allocator chan truoc API). Tong chi
+  // cong khi so chung minh project doc lap; ledger trong ngay moi
+  // chua co entry thi tinh theo so khoa dedicated, ghi ro gia dinh.
+  const HYDROGEN_DAILY_BUDGET_PER_PROJECT = Number(process.env.GOI_C_HYDROGEN_DAILY_BUDGET_PER_PROJECT ?? 18);
+  const MIN_HYDROGEN_REMAINING = Number(process.env.GOI_C_MIN_HYDROGEN_REMAINING ?? 8);
+  const hydrogenEntries = quotaSummary.filter((e: any) => e.model === 'gemini-4-hydrogen');
+  const hydrogenProjectsSeen = [...new Set(hydrogenEntries.map((e: any) => e.projectKey))];
+  const hydrogenRemainingKnown = hydrogenEntries.reduce(
+    (t: number, e: any) => t + Math.max(0, Math.min(e.cap ?? HYDROGEN_DAILY_BUDGET_PER_PROJECT, HYDROGEN_DAILY_BUDGET_PER_PROJECT) - e.attempts), 0);
+  const hydrogenProjectsAssumed = Math.max(hydrogenProjectsSeen.length, Math.min(dedicatedTails.length, 2));
+  const hydrogenRemainingEstimate = hydrogenEntries.length > 0
+    ? hydrogenRemainingKnown + Math.max(0, hydrogenProjectsAssumed - hydrogenProjectsSeen.length) * HYDROGEN_DAILY_BUDGET_PER_PROJECT
+    : hydrogenProjectsAssumed * HYDROGEN_DAILY_BUDGET_PER_PROJECT;
+  const hydrogenBudget = {
+    perProjectDaily: HYDROGEN_DAILY_BUDGET_PER_PROJECT,
+    minRemainingRequired: MIN_HYDROGEN_REMAINING,
+    projectsSeenInLedger: hydrogenProjectsSeen,
+    projectsAssumed: hydrogenProjectsAssumed,
+    remainingEstimate: hydrogenRemainingEstimate,
+    assumption: hydrogenEntries.length > 0
+      ? 'ledger co entry: cong phan con lai tung project + project chua dung'
+      : 'ledger trong (ngay Pacific moi): gia dinh moi khoa dedicated mot project, xac minh lai sau attempt dau tien qua projectKey',
+  };
   const preflightOk =
     JSON.stringify(poolTails) === JSON.stringify([...dedicatedTails].sort()) &&
     !poolTails.includes('J0sQ') &&
-    usable.length > 0;
+    usable.length > 0 &&
+    hydrogenRemainingEstimate >= MIN_HYDROGEN_REMAINING;
   writeFileSync(
     `${OUT_DIR}/quota-preflight-goic.json`,
-    JSON.stringify({ at: new Date().toISOString(), diag, dedicatedTails, poolTails, keyStates, quotaSummary, usableCount: usable.length, preflightOk, smokeRealCalls: 0 }, null, 2),
+    JSON.stringify({ at: new Date().toISOString(), diag, dedicatedTails, poolTails, keyStates, quotaSummary, hydrogenBudget, usableCount: usable.length, preflightOk, smokeRealCalls: 0 }, null, 2),
   );
+  console.log(`hydrogen budget: remainingEstimate=${hydrogenRemainingEstimate} perProject=${HYDROGEN_DAILY_BUDGET_PER_PROJECT} projectsAssumed=${hydrogenProjectsAssumed} minRequired=${MIN_HYDROGEN_REMAINING}`);
   if (diag.model !== 'gemini-3.5-flash-lite' || diag.defaultModel !== 'gemini-3.5-flash-lite') throw new Error(`MODEL_MISMATCH ${diag.model}/${diag.defaultModel}, dung truoc khi sinh`);
   if (!preflightOk) throw new Error(`QUOTA_PREFLIGHT_FAIL poolTails=${poolTails.join(',')} usable=${usable.length} quota=${JSON.stringify(quotaSummary)} keyStates=${JSON.stringify(keyStates)}`);
   console.log(`QUOTA_PREFLIGHT_OK dedicated=${poolTails.join(',')} usable=${usable.length} smokeRealCalls=0 quota=${JSON.stringify(quotaSummary)}`);
@@ -212,8 +239,18 @@ async function runChart(key: string): Promise<void> {
   const resumeMap = new Map<string, ChapterResult>();
   if (process.env.GOI_C_RESUME === '1' && existsSync(ckptPath)) {
     const saved = JSON.parse(readFileSync(ckptPath, 'utf8'));
-    if (saved.runId !== runId || saved.chart !== key || saved.commit !== commit) {
-      throw new Error(`CHECKPOINT_MISMATCH runId/chart/commit khong khop, dung khong resume`);
+    if (saved.runId !== runId || saved.chart !== key) {
+      throw new Error(`CHECKPOINT_MISMATCH runId/chart khong khop, dung khong resume`);
+    }
+    if (saved.commit !== commit) {
+      // Toi uu test 2 muc G: resume qua commit moi chi khi dang ky
+      // cho phep ro (GOI_C_RESUME_ALLOW_COMMIT_CHANGE=1); chuong dat
+      // khoa nguyen van hash kiem duoi, chuong sinh lai dung code moi.
+      if (process.env.GOI_C_RESUME_ALLOW_COMMIT_CHANGE !== '1') {
+        throw new Error(`CHECKPOINT_MISMATCH commit checkpoint=${saved.commit} HEAD=${commit}, dung khong resume`);
+      }
+      console.log(`[${key}] resume qua commit: checkpoint=${saved.commit} HEAD=${commit} (dang ky toi uu test 2 muc G)`);
+      writeFileSync(`${OUT_DIR}/${key}-goic-resume-commit-change.json`, JSON.stringify({ runId, chart: key, checkpointCommit: saved.commit, headCommit: commit, at: new Date().toISOString() }, null, 2));
     }
     if ((saved.resumeCount ?? 0) >= 2) throw new Error('RESUME_LIMIT da dung 2 lan resume, dung trinh Saint');
     for (const c of saved.chapters as ChapterResult[]) {
