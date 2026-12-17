@@ -73,6 +73,12 @@ import {
 } from '../lib/dossier-chat-ui';
 import { renderAppendixMarkdown } from "../lib/dossier-v3/appendix-render";
 import {
+  runTargetedRegenLoop,
+  type RegenCandidateResult,
+  type SeverityVerdict,
+  type TargetedRegenResult,
+} from "../lib/dossier-v3/targeted-regen";
+import {
   enforceCanonicalPalaceGroupHeadings,
   sanitizeAiVietnameseOutput,
   scrubInvalidCitationTags,
@@ -195,6 +201,14 @@ export default function DetailedDossierModal({
   const [checklistGenerating, setChecklistGenerating] = useState(false);
   const [checklistError, setChecklistError] = useState<string | null>(null);
   const [appendixPayload, setAppendixPayload] = useState<DossierAppendixPayload | null>(null);
+  // Targeted regen (panel 17/12/2026): cờ server fail-closed, client
+  // không tự bật; tắt cờ thì UI cũ nguyên vẹn (không hiện nút).
+  const [regenEnabled, setRegenEnabled] = useState(false);
+  const [regenMaxRounds, setRegenMaxRounds] = useState(0);
+  const [regenRunning, setRegenRunning] = useState(false);
+  const [regenProgress, setRegenProgress] = useState<string | null>(null);
+  const [regenNotice, setRegenNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const regenStopRef = useRef(false);
   const [appendixLoading, setAppendixLoading] = useState(false);
   const [appendixError, setAppendixError] = useState<string | null>(null);
   const [confirmedCriticalExportIds, setConfirmedCriticalExportIds] = useState<
@@ -515,6 +529,28 @@ export default function DetailedDossierModal({
   const qcSourceChapters = useMemo(() => QC_SOURCE_CHAPTER_IDS.map((id) => ({ id, text: resolvedStatesMap[id]?.text ?? "" })).filter((c) => c.text.trim().length > 0), [resolvedStatesMap]);
   const qcStale = useMemo(() => isQuickConclusionStale(quickConclusion, qcSourceChapters, recordKind), [quickConclusion, qcSourceChapters, recordKind]);
 
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    fetch("/api/ai-diagnostics")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        setRegenEnabled(data?.targetedRegen?.enabled === true);
+        setRegenMaxRounds(
+          typeof data?.targetedRegen?.maxRounds === "number"
+            ? data.targetedRegen.maxRounds
+            : 0,
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setRegenEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
   const handleFetchAppendix = useCallback(async (): Promise<DossierAppendixPayload | null> => {
     setAppendixLoading(true);
     setAppendixError(null);
@@ -627,7 +663,20 @@ export default function DetailedDossierModal({
 
   // Thực thi sinh 1 chương qua SSE (dùng lại /api/interpret-period hoặc /api/interpret-dossier-section)
   const executeSingleChapterStream = useCallback(
-    async (spec: DossierChapterSpec): Promise<DualFuseChapterResult> => {
+    async (
+      spec: DossierChapterSpec,
+      options?: { candidateOnly?: boolean; purpose?: 'regen' },
+    ): Promise<
+      DualFuseChapterResult & {
+        candidateText?: string;
+        candidateMeta?: AiExecutionMeta;
+        candidateAuditFlags?: Kp3AuditFlag[];
+        candidateRepairs?: DeterministicRepairRecord[];
+      }
+    > => {
+      // candidateOnly (targeted regen): sinh ứng viên, KHÔNG ghi cache/
+      // UI/storage; chỉ khi verdict thắng mới apply ở handleTargetedRegen.
+      const candidateOnly = options?.candidateOnly === true;
       const sectionCacheKey = buildDossierChapterCacheKey(
         chartIdentityKey,
         spec.id,
@@ -654,7 +703,7 @@ export default function DetailedDossierModal({
           getDossierChapterContentLength(existingSnapshot)
           ? candidateSnapshot
           : existingSnapshot;
-      if (bestSnapshot) {
+      if (bestSnapshot && !candidateOnly) {
         bestPartialMapRef.current.set(sectionCacheKey, bestSnapshot);
       }
 
@@ -662,6 +711,13 @@ export default function DetailedDossierModal({
         incomingState: DossierChapterState,
         failure: ParsedAiFailureInfo,
       ): DualFuseChapterResult => {
+        if (candidateOnly) {
+          // Ứng viên lỗi: giữ nguyên bản cũ, không chạm trạng thái nào.
+          return {
+            status: incomingState.status === 'incomplete' ? 'incomplete' : 'error',
+            failure,
+          };
+        }
         const { resolvedState } = resolveChapterWithBestPartial(bestSnapshot, incomingState);
         if (
           resolvedState.status === 'completed' ||
@@ -774,17 +830,19 @@ export default function DetailedDossierModal({
         delete next[spec.id];
         return next;
       });
-      setLocalChapters((prev) => ({
-        ...prev,
-        [spec.id]: {
-          chapterId: spec.id,
-          sectionCacheKey,
-          status: 'loading',
-          sourceBadge: formatDossierSourceBadge('generated'),
-        },
-      }));
+      if (!candidateOnly) {
+        setLocalChapters((prev) => ({
+          ...prev,
+          [spec.id]: {
+            chapterId: spec.id,
+            sectionCacheKey,
+            status: 'loading',
+            sourceBadge: formatDossierSourceBadge('generated'),
+          },
+        }));
+      }
 
-      if (isPeriod && periodKey) {
+      if (isPeriod && periodKey && !candidateOnly) {
         onAiPeriodCacheChange((prev) => {
           const next = { ...prev };
           delete next[periodKey];
@@ -820,8 +878,8 @@ export default function DetailedDossierModal({
           ? '/api/interpret-period'
           : '/api/interpret-dossier-section';
         const bodyPayload = isPeriod
-          ? { chart, periodContext: periodCtx, completedChapterWords, completedSectionIds }
-          : { chart, sectionId: spec.sectionId, completedChapterWords, completedSectionIds };
+          ? { chart, periodContext: periodCtx, completedChapterWords, completedSectionIds, ...(options?.purpose ? { purpose: options.purpose } : {}) }
+          : { chart, sectionId: spec.sectionId, completedChapterWords, completedSectionIds, ...(options?.purpose ? { purpose: options.purpose } : {}) };
 
         const res = await fetch(endpoint, {
           method: 'POST',
@@ -958,6 +1016,9 @@ export default function DetailedDossierModal({
               }
               setRetryingChapterId((curr) => (curr === spec.id ? null : curr));
               setRetryingNoticeVi(null);
+              if (candidateOnly) {
+                return false;
+              }
               if (isPeriod && periodKey) {
                 onAiPeriodCacheChange((prev) => ({
                   ...prev,
@@ -989,6 +1050,9 @@ export default function DetailedDossierModal({
             }
             if (parsed?.meta) {
               receivedMeta = parsed.meta as AiExecutionMeta;
+              if (candidateOnly) {
+                return false;
+              }
               if (isPeriod && periodKey) {
                 onAiPeriodCacheChange((prev) => ({
                   ...prev,
@@ -1071,6 +1135,9 @@ export default function DetailedDossierModal({
             const deltaText = parsed?.delta?.text ?? '';
             if (deltaText) {
               accumulated = sanitizeAiVietnameseOutput(accumulated + deltaText);
+              if (candidateOnly) {
+                return false;
+              }
               if (isPeriod && periodKey) {
                 onAiPeriodCacheChange((prev) => ({
                   ...prev,
@@ -1232,6 +1299,15 @@ export default function DetailedDossierModal({
           updatedAt: completedAt,
         };
 
+        if (candidateOnly) {
+          return {
+            status: 'completed',
+            candidateText: accumulated,
+            candidateMeta: receivedMeta,
+            candidateAuditFlags: persistedAuditFlags,
+            candidateRepairs: receivedDeterministicRepairs,
+          };
+        }
         bestPartialMapRef.current.set(sectionCacheKey, completedState);
         if (isPeriod && periodKey) {
           onAiPeriodCacheChange((prev) => ({
@@ -1258,7 +1334,7 @@ export default function DetailedDossierModal({
       } catch (err) {
         if ((err as Error).name === 'AbortError') {
           const failure = classifyDossierFailure({ aborted: true });
-          if (bestSnapshot) {
+          if (bestSnapshot && !candidateOnly) {
             const { resolvedState } = resolveChapterWithBestPartial(bestSnapshot, {
               chapterId: spec.id,
               sectionCacheKey,
@@ -1545,6 +1621,266 @@ export default function DetailedDossierModal({
       setAutoRunning(false);
       setPauseRequested(false);
       pauseAfterCurrentRef.current = false;
+      setSharedDossierGenerating(false);
+      onDossierGeneratingChange?.(false);
+    }
+  };
+
+  // Targeted regen (panel 17/12/2026): client điều phối, server audit
+  // severity V6. Chỉ chương trigger mới sinh lại, khóa chương đạt, QC
+  // cuối, giữ bản ít vi phạm nghiêm trọng hơn; còn lỗi nghiêm trọng thì
+  // ghi rõ chương chưa đạt (cấm giao im lặng như đạt) + ghi sổ local.
+  const handleTargetedRegen = async () => {
+    if (
+      !regenEnabled ||
+      regenRunning ||
+      autoRunning ||
+      activeGeneratingId !== null ||
+      qcGenerating ||
+      !qcEligibility.ok ||
+      !quickConclusion?.text
+    ) {
+      return;
+    }
+    regenStopRef.current = false;
+    setRegenRunning(true);
+    setRegenNotice(null);
+    setRegenProgress('Đang chấm cổng nghiêm trọng 9 chương...');
+    setSharedDossierGenerating(true);
+    onDossierGeneratingChange?.(true);
+
+    const texts: Record<string, string> = {};
+    for (const spec of DOSSIER_CHAPTER_SPECS) {
+      texts[spec.id] = resolvedStatesMap[spec.id]?.text ?? '';
+    }
+    texts['quick_conclusion'] = quickConclusion.text;
+    const referenceYear =
+      DOSSIER_CHAPTER_SPECS.find((s) => s.id === 'year_2026')?.year ?? 2026;
+    const candidateMetaById = new Map<
+      string,
+      {
+        meta?: AiExecutionMeta;
+        auditFlags?: Kp3AuditFlag[];
+        repairs?: DeterministicRepairRecord[];
+      }
+    >();
+
+    const auditAll = async (override?: { id: string; text: string }) => {
+      const chapters = Object.entries(texts).map(([id, text]) => ({
+        id,
+        text: override && override.id === id ? override.text : text,
+      }));
+      const resp = await fetch('/api/audit-dossier', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chart, chapters, referenceYear }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.verdicts) {
+        throw new Error(data?.message || 'Không chấm được cổng nghiêm trọng.');
+      }
+      return data as {
+        verdicts: Record<string, SeverityVerdict>;
+        totalWords: number;
+        lockV6: boolean;
+      };
+    };
+
+    const summaryCandidate = async (
+      kind: 'qc' | 'checklist',
+    ): Promise<RegenCandidateResult> => {
+      const sourceIds =
+        kind === 'qc' ? QC_SOURCE_CHAPTER_IDS : CHECKLIST_SOURCE_CHAPTER_IDS;
+      const chapters = sourceIds.map((id) => ({ id, text: texts[id] ?? '' }));
+      try {
+        const resp = await fetch('/api/interpret-dossier-summary', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chart,
+            kind,
+            chapters,
+            ...(kind === 'checklist' ? { purpose: 'regen' } : {}),
+          }),
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || !data?.text) {
+          return {
+            text: '',
+            error: data?.message || `HTTP ${resp.status}`,
+            unavailable: resp.status === 503 || resp.status >= 500,
+          };
+        }
+        return { text: String(data.text) };
+      } catch (err) {
+        return {
+          text: '',
+          error: err instanceof Error ? err.message : 'Lỗi mạng',
+          unavailable: true,
+        };
+      }
+    };
+
+    try {
+      const result: TargetedRegenResult = await runTargetedRegenLoop({
+        enabled: regenEnabled,
+        maxRounds: regenMaxRounds,
+        audit: async () => {
+          const data = await auditAll();
+          return {
+            verdicts: data.verdicts,
+            totalWords: data.totalWords,
+            lockV6: data.lockV6,
+          };
+        },
+        auditCandidate: async (id, text) => {
+          const data = await auditAll({ id, text });
+          const verdict = data.verdicts[id];
+          if (!verdict) throw new Error(`Thiếu verdict chương ${id}`);
+          return verdict;
+        },
+        regenChapter: async (id) => {
+          if (id === 'horizon_10y') return summaryCandidate('checklist');
+          const spec = DOSSIER_CHAPTER_SPECS.find((s) => s.id === id);
+          if (!spec) return { text: '', error: `Không rõ chương ${id}` };
+          setSelectedChapterId(spec.id);
+          const r = await executeSingleChapterStream(spec, {
+            candidateOnly: true,
+            purpose: 'regen',
+          });
+          if (r.status !== 'completed' || !r.candidateText?.trim()) {
+            return {
+              text: '',
+              error: r.failure?.userMessageVi || 'Sinh lại chương thất bại.',
+              unavailable:
+                r.failure?.errorCategory === 'NETWORK_OR_5XX' ||
+                r.failure?.errorCategory === 'MODEL_UNAVAILABLE',
+            };
+          }
+          candidateMetaById.set(id, {
+            meta: r.candidateMeta,
+            auditFlags: r.candidateAuditFlags,
+            repairs: r.candidateRepairs,
+          });
+          return { text: r.candidateText };
+        },
+        regenQc: async () => summaryCandidate('qc'),
+        applyChapter: (id, text) => {
+          texts[id] = text;
+          const spec = DOSSIER_CHAPTER_SPECS.find((s) => s.id === id);
+          if (!spec) return;
+          const captured = candidateMetaById.get(id);
+          const nextState: DossierChapterState = {
+            chapterId: spec.id,
+            sectionCacheKey: buildDossierChapterCacheKey(chartIdentityKey, spec.id),
+            status: 'completed',
+            text,
+            meta: captured?.meta,
+            auditFlags: captured?.auditFlags,
+            ...(captured?.repairs && captured.repairs.length > 0
+              ? { deterministicRepairs: captured.repairs }
+              : {}),
+            templateVersion: DOSSIER_TEMPLATE_VERSION_V3,
+            reauditedForVersion: APP_VERSION,
+            reauditedAt: Date.now(),
+            sourceBadge: formatDossierSourceBadge('generated'),
+            updatedAt: Date.now(),
+          };
+          bestPartialMapRef.current.set(nextState.sectionCacheKey, nextState);
+          setLocalChapters((prev) => ({ ...prev, [spec.id]: nextState }));
+          persistSectionToStorage(spec.id, nextState);
+          if (isPeriodChapter(spec)) {
+            const periodKey = buildPeriodCacheKeyForYear(chart, spec.year);
+            onAiPeriodCacheChange((prev) => ({
+              ...prev,
+              [periodKey]: {
+                text,
+                meta: captured?.meta,
+                auditFlags: captured?.auditFlags,
+                reauditedForVersion: APP_VERSION,
+                reauditedAt: nextState.updatedAt,
+              },
+            }));
+          }
+        },
+        applyQc: (text) => {
+          texts['quick_conclusion'] = text;
+          const chapters = QC_SOURCE_CHAPTER_IDS.map((id) => ({
+            id,
+            text: texts[id] ?? '',
+          }));
+          const nextQc: StoredQuickConclusionState = {
+            text,
+            sourceHash: computeDossierSourceHash(chapters),
+            updatedAt: Date.now(),
+            templateVersion: DOSSIER_TEMPLATE_VERSION_V3,
+          };
+          setQuickConclusion(nextQc);
+          saveDossierQuickConclusionToLibrary(chart, nextQc);
+          saveDossierQuickConclusionToCache(
+            getBrowserSessionStorage(),
+            dossierStorageKey,
+            nextQc,
+            chart,
+          );
+        },
+        onProgress: (msg) => setRegenProgress(msg),
+        shouldStop: () => regenStopRef.current,
+      });
+
+      const titleOf = (id: string): string =>
+        id === 'quick_conclusion'
+          ? 'Kết Luận Nhanh'
+          : DOSSIER_CHAPTER_SPECS.find((s) => s.id === id)?.shortLabelVi ?? id;
+      if (result.remainingSerious.length > 0) {
+        setRegenNotice({
+          ok: false,
+          text:
+            `Chưa đạt cổng nghiêm trọng: ${result.remainingSerious
+              .map((r) => `${titleOf(r.id)} (${r.codes.join(', ')})`)
+              .join('; ')}. ` +
+            'Bản hiện tại là bản tốt nhất đã giữ, chưa đạt chuẩn nghiêm trọng. ' +
+            'Có thể thử lại khi quota ngày mới.',
+        });
+      } else if (result.lockV6) {
+        setRegenNotice({
+          ok: true,
+          text: 'Đã đạt cổng nghiêm trọng V6: 9/9 chương sạch lỗi nghiêm trọng, tổng từ và phụ lục B2 đạt.',
+        });
+      } else {
+        setRegenNotice({
+          ok: true,
+          text: `Không còn lỗi nghiêm trọng. Còn ${result.formalWarningCount} cảnh báo hình thức (không chặn).`,
+        });
+      }
+      try {
+        const key = 'ziwei-targeted-regen-log';
+        const prev = JSON.parse(window.localStorage.getItem(key) || '[]');
+        const entries = Array.isArray(prev) ? prev : [];
+        entries.push({
+          at: new Date().toISOString(),
+          roundsRun: result.roundsRun,
+          endpointCalls: result.endpointCalls,
+          kept: result.kept,
+          rejected: result.rejected,
+          remainingSerious: result.remainingSerious,
+          formalWarningCount: result.formalWarningCount,
+          lockV6: result.lockV6,
+          totalWords: result.totalWords,
+          stoppedReason: result.stoppedReason,
+        });
+        window.localStorage.setItem(key, JSON.stringify(entries.slice(-20)));
+      } catch {
+        // Ghi sổ local lỗi không chặn giao bản tốt nhất + thông báo rõ.
+      }
+    } catch (err) {
+      setRegenNotice({
+        ok: false,
+        text: `Sinh lại đích danh dừng vì lỗi: ${err instanceof Error ? err.message : String(err)}. Bản cũ được giữ nguyên.`,
+      });
+    } finally {
+      setRegenRunning(false);
+      setRegenProgress(null);
       setSharedDossierGenerating(false);
       onDossierGeneratingChange?.(false);
     }
@@ -2423,8 +2759,21 @@ export default function DetailedDossierModal({
                       <button type="button" onClick={handleGenerateChecklistChapter8} disabled={!isHydrated || !checklistEligibility.ok || checklistGenerating || isAnyBusy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer">
                         <span>{checklistGenerating ? "Đang sinh Checklist..." : "Sinh Checklist Ch.8 (Ch.1–7)"}</span>
                       </button>
+                      {regenEnabled && (
+                        <button type="button" onClick={handleTargetedRegen} disabled={!isHydrated || !qcEligibility.ok || !quickConclusion?.text || regenRunning || qcGenerating || isAnyBusy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer">
+                          <RefreshCw className={`w-3.5 h-3.5 ${regenRunning ? "animate-spin" : ""}`} />
+                          <span>{regenRunning ? "Đang sinh lại đích danh..." : "Sinh lại đích danh chương chưa đạt"}</span>
+                        </button>
+                      )}
+                      {regenRunning && (
+                        <button type="button" onClick={() => { regenStopRef.current = true; }} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-rose-500/50 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25 cursor-pointer">
+                          <span>Dừng sinh lại</span>
+                        </button>
+                      )}
                     </div>
                   </div>
+                  {regenRunning && regenProgress && (<div className="rounded-xl px-3.5 py-2.5 border border-sky-500/45 bg-sky-950/30 text-xs text-sky-200">{regenProgress} Bản cũ được giữ tới khi bản mới chứng minh tốt hơn.</div>)}
+                  {regenNotice && (<div className={`rounded-xl px-3.5 py-2.5 border text-xs ${regenNotice.ok ? "border-emerald-500/45 bg-emerald-950/30 text-emerald-200" : "border-amber-500/45 bg-amber-950/30 text-amber-200"}`}>{regenNotice.text}</div>)}
                   {qcStale && (<div className="rounded-xl px-3.5 py-2.5 border border-amber-500/45 bg-amber-950/30 text-xs text-amber-200">Kết Luận Nhanh hiện tại đã cũ so với nội dung chương nguồn (hoặc hồ sơ đang trộn mẫu cũ/v3). Hãy bấm "Sinh lại QC" để đồng bộ.</div>)}
                   {!qcEligibility.ok && (<div className="rounded-xl px-3.5 py-2.5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs text-[var(--t-text2)]">Cần đủ 8 chương mẫu v3 hoàn chỉnh để sinh Kết Luận Nhanh.{qcEligibility.missingChapterIds.length > 0 ? ` Thiếu: ${qcEligibility.missingChapterIds.join(", ")}.` : ""}{qcEligibility.nonV3ChapterIds.length > 0 ? ` Chương mẫu cũ chưa nâng cấp v3: ${qcEligibility.nonV3ChapterIds.join(", ")}.` : ""}</div>)}
                   {qcError && (<div className="rounded-xl px-3.5 py-2.5 border border-rose-500/45 bg-rose-950/30 text-xs text-rose-200">{qcError}</div>)}

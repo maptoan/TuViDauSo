@@ -105,10 +105,14 @@ export interface KeyPoolLogEntry {
   cooldownSeconds?: number;
 }
 
-/** Mục đích lượt gọi cho sổ quota/reserve (Gói 1 kho khóa 15/12/2026). */
+/** Mục đích lượt gọi cho sổ quota/reserve (Gói 1 kho khóa 15/12/2026).
+ * 'regen' (sinh lại đích danh, panel 17/12/2026) bị reserve chặn như
+ * generation/repair — chỉ qc/final_chapter được dùng reserve, regen
+ * không ăn reserve QC; sổ quota tách riêng chi phí regen. */
 export type QuotaPurpose =
   | 'generation'
   | 'repair'
+  | 'regen'
   | 'qc'
   | 'final_chapter'
   | 'test'

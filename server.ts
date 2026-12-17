@@ -49,7 +49,7 @@ import {
   sanitizeLayer3AOnly,
   verifyAndEnsureCompletePeriodSiHua,
 } from './src/lib/ziwei/text-sanitizer.ts';
-import { PROJECTED_FLOOR_WORDS_THRESHOLD, PROJECTED_TOTAL_WORDS_THRESHOLD } from './server/knowledge-base/style-audit.ts';
+import { PROJECTED_FLOOR_WORDS_THRESHOLD, PROJECTED_TOTAL_WORDS_THRESHOLD, auditChapterStyle } from './server/knowledge-base/style-audit.ts';
 import {
   CAN_CU_MAX_WORDS,
   CAN_CU_NGAN_MAX_SENTENCES,
@@ -89,7 +89,15 @@ import {
   validateDossierSummaryInput,
   type DossierSummaryRequestBody,
 } from './server/dossier-summary.ts';
-import { applyCl00Normalize } from './server/knowledge-base/clarity-gate.ts';
+import { applyCl00Normalize, auditProxyClarity } from './server/knowledge-base/clarity-gate.ts';
+import {
+  classifyChapterVerdict,
+  classifySummaryVerdict,
+  evaluateDossierV6,
+  resolveTargetedRegenFlag,
+  type SeverityVerdict,
+} from './server/gate-severity.ts';
+import { getSiHuaByStem, getYearStemIndex } from './src/lib/ziwei/sihua.ts';
 import {
   retrieveKnowledgeForChat,
   retrieveKnowledgeForDossierSection,
@@ -134,6 +142,13 @@ const __dirname = path.dirname(__filename);
 const PORT = 3000;
 
 const AUDIT_MAX_TEXT_LEN = 60_000;
+
+// Sinh lại đích danh (panel 17/12/2026): cờ env fail-closed, chỉ
+// ZIWEI_TARGETED_REGEN=1 mới bật; tắt thì hành vi cũ nguyên vẹn,
+// client không tự bật được, purpose 'regen' bị ép về generation.
+const targetedRegenFlag = resolveTargetedRegenFlag();
+const isRegenPurpose = (purpose: unknown): boolean =>
+  targetedRegenFlag.enabled && purpose === 'regen';
 
 const CITATION_RETRY_PROMPT_ADDENDUM =
   '\n\n[CHỈ THỊ SIẾT TRÍCH DẪN BẮT BUỘC — LẦN SINH LẠI]: Lần sinh trước chưa có mã `[Nguồn: <ID>]` hợp lệ nào từ [TƯ LIỆU HỌC THUẬT ĐỐI CHIẾU]. Lần này BẮT BUỘC toàn chương có ít nhất 1 thẻ `[Nguồn: <ID>]` hợp lệ nằm trong danh sách đã nạp ngay cuối câu viện dẫn (ưu tiên mỗi cung có mục khớp điều kiện); không gắn gượng khi điều kiện không khớp lá số, chỉ miễn nếu thật sự 0 mục nào khớp và ghi rõ luận thuần túy từ dữ kiện tinh đẩu.';
@@ -614,6 +629,8 @@ export interface InterpretDossierSectionBody {
   sectionId?: string;
   completedChapterWords?: number;
   completedSectionIds?: string[];
+  /** Chỉ 'regen' khi cờ ZIWEI_TARGETED_REGEN bật mới có hiệu lực. */
+  purpose?: string;
 }
 
 const DOSSIER_SECTION_MAX_WORDS: Record<string, number> = {
@@ -1134,6 +1151,7 @@ export function registerApiRoutes(
         ok: true,
         ready: diag.readyKeys,
         total: diag.totalKeys,
+        targetedRegen: targetedRegenFlag,
       });
       return;
     }
@@ -1149,6 +1167,7 @@ export function registerApiRoutes(
       ready: diag.readyKeys,
       total: diag.totalKeys,
       ...diag,
+      targetedRegen: targetedRegenFlag,
     });
   });
 
@@ -1555,12 +1574,14 @@ export function registerApiRoutes(
   // POST /api/interpret-period — Gemini AI interpretation strictly grounded on deterministic YunxianPeriodContext
   app.post('/api/interpret-period', async (req, res) => {
     if (!enforceAiRateLimit(req, res, 'chapter', limiter)) return;
-    const { chart, periodContext, completedChapterWords, completedSectionIds } = req.body as {
+    const { chart, periodContext, completedChapterWords, completedSectionIds, purpose } = req.body as {
       chart?: ZiweiChart;
       periodContext?: YunxianPeriodContext;
       completedChapterWords?: number;
       completedSectionIds?: string[];
+      purpose?: string;
     };
+    const regenPurpose = isRegenPurpose(purpose);
 
     if (!chart || !chart.palaces || !periodContext) {
       res.status(400).json({
@@ -1634,9 +1655,12 @@ export function registerApiRoutes(
         systemInstruction,
         signal: abortController.signal,
         maxApiCalls: 28,
-        quotaPurpose: computeIsLastRemainingChapter(completedSectionIds, periodSectionId ?? undefined)
-          ? 'final_chapter'
-          : 'generation',
+        // Regen không ăn reserve chương cuối/QC (purpose riêng, bị chặn reserve).
+        quotaPurpose: regenPurpose
+          ? 'regen'
+          : computeIsLastRemainingChapter(completedSectionIds, periodSectionId ?? undefined)
+            ? 'final_chapter'
+            : 'generation',
         onSseKeepAliveRequired: ensureSseStarted,
         onMeta: (meta) => {
           ensureSseStarted();
@@ -1742,7 +1766,7 @@ export function registerApiRoutes(
                 // attempt API/luot logic, khong failover dot hydrogen
                 // khi model 503 (panel 17/12/2026).
                 maxApiCalls: structured ? Math.min(1, apiCallBudgetRemaining ?? 1) : apiCallBudgetRemaining,
-                quotaPurpose: structured ? 'repair' : 'generation',
+                quotaPurpose: structured ? 'repair' : regenPurpose ? 'regen' : 'generation',
                 ...(structured
                   ? {
                       responseSchema: structured.responseSchema,
@@ -2008,9 +2032,11 @@ export function registerApiRoutes(
         systemInstruction,
         signal: abortController.signal,
         maxApiCalls: 28,
-        quotaPurpose: computeIsLastRemainingChapter(reqBody?.completedSectionIds, validated.sectionId)
-          ? 'final_chapter'
-          : 'generation',
+        quotaPurpose: isRegenPurpose(reqBody?.purpose)
+          ? 'regen'
+          : computeIsLastRemainingChapter(reqBody?.completedSectionIds, validated.sectionId)
+            ? 'final_chapter'
+            : 'generation',
         onSseKeepAliveRequired: ensureSseStarted,
         onMeta: (meta) => {
           ensureSseStarted();
@@ -2119,7 +2145,7 @@ export function registerApiRoutes(
                 // attempt API/luot logic, khong failover dot hydrogen
                 // khi model 503 (panel 17/12/2026).
                 maxApiCalls: structured ? Math.min(1, apiCallBudgetRemaining ?? 1) : apiCallBudgetRemaining,
-                quotaPurpose: structured ? 'repair' : 'generation',
+                quotaPurpose: structured ? 'repair' : isRegenPurpose(reqBody?.purpose) ? 'regen' : 'generation',
                 ...(structured
                   ? {
                       responseSchema: structured.responseSchema,
@@ -2520,6 +2546,178 @@ export function registerApiRoutes(
     });
   });
 
+  // POST /api/audit-dossier — Audit severity V6 cả 9 chương (0 LLM) cho
+  // targeted regen + đo độ tin cậy (panel 17/12/2026). Server audit lại
+  // trên văn bản nhận được, không tin verdict client gửi. Trả đủ trường
+  // nợ đo đăng ký: ratio/proxy/R-03/R-05/checklist/KP-3 từng chương.
+  // Không tính quota chapter (0 lượt gọi AI); cờ tắt vẫn audit được
+  // nhưng targetedRegen.enabled=false để client không regen.
+  app.post('/api/audit-dossier', (req, res) => {
+    const body = req.body as {
+      chart?: ZiweiChart;
+      chapters?: Array<{ id?: unknown; text?: unknown }>;
+      referenceYear?: unknown;
+    } | undefined;
+    if (!body || !body.chart || !Array.isArray(body.chart.palaces) || body.chart.palaces.length !== 12) {
+      res.status(400).json({ error: 'INVALID_INPUT', message: 'Thiếu dữ liệu lá số Tử Vi 12 cung hợp lệ.' });
+      return;
+    }
+    if (!Array.isArray(body.chapters) || body.chapters.length < 1 || body.chapters.length > 9) {
+      res.status(400).json({ error: 'INVALID_INPUT', message: 'chapters phải là mảng 1-9 chương.' });
+      return;
+    }
+    const AUDIT_CFG: Record<string, { sectionId: string; chapterMode: 'overview' | 'palace_group' | 'period' | 'horizon'; band: { min: number; max: number } }> = {
+      quick_conclusion: { sectionId: 'quick_conclusion', chapterMode: 'overview', band: DOSSIER_V3_WORD_BANDS.quick_conclusion },
+      chapter_overview: { sectionId: 'chapter_overview', chapterMode: 'overview', band: DOSSIER_V3_WORD_BANDS.chapter_1 },
+      palaces_core: { sectionId: 'palaces_core', chapterMode: 'palace_group', band: DOSSIER_V3_WORD_BANDS.chapter_2 },
+      palaces_family: { sectionId: 'palaces_family', chapterMode: 'palace_group', band: DOSSIER_V3_WORD_BANDS.chapter_3 },
+      palaces_social_health: { sectionId: 'palaces_social_health', chapterMode: 'palace_group', band: DOSSIER_V3_WORD_BANDS.chapter_4 },
+      year_2026: { sectionId: 'year_2026', chapterMode: 'period', band: DOSSIER_V3_WORD_BANDS.chapter_5 },
+      year_2027: { sectionId: 'year_2027', chapterMode: 'period', band: DOSSIER_V3_WORD_BANDS.chapter_6 },
+      horizon_5y: { sectionId: 'horizon_5y', chapterMode: 'horizon', band: DOSSIER_V3_WORD_BANDS.chapter_7 },
+      horizon_10y: { sectionId: 'horizon_10y', chapterMode: 'horizon', band: DOSSIER_V3_WORD_BANDS.chapter_8 },
+    };
+    const chart = body.chart;
+    const texts = new Map<string, string>();
+    for (const c of body.chapters) {
+      if (typeof c?.id !== 'string' || !(c.id in AUDIT_CFG)) {
+        res.status(400).json({ error: 'INVALID_INPUT', message: `id chương không hợp lệ: ${String(c?.id)}` });
+        return;
+      }
+      if (texts.has(c.id)) {
+        res.status(400).json({ error: 'INVALID_INPUT', message: `id chương trùng: ${c.id}` });
+        return;
+      }
+      if (typeof c.text !== 'string' || c.text.length > AUDIT_MAX_TEXT_LEN) {
+        res.status(400).json({ error: 'INVALID_INPUT', message: `text chương ${c.id} phải là chuỗi tối đa ${AUDIT_MAX_TEXT_LEN} ký tự.` });
+        return;
+      }
+      texts.set(c.id, c.text);
+    }
+    const referenceYear =
+      typeof body.referenceYear === 'number' &&
+      Number.isInteger(body.referenceYear) &&
+      body.referenceYear >= 2000 &&
+      body.referenceYear <= 2100
+        ? body.referenceYear
+        : new Date().getFullYear();
+    const palaceGanZhiMap = buildPalaceGanZhiMap(chart);
+    const sourceChapters = (ids: string[]) =>
+      ids.filter((id) => texts.has(id)).map((id) => ({ id, text: texts.get(id) as string }));
+    const QC_SOURCES = ['chapter_overview', 'palaces_core', 'palaces_family', 'palaces_social_health', 'year_2026', 'year_2027', 'horizon_5y', 'horizon_10y'];
+    const CHECKLIST_SOURCES = QC_SOURCES.slice(0, 7);
+
+    const verdicts: Record<string, SeverityVerdict & { passedStrict: boolean; detail: Record<string, unknown> }> = {};
+    let totalWords = 0;
+    for (const [id, text] of texts) {
+      const cfg = AUDIT_CFG[id];
+      const emptyOrError = !text.trim();
+      const styleAudit = auditChapterStyle(text, {
+        sectionId: cfg.sectionId,
+        chapterMode: cfg.chapterMode,
+        expectedMinWords: cfg.band.min,
+        expectedMaxWords: cfg.band.max,
+        chart,
+      });
+      const proxy = auditProxyClarity(text, { sectionId: cfg.sectionId });
+      // KP-3 critical: cùng đường verifier với /api/audit-dossier-section.
+      let kp3CriticalCodes: string[] = [];
+      let kp3Checked = false;
+      try {
+        if (id === 'year_2026' || id === 'year_2027') {
+          const pCtx = buildYunxianPeriodContext(chart, { mode: 'liunian', year: id === 'year_2026' ? 2026 : 2027 });
+          if (pCtx) {
+            const knowledge = retrieveKnowledgeForPeriod(chart, pCtx);
+            const audit = verifyAcademicCitationsAndClaims(text, knowledge.entries, {
+              chart, sectionId: id, chapterMode: 'period', periodContext: pCtx, palaceGanZhiMap,
+            });
+            kp3CriticalCodes = audit.auditFlags.filter((f) => f.severity === 'critical').map((f) => f.code);
+            kp3Checked = true;
+          }
+        } else if (isValidDossierSectionId(cfg.sectionId)) {
+          const knowledge = retrieveKnowledgeForDossierSection(chart, cfg.sectionId);
+          const audit = verifyAcademicCitationsAndClaims(text, knowledge.entries, {
+            chart, sectionId: cfg.sectionId, chapterMode: cfg.chapterMode, palaceGanZhiMap,
+          });
+          kp3CriticalCodes = audit.auditFlags.filter((f) => f.severity === 'critical').map((f) => f.code);
+          kp3Checked = true;
+        }
+      } catch {
+        kp3Checked = false;
+      }
+      let verdict: SeverityVerdict;
+      let unmatchedSourceTokens: string[] | undefined;
+      if (id === 'quick_conclusion' || id === 'horizon_10y') {
+        const summary = auditDossierSummaryText(
+          text,
+          sourceChapters(id === 'quick_conclusion' ? QC_SOURCES : CHECKLIST_SOURCES),
+          id === 'quick_conclusion' ? 'qc' : 'checklist',
+        );
+        unmatchedSourceTokens = summary.unmatchedSourceTokens;
+        verdict = classifySummaryVerdict(id, summary, styleAudit, cfg.band, {
+          kp3CriticalCodes, proxyFailedCount: proxy.failedCount, emptyOrError,
+        });
+      } else {
+        verdict = classifyChapterVerdict(id, cfg.sectionId, styleAudit, cfg.band, {
+          kp3CriticalCodes, proxyFailedCount: proxy.failedCount, emptyOrError,
+        });
+      }
+      totalWords += verdict.wordCount;
+      const clarityCounts: Record<string, number> = {};
+      for (const v of styleAudit.clarityViolations) {
+        clarityCounts[v.rule] = (clarityCounts[v.rule] ?? 0) + 1;
+      }
+      verdicts[id] = {
+        ...verdict,
+        passedStrict: styleAudit.passed,
+        detail: {
+          ratio: styleAudit.starPalaceSentenceWordRatio,
+          ratioThreshold: styleAudit.starPalaceRatioThreshold,
+          proxyFailedCount: proxy.failedCount,
+          proxyTotalAdvisory: proxy.totalAdvisory,
+          r03: styleAudit.r03Violations,
+          r05: styleAudit.r05Violations,
+          checklistViolations: styleAudit.ch8ChecklistViolations.length,
+          kp3CriticalCodes,
+          kp3Checked,
+          styleScore: styleAudit.styleScore,
+          clarityCounts,
+          ...(unmatchedSourceTokens ? { unmatchedSourceTokens } : {}),
+        },
+      };
+    }
+
+    // B2 máy kiểm 10/10 như harness: thuần xác định, sai = chặn LOCK.
+    let b2Ok = 0;
+    try {
+      const b2 = buildAppendixB2(chart, referenceYear);
+      for (const row of b2.rows) {
+        const got = [row.liuNianSiHua.loc, row.liuNianSiHua.quyen, row.liuNianSiHua.khoa, row.liuNianSiHua.ky].map((x) => x.starNameVi);
+        const rec = getSiHuaByStem(getYearStemIndex(row.year));
+        const exp = [rec['禄'], rec['权'], rec['科'], rec['忌']].map((s) => translateStarName(s));
+        if (JSON.stringify(got) === JSON.stringify(exp)) b2Ok += 1;
+      }
+    } catch {
+      b2Ok = 0;
+    }
+    const evaluation = evaluateDossierV6(verdicts, totalWords, b2Ok);
+    const lockFailures = [...evaluation.failures];
+    if (texts.size < 9) lockFailures.push(`missing_chapters=${9 - texts.size}`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      targetedRegen: targetedRegenFlag,
+      verdicts,
+      totalWords,
+      totalInBand: totalWords >= DOSSIER_V3_TOTAL_MIN_WORDS && totalWords <= DOSSIER_V3_TOTAL_MAX_WORDS,
+      b2Ok,
+      lockV6: lockFailures.length === 0,
+      lockFailures,
+      auditedForVersion: APP_VERSION,
+      auditedAt: Date.now(),
+    });
+  });
+
   // POST /api/interpret-dossier-summary — Sinh QC (350-450 từ) hoặc Checklist Ch.8 (300-500 từ) từ các chương nguồn
   app.post('/api/interpret-dossier-summary', async (req, res) => {
     if (!enforceAiRateLimit(req, res, 'chapter', limiter)) return;
@@ -2540,6 +2738,13 @@ export function registerApiRoutes(
       return;
     }
 
+    // Checklist sinh lại đích danh đi purpose 'regen' (không ăn reserve
+    // QC); QC cuối luôn giữ 'qc' để còn reserve. Cờ tắt -> 'qc' như cũ.
+    const summaryQuotaPurpose =
+      validated.kind === 'checklist' &&
+      isRegenPurpose((req.body as { purpose?: unknown } | undefined)?.purpose)
+        ? 'regen'
+        : 'qc';
     const { systemInstruction, prompt } = buildDossierSummaryPrompt({
       chart: validated.chart,
       chapters: validated.chapters,
@@ -2564,7 +2769,7 @@ export function registerApiRoutes(
         prompt,
         systemInstruction,
         signal: abortController.signal,
-        quotaPurpose: 'qc',
+        quotaPurpose: summaryQuotaPurpose,
         onChunk: (text) => {
           const safeChunk = sanitizeLayer3AOnly(text);
           if (safeChunk) {
@@ -2612,7 +2817,7 @@ export function registerApiRoutes(
               prompt: rewritePrompt,
               systemInstruction: sysInst,
               signal: abortController.signal,
-              quotaPurpose: 'qc',
+              quotaPurpose: summaryQuotaPurpose,
               maxApiCalls: opts?.structured ? Math.min(1, opts?.apiCallBudgetRemaining ?? 1) : opts?.apiCallBudgetRemaining,
               ...(opts?.structured
                 ? {
