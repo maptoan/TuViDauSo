@@ -120,12 +120,14 @@ export function classifySeverity(input: ChapterSeverityInput): SeverityVerdict {
   }
   if (input.cl00RewriteRecommended) formal.push('CL-00');
 
-  // Band: lệch >10% ngoài dải nghiêm trọng, <=10% hình thức.
+  // Band: lệch >30% ngoài dải nghiêm trọng, <=30% hình thức
+  // (Saint chốt 10:57 17/12/2026, nới từ >10%; lệch tính so cận gần nhất,
+  // đúng 30% là hình thức). Tổng từ + omission vẫn cổng cứng riêng.
   let bandDeviationPct = 0;
   if (wordCount < band.min) bandDeviationPct = (band.min - wordCount) / band.min;
   else if (wordCount > band.max) bandDeviationPct = (wordCount - band.max) / band.max;
-  if (bandDeviationPct > 0.1) serious.push('BAND_GT10');
-  else if (bandDeviationPct > 0) formal.push('BAND_LE10');
+  if (bandDeviationPct > 0.3) serious.push('BAND_GT30');
+  else if (bandDeviationPct > 0) formal.push('BAND_LE30');
 
   // Hình thức: đọc kém hơn, không sai dữ kiện.
   pushN(formal, 'R01', input.r01Violations);

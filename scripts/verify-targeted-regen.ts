@@ -90,10 +90,14 @@ const baseInput = (over: Partial<ChapterSeverityInput>): ChapterSeverityInput =>
   ok(v.trigger && v.triggerReasons.includes('cl03_ge2'), 'CL-03 >=2/chuong: trigger');
 }
 {
-  const below11 = classifySeverity(baseInput({ wordCount: 534 })); // 600*0.89
-  const below9 = classifySeverity(baseInput({ wordCount: 546 })); // 600*0.91
-  ok(below11.serious.includes('BAND_GT10'), 'band lech >10% nghiem trong');
-  ok(below9.seriousCount === 0 && below9.formal.includes('BAND_LE10'), 'band lech <=10% hinh thuc');
+  const below31 = classifySeverity(baseInput({ wordCount: 414 })); // 600*0.69, lech 31%
+  const below30 = classifySeverity(baseInput({ wordCount: 420 })); // dung 30%
+  const below11 = classifySeverity(baseInput({ wordCount: 534 })); // lech 11%
+  const above31 = classifySeverity(baseInput({ wordCount: 1048 })); // 800*1.31
+  ok(below31.serious.includes('BAND_GT30'), 'band lech >30% duoi dai nghiem trong');
+  ok(above31.serious.includes('BAND_GT30'), 'band lech >30% tren dai nghiem trong');
+  ok(below30.seriousCount === 0 && below30.formal.includes('BAND_LE30'), 'band lech dung 30% hinh thuc');
+  ok(below11.seriousCount === 0 && below11.formal.includes('BAND_LE30'), 'band lech 11% hinh thuc (noi tu 10%)');
 }
 {
   const v = classifySeverity(baseInput({
