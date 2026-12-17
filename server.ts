@@ -1738,7 +1738,10 @@ export function registerApiRoutes(
                 prompt: attemptPrompt,
                 systemInstruction,
                 signal: abortController.signal,
-                maxApiCalls: apiCallBudgetRemaining,
+                // Toi uu test 2 muc C: repair structured fail-fast 1
+                // attempt API/luot logic, khong failover dot hydrogen
+                // khi model 503 (panel 17/12/2026).
+                maxApiCalls: structured ? Math.min(1, apiCallBudgetRemaining ?? 1) : apiCallBudgetRemaining,
                 quotaPurpose: structured ? 'repair' : 'generation',
                 ...(structured
                   ? {
@@ -2112,7 +2115,10 @@ export function registerApiRoutes(
                 prompt: attemptPrompt,
                 systemInstruction,
                 signal: abortController.signal,
-                maxApiCalls: apiCallBudgetRemaining,
+                // Toi uu test 2 muc C: repair structured fail-fast 1
+                // attempt API/luot logic, khong failover dot hydrogen
+                // khi model 503 (panel 17/12/2026).
+                maxApiCalls: structured ? Math.min(1, apiCallBudgetRemaining ?? 1) : apiCallBudgetRemaining,
                 quotaPurpose: structured ? 'repair' : 'generation',
                 ...(structured
                   ? {
@@ -2607,7 +2613,7 @@ export function registerApiRoutes(
               systemInstruction: sysInst,
               signal: abortController.signal,
               quotaPurpose: 'qc',
-              maxApiCalls: opts?.apiCallBudgetRemaining,
+              maxApiCalls: opts?.structured ? Math.min(1, opts?.apiCallBudgetRemaining ?? 1) : opts?.apiCallBudgetRemaining,
               ...(opts?.structured
                 ? {
                     responseSchema: opts.structured.responseSchema,
