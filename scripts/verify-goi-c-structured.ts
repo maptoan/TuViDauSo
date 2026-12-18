@@ -708,7 +708,7 @@ async function main(): Promise<void> {
           assert.equal(attempt.structured.responseMimeType, 'application/json');
           assert.equal(attempt.structured.temperature, STRUCTURED_CL_TEMPERATURE);
           assert.equal(attempt.structured.maxContinuations, 0);
-          assert.equal(attempt.structured.model, 'gemini-4-hydrogen', 'repair phải dùng model mạnh đã khóa');
+          assert.equal(attempt.structured.model, 'gemini-3.5-flash-lite', 'repair flash-lite 3.5 Saint chot 18/12');
           assert.ok(attempt.structured.responseSchema, 'thiếu responseSchema');
           const advice: StructuredAdviceItem[] = [];
           for (const line of attempt.prompt.split('\n')) {
@@ -1027,7 +1027,7 @@ async function main(): Promise<void> {
       executeAttempt: async (attempt: { structured?: { model: string } }) => {
         if (attempt.structured) {
           structuredCalls += 1;
-          assert.equal(attempt.structured.model, 'gemini-4-hydrogen');
+          assert.equal(attempt.structured.model, 'gemini-3.5-flash-lite');
           return { rawText: JSON.stringify({ advice: [], manifestations: [] }), meta: { modelUsed: STRUCTURED_CL_REPAIR_MODEL }, wasInterrupted: false };
         }
         return { rawText: chapterText, meta: { modelUsed: 'mock' }, wasInterrupted: false };

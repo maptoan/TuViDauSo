@@ -52,12 +52,12 @@ import {
 export const STRUCTURED_CL_TEMPERATURE = 0.2;
 
 /**
- * Model repair domain_enum/advice chu kỳ mới (panel 5 biểu quyết mục 2,
- * khóa + smoke tại DANG-KY-KHOA-MODEL-REPAIR-CHU-KY-MOI.md): bậc mạnh
- * hơn model sinh gemini-3.5-flash-lite, thinking LOW, không fallback
- * lặng xuống model yếu hơn. Bank giữ 0 LLM.
+ * Model repair domain_enum/advice: Saint chot 18/12/2026 ha tu
+ * gemini-4-hydrogen (503 hai ngay, RPD 20) xuong gemini-3.5-flash-lite
+ * (RPD 500, dung chung quota sinh, tran flash 90/la gom ca sua).
+ * Panel ra he qua 18/12/2026. Bank giữ 0 LLM.
  */
-export const STRUCTURED_CL_REPAIR_MODEL = "gemini-4-hydrogen";
+export const STRUCTURED_CL_REPAIR_MODEL = "gemini-3.5-flash-lite";
 
 export interface StructuredAdviceItem {
   id: string;

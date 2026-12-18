@@ -20,6 +20,11 @@ import { DOSSIER_V3_WORD_BANDS } from '../src/lib/dossier-v3/word-bands.ts';
 import { getSiHuaByStem, getYearStemIndex } from '../src/lib/ziwei/sihua.ts';
 import { translateStarName } from '../src/lib/ziwei/vi-i18n.ts';
 import { countCl08BankInsertions } from '../src/lib/dossier-v3/structured-cl.ts';
+import {
+  parseManifest, emptyState, assertOrder, recordResult, summarize,
+  classifyRunVerdict, diffAttempts, flashAttemptTotal, bandWarningCount,
+  type MeasureState,
+} from './goi-c-harness-lib.ts';
 
 const BASE = 'http://127.0.0.1:3000';
 const OUT_BASE = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b/live-goic';
@@ -34,6 +39,27 @@ const CHARTS: Record<string, any> = {
   saint: { name: 'Đỗ Vũ Toàn', year: 1977, month: 7, day: 26, hour: 5, gender: 'male', city: 'Hà Nội', longitude: 105.85 },
   an: { name: 'Nguyễn Văn An', year: 1995, month: 8, day: 16, hour: 5, gender: 'male', city: 'Hà Nội', longitude: 105.85 },
 };
+// Do do tin cay 18/12/2026: la hu cau manifest khoa hash, thu tu F01..,
+// du phong R01.. chi thay la infra. Saint/An hoi quy khong tinh n=16.
+const MANIFEST_PATH = '/home/hatch/workspace/ziwei-kb-distill/work/goi-b/MANIFEST-DO-TIN-CAY-20261217.json';
+const MANIFEST_FILE_SHA = '9e398d2a4693336579cda59668aa08003d87a98e3f3a91ea45bf7f49a32e34c7';
+const STATE_PATH = process.env.GOI_C_MEASURE_STATE ?? `${OUT_BASE}/do-tin-cay-20261217-state.json`;
+const DRY_RUN = process.env.GOI_C_DRY_RUN === '1';
+function loadManifest() {
+  return parseManifest(readFileSync(MANIFEST_PATH, 'utf8'), MANIFEST_FILE_SHA);
+}
+function loadState(manifestSha: string): MeasureState {
+  if (existsSync(STATE_PATH)) return JSON.parse(readFileSync(STATE_PATH, 'utf8'));
+  return emptyState(manifestSha);
+}
+function chartInput(key: string): any {
+  if (CHARTS[key]) return CHARTS[key];
+  const m = loadManifest();
+  const c = m.charts.find((x) => x.id === key);
+  if (!c) throw new Error(`CHART_UNKNOWN ${key} (saint|an|F01..F16|R01..R04)`);
+  return { name: c.name, year: c.year, month: c.month, day: c.day, hour: c.hour, gender: c.gender, city: c.city, longitude: c.longitude };
+}
+const isMeasureChart = (key: string) => /^[FR]\d{2}$/.test(key);
 
 function countWords(t: string): number {
   return t.split(/\s+/).filter(Boolean).length;
@@ -148,6 +174,18 @@ async function importKeys(): Promise<void> {
       if (!del.ok) throw new Error(`POOL_SEPARATION_FAIL khong go duoc khoa tail=${tail}`);
     }
   }
+  // Cau hinh model Saint chot 18/12/2026: sinh 3.5, du phong 3.1, sua 3.5.
+  // Pool ben co the con fallback cu (gemma) trong .data -> ep ve cau hinh moi.
+  const modelsRes = await fetch(`${BASE}/api/key-pool/models`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      defaultModel: 'gemini-3.5-flash-lite',
+      fallbackModel: 'gemini-3.1-flash-lite',
+      customSupportedModels: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'],
+    }),
+  });
+  console.log('model config 3.5/3.1 status', modelsRes.status);
+  if (!modelsRes.ok) throw new Error(`MODEL_CONFIG_FAIL HTTP ${modelsRes.status}`);
   snap = await (await fetch(`${BASE}/api/key-pool`)).json();
   poolKeys = snap?.keys ?? snap?.pool?.keys ?? [];
   const poolTails = poolKeys.map((k: any) => String(k.maskedKey ?? '').slice(-4)).sort();
@@ -170,43 +208,28 @@ async function importKeys(): Promise<void> {
     attempts: e.attempts, cap: e.cap,
     remaining: e.cap === null ? null : Math.max(0, e.cap - e.attempts),
   }));
-  // Toi uu test 2 (panel 17/12/2026 muc A/D): ngan sach hydrogen theo
-  // project trong so quota, moi project <=18 attempt/ngay Pacific
-  // (reserve 2 so tran that 20, allocator chan truoc API). Tong chi
-  // cong khi so chung minh project doc lap; ledger trong ngay moi
-  // chua co entry thi tinh theo so khoa dedicated, ghi ro gia dinh.
-  const HYDROGEN_DAILY_BUDGET_PER_PROJECT = Number(process.env.GOI_C_HYDROGEN_DAILY_BUDGET_PER_PROJECT ?? 18);
-  const MIN_HYDROGEN_REMAINING = Number(process.env.GOI_C_MIN_HYDROGEN_REMAINING ?? 8);
-  const hydrogenEntries = quotaSummary.filter((e: any) => e.model === 'gemini-4-hydrogen');
-  const hydrogenProjectsSeen = [...new Set(hydrogenEntries.map((e: any) => e.projectKey))];
-  const hydrogenRemainingKnown = hydrogenEntries.reduce(
-    (t: number, e: any) => t + Math.max(0, Math.min(e.cap ?? HYDROGEN_DAILY_BUDGET_PER_PROJECT, HYDROGEN_DAILY_BUDGET_PER_PROJECT) - e.attempts), 0);
-  const hydrogenProjectsAssumed = Math.max(hydrogenProjectsSeen.length, Math.min(dedicatedTails.length, 2));
-  const hydrogenRemainingEstimate = hydrogenEntries.length > 0
-    ? hydrogenRemainingKnown + Math.max(0, hydrogenProjectsAssumed - hydrogenProjectsSeen.length) * HYDROGEN_DAILY_BUDGET_PER_PROJECT
-    : hydrogenProjectsAssumed * HYDROGEN_DAILY_BUDGET_PER_PROJECT;
-  const hydrogenBudget = {
-    perProjectDaily: HYDROGEN_DAILY_BUDGET_PER_PROJECT,
-    minRemainingRequired: MIN_HYDROGEN_REMAINING,
-    projectsSeenInLedger: hydrogenProjectsSeen,
-    projectsAssumed: hydrogenProjectsAssumed,
-    remainingEstimate: hydrogenRemainingEstimate,
-    assumption: hydrogenEntries.length > 0
-      ? 'ledger co entry: cong phan con lai tung project + project chua dung'
-      : 'ledger trong (ngay Pacific moi): gia dinh moi khoa dedicated mot project, xac minh lai sau attempt dau tien qua projectKey',
-  };
+  // Ngan sach flash 18/12/2026: sinh+sua chung gemini-3.5-flash-lite
+  // RPD 500/project, du phong 3.1 RPD 500 rieng. Tran 90 attempt flash/la
+  // gom moi nhanh (sinh/repair/regen/fallback, ledger dem moi attempt).
+  const FLASH_BUDGET_PER_CHART = Number(process.env.GOI_C_FLASH_BUDGET_PER_CHART ?? 90);
+  const flashEntries = quotaSummary.filter((e: any) => e.model === 'gemini-3.5-flash-lite');
+  const projectsSeen = [...new Set(flashEntries.map((e: any) => e.projectKey))];
+  const projectsAssumed = Math.max(projectsSeen.length, Math.min(dedicatedTails.length, 2));
+  const flashRemaining = flashEntries.reduce((t: number, e: any) => t + Math.max(0, 500 - e.attempts), 0)
+    + Math.max(0, projectsAssumed - projectsSeen.length) * 500;
+  const flashBudget = { perChart: FLASH_BUDGET_PER_CHART, remainingEstimate: flashRemaining, projectsAssumed };
   const preflightOk =
     JSON.stringify(poolTails) === JSON.stringify([...dedicatedTails].sort()) &&
     !poolTails.includes('J0sQ') &&
     usable.length > 0 &&
-    hydrogenRemainingEstimate >= MIN_HYDROGEN_REMAINING;
+    flashRemaining >= FLASH_BUDGET_PER_CHART;
   writeFileSync(
     `${OUT_DIR}/quota-preflight-goic.json`,
-    JSON.stringify({ at: new Date().toISOString(), diag, dedicatedTails, poolTails, keyStates, quotaSummary, hydrogenBudget, usableCount: usable.length, preflightOk, smokeRealCalls: 0 }, null, 2),
+    JSON.stringify({ at: new Date().toISOString(), diag, dedicatedTails, poolTails, keyStates, quotaSummary, flashBudget, usableCount: usable.length, preflightOk, smokeRealCalls: 0 }, null, 2),
   );
-  console.log(`hydrogen budget: remainingEstimate=${hydrogenRemainingEstimate} perProject=${HYDROGEN_DAILY_BUDGET_PER_PROJECT} projectsAssumed=${hydrogenProjectsAssumed} minRequired=${MIN_HYDROGEN_REMAINING}`);
+  console.log(`flash budget: remainingEstimate=${flashRemaining} perChart=${FLASH_BUDGET_PER_CHART} projectsAssumed=${projectsAssumed}`);
   if (diag.model !== 'gemini-3.5-flash-lite' || diag.defaultModel !== 'gemini-3.5-flash-lite') throw new Error(`MODEL_MISMATCH ${diag.model}/${diag.defaultModel}, dung truoc khi sinh`);
-  if (!preflightOk) throw new Error(`QUOTA_PREFLIGHT_FAIL poolTails=${poolTails.join(',')} usable=${usable.length} quota=${JSON.stringify(quotaSummary)} keyStates=${JSON.stringify(keyStates)}`);
+  if (!preflightOk) throw new Error(`QUOTA_PREFLIGHT_FAIL poolTails=${poolTails.join(',')} usable=${usable.length} quota=${JSON.stringify(quotaSummary)}`);
   console.log(`QUOTA_PREFLIGHT_OK dedicated=${poolTails.join(',')} usable=${usable.length} smokeRealCalls=0 quota=${JSON.stringify(quotaSummary)}`);
 }
 
@@ -227,8 +250,22 @@ async function genPeriod(chart: any, year: number, completedWords: number, compl
   return { id: year === getDossierDynamicYears().currentYear ? 'period_current' : 'period_next', title: `Vận hạn ${year}`, text: r.text, words: countWords(r.text), meta: r.meta, error: r.error };
 }
 
+async function ledgerSnapshot(): Promise<any[]> {
+  const snap = await (await fetch(`${BASE}/api/key-pool`)).json();
+  return snap?.quotaLedger ?? [];
+}
+
 async function runChart(key: string): Promise<void> {
-  const chart = generateChart(CHARTS[key]);
+  const input = chartInput(key);
+  const chart = generateChart(input);
+  let measureState: MeasureState | null = null;
+  if (isMeasureChart(key)) {
+    const manifest = loadManifest();
+    measureState = loadState(manifest.sha256);
+    assertOrder(manifest, measureState, key, process.env.GOI_C_RESUME === '1');
+    console.log(`[${key}] manifest hash ok, order guard ok, state=${JSON.stringify(summarize(measureState))}`);
+  }
+  const ledgerBefore = await ledgerSnapshot();
   const dyn = getDossierDynamicYears();
   const chapters: ChapterResult[] = [];
   const doneIds: string[] = [];
@@ -316,19 +353,26 @@ async function runChart(key: string): Promise<void> {
     horizon_5y: { sectionId: 'horizon_5y', chapterMode: 'horizon', bandKey: 'chapter_7' },
     horizon_10y: { sectionId: 'horizon_10y', chapterMode: 'horizon', bandKey: 'chapter_8' },
   };
-  const auditOne = (c: ChapterResult): { passed: boolean; score: number } => {
-    try {
-      const cfg = REGEN_CFG[c.id];
-      const band = (DOSSIER_V3_WORD_BANDS as any)[cfg.bandKey];
-      const a: any = auditChapterStyle(stripTail(c.text), {
-        sectionId: cfg.sectionId, chapterMode: cfg.chapterMode,
-        expectedMinWords: band.min, expectedMaxWords: band.max, chart,
-      } as any);
-      const score = (a.clarityViolations?.length ?? 0) + (a.r01Violations ?? 0)
-        + (a.omissionViolations?.length ?? 0) + (a.wordCount < band.min || a.wordCount > band.max ? 1 : 0);
-      return { passed: !!a.passed && !c.error && !!c.text, score: c.error || !c.text ? 999 : score };
-    } catch { return { passed: false, score: 999 }; }
+  // Audit V6 du truong qua endpoint server (0 LLM): KP-3/proxy/ratio/
+  // R-03/R-05/checklist/styleScore tung chuong. Trigger regen = verdict
+  // trigger (nghiem trong hoac CL-03 QC/ch8 hoac >=2), score nghiem trong
+  // nang hon hinh thuc de giu ban it loi hon.
+  const auditV6 = async (all: ChapterResult[]): Promise<any> => {
+    const body = {
+      chart,
+      referenceYear: dyn.currentYear,
+      chapters: all.map((c) => ({ id: summaryId(c), text: stripTail(c.text) })),
+    };
+    const r = await postJson('/api/audit-dossier', body);
+    if (r.status !== 200) throw new Error(`AUDIT_V6_FAIL HTTP ${r.status}: ${r.text.slice(0, 200)}`);
+    return r.json;
   };
+  const verdictOf = (audit: any, c: ChapterResult): any => {
+    const v = audit?.verdicts?.[summaryId(c)];
+    if (!v || c.error || !c.text) return { passedV6: false, trigger: true, seriousCount: 999, formalCount: 0 };
+    return v;
+  };
+  const scoreOf = (v: any) => (v.seriousCount >= 999 ? 99999 : v.seriousCount * 100 + v.formalCount);
   const regenChapter = async (id: string): Promise<ChapterResult> => {
     const others = chapters.filter((c) => c.id !== id);
     const words = others.reduce((t, c) => t + c.words, 0);
@@ -349,28 +393,32 @@ async function runChart(key: string): Promise<void> {
   };
   const regenLog: any[] = [];
   for (let round = 1; round <= REGEN_ROUNDS; round++) {
-    const failed = [qc, ...chapters].filter((c) => !auditOne(c).passed).map((c) => c.id);
+    const audit = await auditV6([qc, ...chapters]);
+    const failed = [qc, ...chapters].filter((c) => verdictOf(audit, c).trigger).map((c) => c.id);
     console.log(`[${key}] targeted-regen round ${round}: failed=${failed.join(',') || 'none'}`);
     if (failed.length === 0) break;
     let chaptersChanged = false;
     for (const id of failed.filter((x) => x !== 'quick_conclusion')) {
       const idx = chapters.findIndex((c) => c.id === id);
-      const before = auditOne(chapters[idx]);
+      const beforeV = verdictOf(audit, chapters[idx]);
       const fresh = await regenChapter(id);
-      const after = auditOne(fresh);
-      const keep = after.passed || after.score < before.score;
-      regenLog.push({ round, id, before, after, kept: keep });
-      console.log(`[${key}] regen ${id}: score ${before.score}->${after.score} passed=${after.passed} kept=${keep}`);
+      const afterAudit = await auditV6([qc, ...chapters.map((c, i) => (i === idx ? fresh : c))]);
+      const afterV = verdictOf(afterAudit, fresh);
+      const keep = scoreOf(afterV) < scoreOf(beforeV);
+      regenLog.push({ round, id, before: { serious: beforeV.seriousCount, formal: beforeV.formalCount }, after: { serious: afterV.seriousCount, formal: afterV.formalCount }, kept: keep });
+      console.log(`[${key}] regen ${id}: serious ${beforeV.seriousCount}->${afterV.seriousCount} formal ${beforeV.formalCount}->${afterV.formalCount} kept=${keep}`);
       if (keep) { chapters[idx] = fresh; chaptersChanged = true; }
       await new Promise((res) => setTimeout(res, 25000));
     }
     if (failed.includes('quick_conclusion') || chaptersChanged) {
-      const before = auditOne(qc);
+      const beforeAudit = await auditV6([qc, ...chapters]);
+      const beforeV = verdictOf(beforeAudit, qc);
       const fresh = await regenQc();
-      const after = auditOne(fresh);
-      const keep = after.passed || after.score < before.score; // khong giu QC loi/xau hon du chuong nguon doi
-      regenLog.push({ round, id: 'quick_conclusion', before, after, kept: keep });
-      console.log(`[${key}] regen quick_conclusion: score ${before.score}->${after.score} passed=${after.passed} kept=${keep}`);
+      const afterAudit = await auditV6([fresh, ...chapters]);
+      const afterV = verdictOf(afterAudit, fresh);
+      const keep = scoreOf(afterV) < scoreOf(beforeV);
+      regenLog.push({ round, id: 'quick_conclusion', before: { serious: beforeV.seriousCount, formal: beforeV.formalCount }, after: { serious: afterV.seriousCount, formal: afterV.formalCount }, kept: keep });
+      console.log(`[${key}] regen quick_conclusion: serious ${beforeV.seriousCount}->${afterV.seriousCount} kept=${keep}`);
       if (keep) qc = fresh;
     }
     saveCkpt();
@@ -390,7 +438,7 @@ async function runChart(key: string): Promise<void> {
     period_current: `5. Vận Hạn ${dyn.currentYear}`, period_next: `6. Vận Hạn ${dyn.nextYear}`,
     horizon_5y: `7. Giai Đoạn ${dyn.horizonStartYear}–${dyn.horizonEndYear}`, horizon_10y: '8. Việc Nên Làm và Điều Cần Nhớ',
   };
-  const md = [`# Hồ Sơ Tử Vi — ${CHARTS[key].name} (Gói C live 1.13.0, ban do C-3)`, '', '## Kết Luận Nhanh', '', qc.text, '',
+  const md = [`# Hồ Sơ Tử Vi — ${input.name} (Gói C live 1.13.0, ban do C-3)`, '', '## Kết Luận Nhanh', '', qc.text, '',
     ...chapters.flatMap((c) => [`## ${titles[c.id] ?? c.id}`, '', c.text, '']),
     appendixMd].join('\n');
   writeFileSync(`${OUT_DIR}/${key}-goic.md`, md);
@@ -469,14 +517,42 @@ async function runChart(key: string): Promise<void> {
   writeFileSync(`${OUT_DIR}/${key}-goic-audit.json`, JSON.stringify(result, null, 2));
   if (app.status !== 200) gateFailures.push(`appendixStatus=${app.status}`);
   for (const c of [qc, ...chapters]) if (c.error || !c.text) gateFailures.push(`${c.id}:error=${c.error ?? 'empty'}`);
-  if (gateFailures.length > 0) {
-    writeFileSync(`${OUT_DIR}/${key}-goic-GATE-FAIL.json`, JSON.stringify({ runId, commit, gateFailures, at: new Date().toISOString() }, null, 2));
-    throw new Error(`GATE_FAIL ${key}: ${gateFailures.join(' | ')} -- dung trinh Saint, khong sinh lai`);
+  // Verdict V6 chinh thuc (panel 18/12/2026): LOCK / text-fail / infra.
+  // text-fail la mau do hop le, khong throw; infra thay la du phong.
+  let auditV6Final: any = null;
+  let auditOk = true;
+  try { auditV6Final = await auditV6([qc, ...chapters]); } catch (e: any) { auditOk = false; gateFailures.push(`auditV6=${e.message}`); }
+  const ledgerAfter = await ledgerSnapshot();
+  const attemptsDiff = diffAttempts(ledgerBefore, ledgerAfter);
+  const flashAttempts = flashAttemptTotal(attemptsDiff);
+  const verdict = classifyRunVerdict({
+    lockV6: !!auditV6Final?.lockV6,
+    chapterErrors: [qc, ...chapters].map((c) => ({ id: c.id, error: c.error ?? null, textEmpty: !c.text })),
+    auditOk,
+  });
+  const bandWarnings = auditV6Final ? bandWarningCount(auditV6Final.verdicts ?? {}) : 0;
+  const verdictPayload = {
+    runId, chart: key, commit, verdict,
+    lockV6: !!auditV6Final?.lockV6, lockFailures: auditV6Final?.lockFailures ?? gateFailures,
+    verdictsV6: auditV6Final?.verdicts ?? null,
+    totalWords: auditV6Final?.totalWords ?? result.totalMainWords,
+    b2Ok: auditV6Final?.b2Ok ?? b2ok, bandWarnings10to30: bandWarnings,
+    attemptsDiff, flashAttempts, flashBudgetPerChart: 90,
+    flashBudgetExceeded: flashAttempts > 90,
+    gateFailuresOld: gateFailures, at: new Date().toISOString(),
+  };
+  writeFileSync(`${OUT_DIR}/${key}-goic-VERDICT.json`, JSON.stringify(verdictPayload, null, 2));
+  if (verdict === 'LOCK') {
+    const mdSha = createHash('sha256').update(md).digest('hex');
+    writeFileSync(`${OUT_DIR}/${key}-goic-LOCK.json`, JSON.stringify({ runId, chart: key, commit, model: 'gemini-3.5-flash-lite', fallbackModel: 'gemini-3.1-flash-lite', repairModel: 'gemini-3.5-flash-lite', runDir: RUN_DIR, file: `${key}-goic.md`, sha256: mdSha, lockedAt: new Date().toISOString(), totalMainWords: result.totalMainWords, b2MachineOk: b2ok, bankInsertionsTotal, bankInsertionsPerChapter }, null, 2));
+    console.log(`[${key}] GATE_OK V6 locked sha256=${mdSha}`);
   }
-  const mdSha = createHash('sha256').update(md).digest('hex');
-  writeFileSync(`${OUT_DIR}/${key}-goic-LOCK.json`, JSON.stringify({ runId, chart: key, commit, model: 'gemini-3.5-flash-lite', runDir: RUN_DIR, file: `${key}-goic.md`, sha256: mdSha, lockedAt: new Date().toISOString(), totalMainWords: result.totalMainWords, b2MachineOk: b2ok, bankInsertionsTotal, bankInsertionsPerChapter }, null, 2));
-  console.log(`[${key}] GATE_OK locked sha256=${mdSha}`);
-  console.log(`[${key}] DONE totalMainWords=${result.totalMainWords} b2ok=${b2ok}`);
+  if (measureState) {
+    const next = recordResult(measureState, key, verdict, RUN_DIR);
+    writeFileSync(STATE_PATH, JSON.stringify(next, null, 2));
+    console.log(`[${key}] measure state ${JSON.stringify(summarize(next))}`);
+  }
+  console.log(`[${key}] VERDICT=${verdict} flashAttempts=${flashAttempts}/90 bandWarnings=${bandWarnings} totalWords=${verdictPayload.totalWords} b2ok=${b2ok}`);
 }
 
 async function main() {
@@ -484,7 +560,7 @@ async function main() {
   const commit = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
   // CL-08-B: preflight commit sach (tru verify-engine-output.json timestamp
   // co san) + ghi hash file pipeline vao OUT_DIR truoc khi sinh.
-  const harnessDirty = execSync('git status --porcelain -- scripts/goi-c-live.ts', { encoding: 'utf8' }).trim();
+  const harnessDirty = execSync('git status --porcelain -- scripts/goi-c-live.ts scripts/goi-c-harness-lib.ts', { encoding: 'utf8' }).trim();
   if (harnessDirty) throw new Error('HARNESS_DIRTY harness chua commit, dung truoc khi sinh');
   const trackedDirty = execSync('git status --porcelain --untracked-files=no', { encoding: 'utf8' })
     .split('\n').filter((l) => l.trim() && !l.includes('scripts/verify-engine-output.json'));
@@ -498,6 +574,7 @@ async function main() {
     'server/dossier-summary.ts',
     'server.ts',
     'scripts/goi-c-live.ts',
+    'scripts/goi-c-harness-lib.ts',
   ];
   const pipelineHashes: Record<string, string> = {};
   for (const f of pipelineFiles) {
@@ -505,6 +582,21 @@ async function main() {
   }
   writeFileSync(`${OUT_DIR}/preflight-cl08b.json`, JSON.stringify({ commit, pipelineHashes, at: new Date().toISOString() }, null, 2));
   console.log(`HEAD ${commit} preflight CL-08-B sach, hash pipeline da ghi`);
+  if (DRY_RUN) {
+    // Dry-run mock 0 API: manifest/order/verdict/attempt-diff san sang,
+    // khong spawn server, khong cham state do that.
+    const manifest = loadManifest();
+    const state = loadState(manifest.sha256);
+    assertOrder(manifest, state, which, false);
+    const input = chartInput(which);
+    const mockVerdict = classifyRunVerdict({ lockV6: true, chapterErrors: [], auditOk: true });
+    const mockInfra = classifyRunVerdict({ lockV6: false, chapterErrors: [{ id: 'x', error: 'HTTP 503', textEmpty: true }], auditOk: true });
+    const diff = diffAttempts([], [{ projectKey: 'mock', model: 'gemini-3.5-flash-lite', pacificDate: '2026-12-19', attempts: 42, cap: 500 }]);
+    const payload = { dryRun: true, chart: which, input, manifestSha256: manifest.sha256, stateSummary: summarize(state), mockVerdict, mockInfra, mockFlashAttempts: flashAttemptTotal(diff), apiCalls: 0, at: new Date().toISOString() };
+    writeFileSync(`${OUT_DIR}/dry-run-${which}.json`, JSON.stringify(payload, null, 2));
+    console.log(`DRY_RUN_OK ${which} apiCalls=0 verdictMock=${mockVerdict}/${mockInfra}`);
+    return;
+  }
   // Gói 1 mục 5: KHÔNG reset/đổi tên .data mỗi run — sổ quota +
   // cooldown phải sống qua các run để không import lại khóa cạn
   // thành ready 100. Tách test/sản xuất xử lý trong importKeys.
@@ -533,7 +625,8 @@ async function main() {
       if (mdHash !== lock.sha256) throw new Error('ORDER_GUARD hash van Saint khong khop LOCK, dung');
       console.log('order guard: LOCK Saint CL-08-B hop le');
     }
-    if (which === 'saint' || which === 'an') await runChart(which);
+    if (which === 'saint' || which === 'an' || isMeasureChart(which)) await runChart(which);
+    else throw new Error(`ARGV_UNKNOWN ${which}`);
   } finally {
     server.kill('SIGTERM');
   }

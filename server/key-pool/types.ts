@@ -250,10 +250,14 @@ export interface StreamInterruptedEvent {
   minRemainingCooldownSec?: number | null;
 }
 
+// Cau hinh model Saint chot 18/12/2026: sinh Flash Lite 3.5, du phong
+// Flash Lite 3.1 (khac cum may chu, RPD 500), sua van Flash Lite 3.5
+// (STRUCTURED_CL_REPAIR_MODEL). Hydrogen 503 hai ngay + RPD 20 roi vai sua.
 export const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
-export const FALLBACK_MODEL = 'gemma-4-31b-it';
+export const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 export const DEFAULT_SUPPORTED_MODELS: string[] = [
   'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-3.5-flash',
   'gemini-3.8-flash',
   'gemini-4-hydrogen',
@@ -324,6 +328,8 @@ export const DEFAULT_KEY_DAILY_CALL_CAP = 500;
  */
 export const DEFAULT_MODEL_RPD_CAPS: Record<string, number> = {
   'gemini-3.5-flash-lite': 500,
+  // 3.1-flash-lite: RPM 15 / TPM 250K / RPD 500 (KE-HOACH-THU-NGHIEM-MODEL-MOI).
+  'gemini-3.1-flash-lite': 500,
   'gemini-4-hydrogen': 20,
 };
 /** Reserve RPD cho QC/chương cuối: max(2, ceil(5% trần)). */
