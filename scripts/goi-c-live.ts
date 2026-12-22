@@ -392,6 +392,13 @@ async function runChart(key: string): Promise<void> {
     return { id: 'quick_conclusion', title: 'Kết Luận Nhanh', text: r.json?.text ?? '', words: countWords(r.json?.text ?? ''), meta: r.json?.audit ?? null, error: r.status === 200 ? undefined : `HTTP ${r.status}` };
   };
   const regenLog: any[] = [];
+  // Panel F08 22/12/2026 (4C-1A): chan cung tran 90 tu F09. Truoc moi
+  // regen chuong/QC doc ledger; da dung >=78 thi dung regen (du phong
+  // ~12 attempt/chuong), giu ban hien co. Vuot 90 o verdict cuoi thi
+  // khong LOCK (text-fail ngan sach), khong thay la du phong.
+  const flashUsedNow = async (): Promise<number> =>
+    flashAttemptTotal(diffAttempts(ledgerBefore, await ledgerSnapshot()));
+  let budgetGuardStopped = false;
   for (let round = 1; round <= REGEN_ROUNDS; round++) {
     const audit = await auditV6([qc, ...chapters]);
     const failed = [qc, ...chapters].filter((c) => verdictOf(audit, c).trigger).map((c) => c.id);
@@ -399,6 +406,13 @@ async function runChart(key: string): Promise<void> {
     if (failed.length === 0) break;
     let chaptersChanged = false;
     for (const id of failed.filter((x) => x !== 'quick_conclusion')) {
+      const usedBeforeRegen = await flashUsedNow();
+      if (usedBeforeRegen >= 78) {
+        budgetGuardStopped = true;
+        regenLog.push({ round, id, skipped: 'budget-guard', flashUsed: usedBeforeRegen });
+        console.log(`[${key}] budget-guard: dung regen ${id}, flash da dung ${usedBeforeRegen}/90`);
+        continue;
+      }
       const idx = chapters.findIndex((c) => c.id === id);
       const beforeV = verdictOf(audit, chapters[idx]);
       const fresh = await regenChapter(id);
@@ -410,7 +424,13 @@ async function runChart(key: string): Promise<void> {
       if (keep) { chapters[idx] = fresh; chaptersChanged = true; }
       await new Promise((res) => setTimeout(res, 25000));
     }
-    if (failed.includes('quick_conclusion') || chaptersChanged) {
+    if ((failed.includes('quick_conclusion') || chaptersChanged) && !budgetGuardStopped) {
+      const usedBeforeQc = await flashUsedNow();
+      if (usedBeforeQc >= 78) {
+        budgetGuardStopped = true;
+        regenLog.push({ round, id: 'quick_conclusion', skipped: 'budget-guard', flashUsed: usedBeforeQc });
+        console.log(`[${key}] budget-guard: dung regen QC, flash da dung ${usedBeforeQc}/90`);
+      } else {
       const beforeAudit = await auditV6([qc, ...chapters]);
       const beforeV = verdictOf(beforeAudit, qc);
       const fresh = await regenQc();
@@ -420,6 +440,7 @@ async function runChart(key: string): Promise<void> {
       regenLog.push({ round, id: 'quick_conclusion', before: { serious: beforeV.seriousCount, formal: beforeV.formalCount }, after: { serious: afterV.seriousCount, formal: afterV.formalCount }, kept: keep });
       console.log(`[${key}] regen quick_conclusion: serious ${beforeV.seriousCount}->${afterV.seriousCount} kept=${keep}`);
       if (keep) qc = fresh;
+      }
     }
     saveCkpt();
   }
@@ -525,11 +546,13 @@ async function runChart(key: string): Promise<void> {
   const ledgerAfter = await ledgerSnapshot();
   const attemptsDiff = diffAttempts(ledgerBefore, ledgerAfter);
   const flashAttempts = flashAttemptTotal(attemptsDiff);
-  const verdict = classifyRunVerdict({
+  const verdictRaw = classifyRunVerdict({
     lockV6: !!auditV6Final?.lockV6,
     chapterErrors: [qc, ...chapters].map((c) => ({ id: c.id, error: c.error ?? null, textEmpty: !c.text })),
     auditOk,
   });
+  // Panel F08 22/12/2026: tu F09 vuot tran 90 thi khong LOCK.
+  const verdict = verdictRaw === 'LOCK' && flashAttempts > 90 ? 'text-fail' : verdictRaw;
   const bandWarnings = auditV6Final ? bandWarningCount(auditV6Final.verdicts ?? {}) : 0;
   const verdictPayload = {
     runId, chart: key, commit, verdict,
