@@ -270,7 +270,7 @@ function buildSummaryClGuidance(): string {
     '   - Không viết hai hành động ngăn bởi dấu chấm phẩy trong một dòng Khuyên/Tóm lại: chọn hành động chính cho dòng kết luận, hành động phụ viết ở thân mục. Không dùng "định kỳ/đều đặn/thường xuyên" thay cho mốc cụ thể.',
     '   - Số lượng và thời lượng viết dạng chữ số (ví dụ: 30 phút, 10 triệu đồng, 6 tháng).',
     '   - Cấm mở đầu câu văn xuôi bằng "Điểm cần lưu ý là": viết thẳng cảnh báo kèm đối tượng và mốc cụ thể, hoặc chuyển thành câu hành động.',
-    '   - Lời khuyên văn bản/hợp tác phải nêu ít nhất 2 mục phải ghi (số tiền, hạn, điều kiện rút lui, người ký).',
+    '   - Lời khuyên văn bản/hợp tác mở đầu bằng động từ hành động (Ghi/Kiểm tra/Chốt) rồi mới liệt kê ít nhất 2 mục phải ghi (số tiền, hạn chót, điều kiện rút lui, người ký); cấm mở đầu bằng danh sách danh từ. Mốc miền này là hạn chót/trước khi ký, không bịa mốc số. Sai: "Hạn chót, điều kiện rút lui cùng chữ ký xác nhận vào hợp đồng trước khi ký kết." Đúng: "Ghi hạn chót và điều kiện rút lui vào hợp đồng trước khi ký." Chỉ mượn khuôn.',
     '   - KHUÔN CÂU XU HƯỚNG BẮT BUỘC (CL-08-B): đủ ngay trong câu hướng+miền+biểu hiện quan sát được (chi tiêu, hợp đồng, giấy tờ, nhà cửa); ẩn dụ giải thích bằng biểu hiện trong câu/câu kề cùng đoạn. Hư cấu: Sai: "Năm tới tài chính khó khăn." Đúng: "Năm tới tài chính khó khăn ở chi nhà cửa, dòng tiền tài khoản." Sai: "Công việc biến chuyển rõ." Đúng: "Công việc biến chuyển rõ khi ký hợp đồng dự án, ghi thu nhập sổ sách."',
   ].join("\n");
 }
@@ -524,6 +524,38 @@ export function findVagueConclusionLines(text: string): string[] {
     .filter((l) => parseConclusionLine(l) !== null && isVagueConclusionLine(l));
 }
 
+// C-4 đợt mới 23/12/2026 (panel 2 vai): câu khuyên văn bản QC/ch.8 mở đầu
+// bằng danh sách danh từ, thiếu động từ hành động đầu câu. Động từ chôn
+// trong cụm danh từ (chữ ký xác nhận) không tính.
+export function findNominalizedDocAdvice(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of (text || '').normalize('NFC').split(/(?<=[.!?…])\s+/u)) {
+    const s = raw.replace(/^\s*(?:\d+\.\s+[^:\n]+:\s*|[-*•]\s*)/u, '').trim();
+    if (!s || /^(?:Khuyên|Tóm lại|Căn cứ)/iu.test(s)) continue;
+    if (c1PhrasesIn(s, DOC_ITEM_PHRASES).length < 2) continue;
+    if (!DOC_ITEM_PHRASES.some((p) => c1Norm(s).startsWith(p))) continue;
+    if (!/(?<!\p{L})(?:hợp đồng|văn bản|giấy tờ)(?!\p{L})/iu.test(s)) continue;
+    const head = c1Norm(s).replace(/^(?:khi\s+[^,]+,\s*)?(?:đương số\s+)?(?:cần\s+|nên\s+|phải\s+|hãy\s+)?/u, '');
+    if (ALL_C1_VERBS.some((v) => new RegExp('^' + escapeRegexLiteral(v) + '(?!\\p{L})', 'iu').test(head))) continue;
+    out.push(s.replace(/[.!?…]+$/u, '').trim());
+  }
+  return out;
+}
+
+export function applyNominalizedDocFix(text: string): { text: string; fixes: string[] } {
+  let current = text;
+  const fixes: string[] = [];
+  for (const sent of findNominalizedDocAdvice(text)) {
+    if (!/(?<!\p{L})(?:vào|trong)\s+(?:mọi\s+)?(?:hợp đồng|văn bản)/iu.test(sent)) continue;
+    const fixed = 'Ghi ' + sent.charAt(0).toLowerCase() + sent.slice(1);
+    if (current.includes(sent)) {
+      current = current.replace(sent, fixed);
+      fixes.push(fixed);
+    }
+  }
+  return { text: current, fixes };
+}
+
 export function auditDossierSummaryText(
   text: string,
   chapters: ReadonlyArray<{ id: string; text: string }>,
@@ -586,7 +618,10 @@ export function auditDossierSummaryText(
       : DOSSIER_V3_WORD_BANDS.chapter_8;
 
   // C-1: dòng Khuyên/Tóm lại mơ hồ còn lại là lỗi audit lộ, không báo đạt giả.
-  const vagueConclusionLines = findVagueConclusionLines(normalizedText);
+  const vagueConclusionLines = [
+    ...findVagueConclusionLines(normalizedText),
+    ...findNominalizedDocAdvice(normalizedText),
+  ];
 
   const passed =
     wordCount >= band.min &&
@@ -1496,7 +1531,9 @@ export async function convergeDossierSummaryBand(params: {
     params.kind === 'qc'
       ? DOSSIER_V3_WORD_BANDS.quick_conclusion
       : DOSSIER_V3_WORD_BANDS.chapter_8;
-  let currentText = applyCl00Normalize(params.normalizeBody(params.initialText)).text;
+  let currentText = applyNominalizedDocFix(
+    applyCl00Normalize(params.normalizeBody(params.initialText)).text,
+  ).text;
   let currentAudit = auditDossierSummaryText(currentText, params.chapters, params.kind);
   const clRewriteAudit: Array<{
     round: number;
