@@ -708,7 +708,7 @@ async function main(): Promise<void> {
           assert.equal(attempt.structured.responseMimeType, 'application/json');
           assert.equal(attempt.structured.temperature, STRUCTURED_CL_TEMPERATURE);
           assert.equal(attempt.structured.maxContinuations, 0);
-          assert.equal(attempt.structured.model, 'gemini-4-hydrogen', 'repair phải dùng model mạnh đã khóa');
+          assert.equal(attempt.structured.model, 'gemini-3.5-flash-lite', 'repair flash-lite 3.5 Saint chot 18/12');
           assert.ok(attempt.structured.responseSchema, 'thiếu responseSchema');
           const advice: StructuredAdviceItem[] = [];
           for (const line of attempt.prompt.split('\n')) {
@@ -1027,7 +1027,7 @@ async function main(): Promise<void> {
       executeAttempt: async (attempt: { structured?: { model: string } }) => {
         if (attempt.structured) {
           structuredCalls += 1;
-          assert.equal(attempt.structured.model, 'gemini-4-hydrogen');
+          assert.equal(attempt.structured.model, 'gemini-3.5-flash-lite');
           return { rawText: JSON.stringify({ advice: [], manifestations: [] }), meta: { modelUsed: STRUCTURED_CL_REPAIR_MODEL }, wasInterrupted: false };
         }
         return { rawText: chapterText, meta: { modelUsed: 'mock' }, wasInterrupted: false };
@@ -1352,6 +1352,59 @@ async function main(): Promise<void> {
     }
   });
 
+  await check('Run33 mô tả dài trung hòa thành ngữ và tách câu', () => {
+    const cases = [
+      'Sự kết hợp giữa các hóa tinh tạo nên quỹ đạo cuộc đời hanh thông, danh vọng và tài lộc luôn song hành dù đôi khi phải đối mặt với thử thách bất ngờ từ bên ngoài.',
+      'Bức tranh sự nghiệp của đương số có nhiều cơ hội phát triển thuận lợi trong tương lai, công việc và thu nhập thường song hành dù đôi khi phải đối mặt với những thay đổi bất ngờ từ môi trường bên ngoài.',
+      'Các sao trong cung Quan Lộc đem đến nhiều cơ hội phát triển thuận lợi cho công việc của đương số trong cuộc sống, danh vọng và thu nhập vẫn song hành dù đôi khi phải đối mặt với những thay đổi bất ngờ từ môi trường làm việc bên ngoài.',
+    ];
+    for (const sentence of cases) {
+      const before = lintClarity(sentence, { sectionId: 'chapter_overview' }).violations;
+      assert.ok(before.some(v => v.rule === 'CL-03') && before.some(v => v.rule === 'CL-05'), sentence);
+      const result = applyCl03DescriptiveFix(sentence, 'chapter_overview');
+      assert.ok(result.fixes.length > 0, sentence);
+      assert.deepEqual(lintClarity(result.text, { sectionId: 'chapter_overview' }).violations, [], result.text);
+      assert.equal(result.text, sentence.replace('phải đối mặt với', 'gặp').replace(', ', '. ').replace(/\. (\p{L})/u, (_, c: string) => '. ' + c.toUpperCase()));
+    }
+    const clean = 'Danh vọng và tài lộc luôn song hành dù đôi khi gặp thử thách từ bên ngoài.';
+    assert.deepEqual(lintClarity(clean, { sectionId: 'chapter_overview' }).violations, []);
+    assert.equal(applyCl03DescriptiveFix(clean, 'chapter_overview').text, clean);
+    const advice = 'Đương số cần chuẩn bị kế hoạch cho công việc và gia đình trong thời gian sắp tới, khi phải đối mặt với những thay đổi bất ngờ từ môi trường bên ngoài và các mối quan hệ xung quanh.';
+    assert.ok(applyCl03DescriptiveFix(advice, 'chapter_overview').fixes.every(f => f.route !== 'idiom'));
+  });
+
+  await check('Run30 kế hoạch phân công giữ các việc và hạn', () => {
+    const cases = [
+      'Đương số lập danh sách việc họ tộc cần xử lý, phân công rõ người phụ trách và ấn định hạn hoàn thành trong 10 ngày.',
+      'Đương số lập danh sách việc gia tộc cần xử lý, phân công rõ người phụ trách và ấn định hạn hoàn thành trong 14 ngày.',
+    ];
+    for (const sentence of cases) {
+      assert.ok(lintClarity(sentence, { sectionId: 'chapter_overview' }).violations.some(v => v.rule === 'CL-03'), sentence);
+      const result = applyCl03DescriptiveFix(sentence, 'chapter_overview');
+      assert.equal(result.text, sentence.replace(', phân công', ' và phân công'));
+      assert.ok(!lintClarity(result.text, { sectionId: 'chapter_overview' }).violations.some(v => v.rule === 'CL-03'), result.text);
+      for (const part of sentence.replace(/[.,]/gu, '').split(/\s+/u)) assert.ok(result.text.includes(part), result.text);
+    }
+    const clean = 'Đương số ghi 2 khoản chi vào sổ mỗi tuần.';
+    assert.equal(applyCl03DescriptiveFix(clean, 'chapter_overview').text, clean);
+    const cleanPlan = 'Đương số lập danh sách công việc cần xử lý, phân công rõ người phụ trách và ấn định hạn hoàn thành trong 14 ngày.';
+    assert.equal(applyCl03DescriptiveFix(cleanPlan, 'chapter_overview').text, cleanPlan);
+  });
+
+  await check('Run30 câu đa hành động QC/Tóm lại/checklist tách giữ dự kiện', () => {
+    const cases: [string, string, string[]][] = [
+      ['quick_conclusion', '4. Vận hạn và sức khỏe: Đương số ghi 2 đầu việc vào sổ mỗi tuần. Đương số duy trì chế độ sinh hoạt điều độ, kiểm soát chặt chẽ các chi phí sửa sang nhà cửa và giấy tờ giao dịch.', ['sinh hoạt điều độ', 'chi phí sửa sang nhà cửa', 'giấy tờ giao dịch']],
+      ['chapter_overview', 'Tóm lại: Đương số giữ vững tinh thần hướng thiện, phân loại hồ sơ gia tộc và giải quyết dứt điểm từng việc theo danh sách.', ['tinh thần hướng thiện', 'hồ sơ gia tộc', 'danh sách']],
+      ['horizon_10y', '2. Điều hành công việc và chuyên môn: Đương số lập bảng đầu việc theo tuần, ghi rõ người phụ trách và hạn bàn giao trước 17 giờ thứ Sáu khi ký hợp đồng dự án, ghi thu nhập sổ sách.', ['bảng đầu việc theo tuần', 'người phụ trách', '17 giờ thứ Sáu', 'hợp đồng dự án', 'thu nhập']],
+    ];
+    for (const [sectionId, text, keep] of cases) {
+      assert.ok(lintClarity(text, { sectionId }).violations.length > 0, text);
+      const result = applyCl03DescriptiveFix(text, sectionId);
+      assert.deepEqual(lintClarity(result.text, { sectionId }).violations, [], result.text);
+      for (const part of keep) assert.ok(result.text.includes(part), result.text);
+    }
+  });
+
   await check('Run26 CL-01 kèm CL-03 vào ứng viên + idiom horizon', () => {
     const cases = [
       ['palaces_core', 'Điểm cần lưu ý là sự xuất hiện của Thiên Đồng tự hóa Kỵ, khiến cho các kế hoạch tài chính dễ bị thay đổi vào phút chót.'],
@@ -1400,6 +1453,42 @@ async function main(): Promise<void> {
     assert.deepEqual(lintClarity(breath.text, { sectionId: 'quick_conclusion' }).violations, [], breath.text);
     assert.ok(breath.text.includes('15 phút') && breath.fixes.length > 0, breath.text);
     assert.ok(!numbersPreservedSubset('Năm 2027 đương số 51 tuổi.', 'Năm 2028 đương số cần ghi sổ.'));
+  });
+
+  await check('Tối ưu test 2: det-first trước Pha5 + repair 503 fail-fast không vòng 2', async () => {
+    const chart = generateChart({
+      name: 'Kiểm Chứng', year: 1977, month: 7, day: 26, hour: 5,
+      gender: 'male', city: 'Hà Nội', longitude: 105.85,
+    } as never);
+    const chapterText = [
+      '1. Tổng quan', '',
+      'Phần mở đầu nêu mạch luận giải chung của chương này. Năm 2027 xu hướng tài chính khó khăn rõ. Đương số cần phân tách rõ việc nội bộ gia đình và việc xã hội để tránh rối trí. Phần tiếp nối giữ cùng mạch luận giải chung ấy.',
+    ].join('\n');
+    let structuredCalls = 0;
+    const res = await generateWithRetry({
+      basePrompt: '',
+      citationRetryAddendum: '',
+      initialAttempt: { rawText: chapterText, meta: {}, wasInterrupted: false },
+      executeAttempt: async (attempt: { prompt: string; structured?: unknown }) => {
+        if (attempt.structured) {
+          structuredCalls += 1;
+          throw new Error('503 MODEL_UNAVAILABLE high demand');
+        }
+        return { rawText: chapterText, meta: { modelUsed: 'mock' }, wasInterrupted: false };
+      },
+      allowedEntries: [],
+      verifyOptions: { chart, sectionId: 'horizon_5y', chapterMode: 'horizon' },
+      chapterMode: 'horizon',
+      expectedMinWords: 20,
+      expectedMaxWords: 400,
+      maxRetries: 2,
+    } as never);
+    assert.ok(structuredCalls <= 1, 'repair 503 phải fail-fast tối đa 1 lượt structured, nhận ' + structuredCalls);
+    const outcomes = (res.pha5RewriteAudit ?? []).map((a) => a.outcome);
+    assert.ok(
+      outcomes.some((o) => o.includes('det_first')) || structuredCalls === 0,
+      'thiếu audit det-first hoặc structured 0 lượt: ' + outcomes.join(','),
+    );
   });
 
   console.log('\nCL-08-B lớp 1: ' + pass + ' PASS / ' + failures.length + ' FAIL');

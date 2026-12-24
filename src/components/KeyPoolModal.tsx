@@ -209,7 +209,7 @@ export default function KeyPoolModal({
 
   // Model config state
   const [defaultModel, setDefaultModel] = useState('gemini-3.5-flash-lite');
-  const [fallbackModel, setFallbackModel] = useState('gemma-4-31b-it');
+  const [fallbackModel, setFallbackModel] = useState('gemini-3.1-flash-lite');
   const [customModelInput, setCustomModelInput] = useState('');
   const [savingModels, setSavingModels] = useState(false);
 
@@ -934,6 +934,7 @@ export default function KeyPoolModal({
     new Set([
       ...(snapshot?.modelConfig.supportedModels ?? [
         'gemini-3.5-flash-lite',
+        'gemini-3.1-flash-lite',
         'gemini-3.5-flash',
         'gemini-3.8-flash',
         'gemini-4-hydrogen',

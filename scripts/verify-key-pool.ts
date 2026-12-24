@@ -2340,7 +2340,7 @@ async function runTests() {
       console.log('\n[24/24] Kiểm thử HT-05: Profile model, truyền tham số SDK, legacy migration, MAX_TOKENS & giữ nguyên default/fallback 1.5.0...');
       // Xác nhận DEFAULT_MODEL / FALLBACK_MODEL theo cấu hình chốt 1.5.3
       assert.strictEqual(DEFAULT_MODEL, 'gemini-3.5-flash-lite');
-      assert.strictEqual(FALLBACK_MODEL, 'gemma-4-31b-it');
+      assert.strictEqual(FALLBACK_MODEL, 'gemini-3.1-flash-lite');
 
       const dir24 = fs.mkdtempSync(path.join(tmpDir, 'ht05-pipe-'));
       const mgr24 = new KeyPoolManager(dir24);

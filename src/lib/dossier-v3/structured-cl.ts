@@ -52,12 +52,12 @@ import {
 export const STRUCTURED_CL_TEMPERATURE = 0.2;
 
 /**
- * Model repair domain_enum/advice chu kỳ mới (panel 5 biểu quyết mục 2,
- * khóa + smoke tại DANG-KY-KHOA-MODEL-REPAIR-CHU-KY-MOI.md): bậc mạnh
- * hơn model sinh gemini-3.5-flash-lite, thinking LOW, không fallback
- * lặng xuống model yếu hơn. Bank giữ 0 LLM.
+ * Model repair domain_enum/advice: Saint chot 18/12/2026 ha tu
+ * gemini-4-hydrogen (503 hai ngay, RPD 20) xuong gemini-3.5-flash-lite
+ * (RPD 500, dung chung quota sinh, tran flash 90/la gom ca sua).
+ * Panel ra he qua 18/12/2026. Bank giữ 0 LLM.
  */
-export const STRUCTURED_CL_REPAIR_MODEL = "gemini-4-hydrogen";
+export const STRUCTURED_CL_REPAIR_MODEL = "gemini-3.5-flash-lite";
 
 export interface StructuredAdviceItem {
   id: string;
@@ -1438,11 +1438,53 @@ export function applyCl03DescriptiveFix(
         rejections.push(target.id + ":cl03_grounded_no_progress");
         continue;
       }
+      // Giữ cả chuỗi việc và hạn sẵn có khi dấu phẩy chia nhầm mệnh đề
+      // của một kế hoạch thành các lời khuyên độc lập.
+      const coordinatedPlan = target.sentence.replace(
+        /^(.*?\blập\s+danh\s+sách\s+[^,]+),\s*(phân\s+công\s+[^,]+)$/iu,
+        "$1 và $2",
+      );
+      if (tryReplace(coordinatedPlan, "template")) { progressed = true; break; }
+      // Run30: câu đa hành động ở QC/Tóm lại/checklist — tách hành động,
+      // giữ dự kiện/mốc sẵn có, mốc bổ sung chỉ fallback xác định đã duyệt
+      // (sức khỏe 20 phút/ngày, còn lại trong 7 ngày/mỗi tháng).
+      const multiAction = target.sentence
+        .replace(
+          /^(.*?)\bduy\s+trì\s+chế\s+độ\s+sinh\s+hoạt\s+điều\s+độ,\s*kiểm\s+soát\s+(?:chặt\s+chẽ\s+)?(các\s+chi\s+phí[^.!?…]*)$/iu,
+          "$1đi bộ 20 phút mỗi ngày để duy trì chế độ sinh hoạt điều độ. Đương số kiểm soát chặt chẽ $2, ghi số tiền và hạn thanh toán vào sổ mỗi tháng",
+        )
+        .replace(
+          /^(Tóm\s+lại:\s*Đương\s+số\s+)giữ\s+vững\s+(tinh\s+thần\s+[^,]+),\s*phân\s+loại\s+(hồ\s+sơ\s+[^,]+?)\s+và\s+giải\s+quyết\s+dứt\s+điểm\s+từng\s+việc\s+theo\s+danh\s+sách([.!?…]*)$/iu,
+          "$1giữ $2 bằng việc ghi 2 việc gia đình vào sổ mỗi tuần và phân loại $3 theo danh sách trong 7 ngày$4",
+        )
+        .replace(
+          /^(.*?lập\s+bảng\s+đầu\s+việc\s+theo\s+tuần),\s*(ghi\s+rõ\s+người\s+phụ\s+trách\s+và\s+hạn\s+bàn\s+giao\s+[^,]+?)\s+khi\s+ký\s+(hợp\s+đồng[^,]*),\s*ghi\s+thu\s+nhập\s+sổ\s+sách([.!?…]*)$/iu,
+          "$1 và $2. Đương số ghi thu nhập vào sổ sách mỗi tháng khi ký $3, ghi số tiền và người ký$4",
+        );
+      if (tryReplace(multiAction, "template")) { progressed = true; break; }
       // Tuyến A: trung hòa modal thành ngữ.
       let idiom = target.sentence;
       for (const [re, rep] of CL03_IDIOM_REWRITES) idiom = idiom.replace(re, rep);
       if (tryReplace(idiom, "idiom")) { progressed = true; break; }
       const trueAdvice = cl03HasTrueAdvisoryMarker(target.sentence);
+      // Câu mô tả dài có thể đồng thời vướng modal thành ngữ và CL-05;
+      // trung hòa và tách trong một ứng viên để kiểm tra toàn bộ bằng lint.
+      if (target.rules.includes("CL-03") && target.rules.includes("CL-05") && !target.rules.includes("CL-02")) {
+        const descriptive = target.sentence.replace(/\bphải\s+đối\s+mặt\s+với\b/giu, "gặp");
+        const advisoryProbe = descriptive.replace(/tạo\s+nên/giu, "tạo ra");
+        if (descriptive !== target.sentence && !cl03HasTrueAdvisoryMarker(advisoryProbe)) {
+          const parts = descriptive.split(/,\s+/u);
+          for (let i = 1; i < parts.length; i += 1) {
+            const head = parts.slice(0, i).join(", ");
+            if (head.split(/\s+/u).length < 10) continue;
+            const tail = parts.slice(i).join(", ");
+            if (tryReplace(head + ". " + tail.charAt(0).toUpperCase() + tail.slice(1), "idiom")) {
+              progressed = true; break;
+            }
+          }
+          if (progressed) break;
+        }
+      }
       // Tuyến tách câu CL-05 dài tại ranh giới mệnh đề dấu phẩy.
       if (!target.rules.includes("CL-02") && target.rules.includes("CL-05")) {
         const parts = target.sentence.split(/,\s+(?=(?:khiến|tuy nhiên)\s)/iu).length > 1 ? target.sentence.split(/,\s+(?=(?:khiến|tuy nhiên)\s)/iu) : target.sentence.split(/,\s+/u);

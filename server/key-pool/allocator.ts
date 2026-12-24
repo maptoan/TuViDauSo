@@ -27,6 +27,9 @@ const GEMMA_4_REGEX = /^gemma-4-[a-z0-9.-]+$/i;
 
 export function isSupportedGemini35Plus(modelName: string): boolean {
   const trimmed = modelName.trim();
+  // Ngoai le Saint chot 18/12/2026: du phong gemini-3.1-flash-lite
+  // (khac cum may chu, RPD 500) du duoi 3.5.
+  if (trimmed === 'gemini-3.1-flash-lite') return true;
   return GEMINI_35_PLUS_REGEX.test(trimmed) || GEMMA_4_REGEX.test(trimmed);
 }
 
