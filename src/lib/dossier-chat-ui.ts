@@ -1996,7 +1996,7 @@ export function resolveDossierChapterFromCaches(
           periodEntry.reauditedForVersion ?? matchingLocal?.reauditedForVersion,
         reauditedAt: periodEntry.reauditedAt ?? matchingLocal?.reauditedAt,
         templateVersion:
-          periodEntry.templateVersion ?? matchingLocal?.templateVersion,
+          periodEntry.templateVersion,
         restoredFromLongerPartial: matchingLocal?.restoredFromLongerPartial,
         restoredNoticeVi: matchingLocal?.restoredNoticeVi,
         sourceBadge:
@@ -2027,7 +2027,7 @@ export function resolveDossierChapterFromCaches(
           periodEntry.reauditedForVersion ?? matchingLocal?.reauditedForVersion,
         reauditedAt: periodEntry.reauditedAt ?? matchingLocal?.reauditedAt,
         templateVersion:
-          periodEntry.templateVersion ?? matchingLocal?.templateVersion,
+          periodEntry.templateVersion,
         sourceBadge: matchingLocal?.sourceBadge,
       };
     }
@@ -2049,7 +2049,7 @@ export function resolveDossierChapterFromCaches(
           periodEntry.reauditedForVersion ?? matchingLocal?.reauditedForVersion,
         reauditedAt: periodEntry.reauditedAt ?? matchingLocal?.reauditedAt,
         templateVersion:
-          periodEntry.templateVersion ?? matchingLocal?.templateVersion,
+          periodEntry.templateVersion,
       };
     }
   }
@@ -3719,16 +3719,17 @@ export function resolveDossierExportState(
       shortLabelVi: spec.shortLabelVi,
     };
     const hasCompleted = st?.status === 'completed' && Boolean(st.text?.trim());
-    const hasIncomplete = st?.status === 'incomplete' && Boolean(st.incompleteText?.trim());
+    const hasIncomplete = Boolean(st?.incompleteText?.trim()) && !hasCompleted;
+    const hasAnyContent = hasCompleted || hasIncomplete || Boolean(st?.text?.trim());
     if (hasCompleted) completedCount += 1;
     if (!hasCompleted) incompleteChapters.push(info);
-    if (hasCompleted || hasIncomplete) {
+    if (hasAnyContent) {
       if (st?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3) {
         v3ContentCount += 1;
       } else {
         legacyChapters.push(info);
       }
-      const bodyText = hasCompleted ? st?.text : st?.incompleteText;
+      const bodyText = hasCompleted ? st?.text : (st?.incompleteText ?? st?.text);
       if (findBareSourceTags(bodyText).length > 0) clTagChapters.push(info);
     }
   }
@@ -3794,8 +3795,7 @@ export function checkDossierExportAllowed(
   | { ok: true; state: DossierExportState }
   | { ok: false; reason: DossierExportBlockReason; messageVi: string; state: DossierExportState } {
   const state = resolveDossierExportState(states, options);
-  if (options?.confirmedCriticalChapterIds !== undefined) {
-    const confirmed = new Set(options.confirmedCriticalChapterIds);
+  { const confirmed = new Set(options?.confirmedCriticalChapterIds ?? []);
     const unconfirmed = collectCriticalChaptersForExport(states).filter(
       (c) => !confirmed.has(c.chapterId),
     );

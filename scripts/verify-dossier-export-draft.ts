@@ -205,6 +205,8 @@ check('cờ critical chưa xác nhận chặn cả nháp; xác nhận rồi mớ
     includeManualFlagWarningsForChapters: ['chapter_overview'],
   });
   assert.equal(allowed.ok, true);
+  const omitted = checkDossierExportAllowed(states, fullOptions(states));
+  assert.equal(omitted.ok, false, 'bo trong confirmedCriticalChapterIds phai fail-closed');
 });
 
 check('cache: chương legacy thiếu dấu ghi qua cache vẫn legacy; mixed không tự thành v3', () => {
