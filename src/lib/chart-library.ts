@@ -7,7 +7,9 @@ import { VI_BRANCHES, VI_SHICHEN, VI_STEMS, translateStarName, translateWuxingJu
 import type { BirthFormState, ZiweiChart } from './ziwei/types';
 import {
   DOSSIER_CHAPTER_SPECS,
-  DOSSIER_TEMPLATE_VERSION_V3,
+  buildDossierChapterCacheKey,
+  deriveRecordTemplateVersion,
+  isDossierChapterCacheKeyFor,
   DOSSIER_LRU_INDEX_KEY,
   buildDossierHeaderMetadata,
   buildDossierStorageKey,
@@ -993,12 +995,12 @@ export function sanitizeFullDossierRecord(
     const val = record.sections?.[spec.id];
     if (!val) continue;
     // LK-10 / Mục vá 1: Bỏ qua section có sectionCacheKey thuộc khóa khác khi record.chartIdentityKey khớp khóa đích
-    if (record.chartIdentityKey === canonicalKey && val.sectionCacheKey) {
-      const sepIdx = val.sectionCacheKey.lastIndexOf('::');
-      const sectionOwnerKey = sepIdx >= 0 ? val.sectionCacheKey.slice(0, sepIdx) : '';
-      if (sectionOwnerKey && sectionOwnerKey !== canonicalKey) {
-        continue;
-      }
+    if (
+      record.chartIdentityKey === canonicalKey &&
+      val.sectionCacheKey &&
+      !isDossierChapterCacheKeyFor(val.sectionCacheKey, canonicalKey, spec.id)
+    ) {
+      continue;
     }
     const isCompleted = val.status === 'completed' && Boolean(val.text?.trim());
     const isIncomplete =
@@ -1008,7 +1010,7 @@ export function sanitizeFullDossierRecord(
     cleanedSections[spec.id] = {
       ...val,
       chapterId: spec.id,
-      sectionCacheKey: `${canonicalKey}::${spec.id}`,
+      sectionCacheKey: buildDossierChapterCacheKey(canonicalKey, spec.id, val.templateVersion),
       text: isCompleted
         ? sanitizeDossierChapterText(val.text, spec.id, chart)
         : undefined,
@@ -1024,7 +1026,10 @@ export function sanitizeFullDossierRecord(
   return {
     chartIdentityKey: canonicalKey,
     updatedAt: record.updatedAt || Date.now(),
-    ...(record.templateVersion !== undefined ? { templateVersion: record.templateVersion } : {}),
+    // Cấp hồ sơ suy từ chương sau sanitize, không tin cờ cũ.
+    ...(deriveRecordTemplateVersion(cleanedSections)
+      ? { templateVersion: deriveRecordTemplateVersion(cleanedSections) }
+      : {}),
     ...(record.quickConclusion !== undefined ? { quickConclusion: record.quickConclusion } : {}),
     sections: cleanedSections,
   };
@@ -1092,7 +1097,8 @@ export function mergeDossierRecords(
       chartIdentityKey,
       updatedAt: maxUpdatedAt,
       sections: mergedSections,
-      ...(localRecord.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || incomingRecord.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 ? { templateVersion: DOSSIER_TEMPLATE_VERSION_V3 } : (localRecord.templateVersion ?? incomingRecord.templateVersion) !== undefined ? { templateVersion: localRecord.templateVersion ?? incomingRecord.templateVersion } : {}),
+      // Cấp hồ sơ chỉ suy từ provenance từng chương sau merge.
+      ...(deriveRecordTemplateVersion(mergedSections) ? { templateVersion: deriveRecordTemplateVersion(mergedSections) } : {}),
       ...(localRecord.quickConclusion || incomingRecord.quickConclusion ? { quickConclusion: localRecord.quickConclusion && incomingRecord.quickConclusion ? (incomingRecord.quickConclusion.updatedAt > localRecord.quickConclusion.updatedAt ? incomingRecord.quickConclusion : localRecord.quickConclusion) : (localRecord.quickConclusion ?? incomingRecord.quickConclusion) } : {}),
     },
     chartIdentityKey,
@@ -2849,22 +2855,24 @@ export function saveDossierSectionToLibrary(
   const nextChapter: DossierChapterState = {
     ...chapterState,
     chapterId,
-    sectionCacheKey: `${chartIdentityKey}::${chapterId}`,
+    sectionCacheKey: buildDossierChapterCacheKey(chartIdentityKey, chapterId, chapterState.templateVersion),
     text: sanitizedText,
-    templateVersion: chapterState.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
+    // Chỉ đóng dấu provenance thật; thiếu dấu = legacy, không tự nâng v3.
+    ...(chapterState.templateVersion ? { templateVersion: chapterState.templateVersion } : { templateVersion: undefined }),
     incompleteText: sanitizedIncomplete,
     updatedAt: now,
   };
 
+  const nextSections = {
+    ...(existingRecord?.sections ?? {}),
+    [chapterId]: nextChapter,
+  };
   const nextRecord: StoredDossierRecord = {
     chartIdentityKey,
     updatedAt: now,
-    templateVersion: existingRecord?.templateVersion ?? nextChapter.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
+    templateVersion: deriveRecordTemplateVersion(nextSections),
     ...(existingRecord?.quickConclusion ? { quickConclusion: existingRecord.quickConclusion } : {}),
-    sections: {
-      ...(existingRecord?.sections ?? {}),
-      [chapterId]: nextChapter,
-    },
+    sections: nextSections,
   };
 
   persistDossierToTargets(nextRecord, chart);
@@ -2903,7 +2911,7 @@ export function saveDossierQuickConclusionToLibrary(
     ...existingRecord,
     chartIdentityKey,
     updatedAt: Math.max(existingRecord.updatedAt || 0, now),
-    templateVersion: existingRecord.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
+    templateVersion: deriveRecordTemplateVersion(existingRecord.sections),
     quickConclusion,
   };
   persistDossierToTargets(nextRecord, chart);

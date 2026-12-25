@@ -69,7 +69,12 @@ import {
   shouldAutoReauditChapter,
   simpleMarkdownToHtml,
   injectFirstTuHoaGlossaryAcrossChapters,
-  stripInternalExportMetaLines,
+  resolveDossierExportState,
+  buildDossierExportFileName,
+  DOSSIER_DRAFT_STAMP_VI,
+  hideSourceTagsForDisplay,
+  buildDossierPrintChapterTexts,
+  isDossierChapterCacheKeyFor,
 } from '../lib/dossier-chat-ui';
 import { renderAppendixMarkdown } from "../lib/dossier-v3/appendix-render";
 import {
@@ -214,6 +219,10 @@ export default function DetailedDossierModal({
   const [confirmedCriticalExportIds, setConfirmedCriticalExportIds] = useState<
     Partial<Record<DossierChapterId, boolean>>
   >({});
+  // Xuất nháp 26/12/2026: ẩn thẻ nguồn mặc định; xác nhận sinh lại chương cũ.
+  const [showSourceTags, setShowSourceTags] = useState(false);
+  const [confirmRegenLegacyId, setConfirmRegenLegacyId] =
+    useState<DossierChapterId | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const cancelAutoRef = useRef(false);
@@ -301,14 +310,22 @@ export default function DetailedDossierModal({
         deterministicRepairs?: DeterministicRepairRecord[];
         reauditedForVersion?: string;
         reauditedAt?: number;
+        templateVersion?: string;
       }> = [];
 
       for (const [k, val] of Object.entries(stored.sections)) {
         if (!val) continue;
         const chId = k as DossierChapterId;
-        const expectedSectionKey = buildDossierChapterCacheKey(chartIdentityKey, chId);
+        const expectedSectionKey = buildDossierChapterCacheKey(
+          chartIdentityKey,
+          chId,
+          val.templateVersion,
+        );
         // LK-06 & ĐC-3: Từ chối mọi chương có sectionCacheKey thuộc về lá số khác
-        if (val.sectionCacheKey && val.sectionCacheKey !== expectedSectionKey) {
+        if (
+          val.sectionCacheKey &&
+          !isDossierChapterCacheKeyFor(val.sectionCacheKey, chartIdentityKey, chId)
+        ) {
           continue;
         }
         if (val.status === 'completed' && val.text?.trim()) {
@@ -327,6 +344,7 @@ export default function DetailedDossierModal({
               deterministicRepairs: val.deterministicRepairs,
               reauditedForVersion: val.reauditedForVersion,
               reauditedAt: val.reauditedAt,
+              templateVersion: val.templateVersion,
             });
           }
         } else if (val.status === 'incomplete' && val.incompleteText?.trim()) {
@@ -348,6 +366,7 @@ export default function DetailedDossierModal({
               deterministicRepairs: val.deterministicRepairs,
               reauditedForVersion: val.reauditedForVersion,
               reauditedAt: val.reauditedAt,
+              templateVersion: val.templateVersion,
             });
           }
         }
@@ -365,7 +384,7 @@ export default function DetailedDossierModal({
           const chId = spec.id;
           const expectedKey = buildDossierChapterCacheKey(chartIdentityKey, chId);
           const prevCh = prev[chId];
-          if (!prevCh || prevCh.sectionCacheKey !== expectedKey) continue;
+          if (!prevCh || !isDossierChapterCacheKeyFor(prevCh.sectionCacheKey, chartIdentityKey, chId)) continue;
           if (prevCh.status === 'loading') {
             merged[chId] = prevCh;
           } else if (
@@ -399,6 +418,9 @@ export default function DetailedDossierModal({
                 ...(typeof patch.reauditedAt === 'number'
                   ? { reauditedAt: patch.reauditedAt }
                   : {}),
+                ...(patch.templateVersion
+                  ? { templateVersion: patch.templateVersion }
+                  : {}),
               };
               changed = true;
             } else if (
@@ -424,6 +446,9 @@ export default function DetailedDossierModal({
                 ...(typeof patch.reauditedAt === 'number'
                   ? { reauditedAt: patch.reauditedAt }
                   : {}),
+                ...(patch.templateVersion
+                  ? { templateVersion: patch.templateVersion }
+                  : {}),
               };
               changed = true;
             }
@@ -441,8 +466,11 @@ export default function DetailedDossierModal({
         const keptLoading: Partial<Record<DossierChapterId, DossierChapterState>> = {};
         for (const spec of DOSSIER_CHAPTER_SPECS) {
           const ch = prev[spec.id];
-          const expectedKey = buildDossierChapterCacheKey(chartIdentityKey, spec.id);
-          if (ch && ch.sectionCacheKey === expectedKey && ch.status === 'loading') {
+          if (
+            ch &&
+            isDossierChapterCacheKeyFor(ch.sectionCacheKey, chartIdentityKey, spec.id) &&
+            ch.status === 'loading'
+          ) {
             keptLoading[spec.id] = ch;
           }
         }
@@ -735,6 +763,7 @@ export default function DetailedDossierModal({
                 [periodKey]: {
                   text: resolvedState.text,
                   meta: resolvedState.meta,
+                  templateVersion: resolvedState.templateVersion,
                   ...(Array.isArray(resolvedState.auditFlags)
                     ? { auditFlags: resolvedState.auditFlags }
                     : {}),
@@ -756,6 +785,7 @@ export default function DetailedDossierModal({
                 [periodKey]: {
                   incomplete: true,
                   incompleteText: resolvedState.incompleteText,
+                  templateVersion: resolvedState.templateVersion,
                   interruptedReason: resolvedState.interruptedReason,
                   error: resolvedState.error,
                   errorCode: resolvedState.errorCode,
@@ -1285,9 +1315,15 @@ export default function DetailedDossierModal({
         const completedAt = Date.now();
         const completedState: DossierChapterState = {
           chapterId: spec.id,
-          sectionCacheKey,
+          sectionCacheKey: buildDossierChapterCacheKey(
+            chartIdentityKey,
+            spec.id,
+            DOSSIER_TEMPLATE_VERSION_V3,
+          ),
           status: 'completed',
           text: accumulated,
+          // Lượt sinh hiện tại theo mẫu v3: đóng dấu provenance thật.
+          templateVersion: DOSSIER_TEMPLATE_VERSION_V3,
           meta: receivedMeta,
           auditFlags: persistedAuditFlags,
           ...(receivedDeterministicRepairs.length > 0
@@ -1315,6 +1351,7 @@ export default function DetailedDossierModal({
             [periodKey]: {
               text: accumulated,
               meta: receivedMeta,
+              templateVersion: DOSSIER_TEMPLATE_VERSION_V3,
               auditFlags: persistedAuditFlags,
               ...(receivedDeterministicRepairs.length > 0
                 ? { deterministicRepairs: receivedDeterministicRepairs }
@@ -1796,6 +1833,7 @@ export default function DetailedDossierModal({
               [periodKey]: {
                 text,
                 meta: captured?.meta,
+                templateVersion: DOSSIER_TEMPLATE_VERSION_V3,
                 auditFlags: captured?.auditFlags,
                 reauditedForVersion: APP_VERSION,
                 reauditedAt: nextState.updatedAt,
@@ -1893,16 +1931,34 @@ export default function DetailedDossierModal({
 
   const fileSlug = slugifyName(chart.birthInfo.name || 'duong-so');
 
+  const exportState = useMemo(
+    () =>
+      resolveDossierExportState(resolvedStatesMap, {
+        quickConclusion,
+        appendixPayload,
+      }),
+    [resolvedStatesMap, quickConclusion, appendixPayload],
+  );
+
   const resolveExportOptions = async (confirmedChapterIds: DossierChapterId[] = []) => {
-    const resolvedAppendix = recordKind === "v3-2tier" ? (appendixPayload ?? (await handleFetchAppendix())) : null;
+    const resolvedAppendix =
+      exportState.kind === 'v3-full'
+        ? (appendixPayload ?? (await handleFetchAppendix()))
+        : null;
     return {
       ...(confirmedChapterIds.length > 0 ? { includeManualFlagWarningsForChapters: confirmedChapterIds } : {}),
-      templateVersion: recordKind === "v3-2tier" ? DOSSIER_TEMPLATE_VERSION_V3 : storedTemplateVersion,
+      confirmedCriticalChapterIds: confirmedChapterIds,
+      templateVersion: storedTemplateVersion,
       recordKind,
       quickConclusion,
       appendixPayload: resolvedAppendix,
     };
   };
+
+  const confirmedCriticalIds = () =>
+    collectCriticalChaptersForExport(resolvedStatesMap)
+      .filter((c) => confirmedCriticalExportIds[c.chapterId])
+      .map((c) => c.chapterId);
 
   const executeDossierFileExport = async (
     format: "md" | "html",
@@ -1924,7 +1980,7 @@ export default function DetailedDossierModal({
         options,
       );
       triggerFileDownload(
-        `ho-so-tu-vi-${fileSlug}.html`,
+        buildDossierExportFileName(fileSlug, 'html', exportCheck.state),
         html,
         'text/html;charset=utf-8',
       );
@@ -1937,7 +1993,7 @@ export default function DetailedDossierModal({
       options,
     );
     triggerFileDownload(
-      `ho-so-tu-vi-${fileSlug}.md`,
+      buildDossierExportFileName(fileSlug, 'md', exportCheck.state),
       md,
       'text/markdown;charset=utf-8',
     );
@@ -2006,7 +2062,7 @@ export default function DetailedDossierModal({
   const handleCopyAll = async () => {
     setExportErrorVi(null);
     try {
-      const options = await resolveExportOptions();
+      const options = await resolveExportOptions(confirmedCriticalIds());
       const exportCheck = checkDossierExportAllowed(resolvedStatesMap, options);
       if (!exportCheck.ok) {
         setExportErrorVi(exportCheck.messageVi);
@@ -2025,7 +2081,7 @@ export default function DetailedDossierModal({
 
   const handlePrintDirect = async () => {
     setExportErrorVi(null);
-    const options = await resolveExportOptions();
+    const options = await resolveExportOptions(confirmedCriticalIds());
     const exportCheck = checkDossierExportAllowed(resolvedStatesMap, options);
     if (!exportCheck.ok) {
       setExportErrorVi(exportCheck.messageVi);
@@ -2276,29 +2332,36 @@ export default function DetailedDossierModal({
 
   const printAnnotatedChapterTexts =
     typeof document !== 'undefined'
-      ? injectFirstTuHoaGlossaryAcrossChapters(
-          DOSSIER_CHAPTER_SPECS.map((spec) => {
-            const st = resolvedStatesMap[spec.id];
-            const isDone = st.status === 'completed' && Boolean(st.text?.trim());
-            const fallbackMd =
-              st.incompleteText?.trim() ||
-              resolveChapterDeterministicFactSheet(chart, spec).factSheetMarkdown;
-            return stripInternalExportMetaLines(isDone ? st.text ?? '' : fallbackMd) ?? '';
-          }),
-        )
+      ? buildDossierPrintChapterTexts(chart, resolvedStatesMap, {
+          quickConclusion,
+          appendixPayload,
+        }).chapterTexts
       : [];
 
-  const printExportAllowed = checkDossierExportAllowed(resolvedStatesMap, {
-    templateVersion: recordKind === "v3-2tier" ? DOSSIER_TEMPLATE_VERSION_V3 : storedTemplateVersion,
+  const printCheck = checkDossierExportAllowed(resolvedStatesMap, {
+    templateVersion: storedTemplateVersion,
     recordKind,
     quickConclusion,
     appendixPayload,
-  }).ok;
+    confirmedCriticalChapterIds: collectCriticalChaptersForExport(resolvedStatesMap)
+      .filter((c) => confirmedCriticalExportIds[c.chapterId])
+      .map((c) => c.chapterId),
+  });
+  const printExportAllowed = printCheck.ok;
+  const printExportState = printCheck.state;
   const printSheetPortal =
     typeof document !== 'undefined' && printExportAllowed
       ? createPortal(
           <div className="ziwei-print-dossier-sheet ziwei-editorial-root p-6 space-y-6 text-[#181A20] bg-white">
             <style>{DOSSIER_EDITORIAL_PRINT_CSS}</style>
+            {printExportState.isDraft && (
+              <div className="incomplete-banner">
+                {DOSSIER_DRAFT_STAMP_VI} — trạng thái: {printExportState.labelVi}.
+                {printExportState.legacyChapters.length > 0
+                  ? ` Chương mẫu cũ cần sinh lại: ${printExportState.legacyChapters.map((c) => c.titleVi).join('; ')}.`
+                  : ''}
+              </div>
+            )}
             <div dangerouslySetInnerHTML={{ __html: pageOneHtml }} />
 
             {DOSSIER_CHAPTER_SPECS.map((spec, specIdx) => {
@@ -2318,6 +2381,15 @@ export default function DetailedDossierModal({
                   className={`chapter ${isDone ? '' : 'chapter-incomplete'}`}
                 >
                   <h2>{spec.titleVi}</h2>
+                  {printExportState.isDraft &&
+                    printExportState.legacyChapters.some(
+                      (c) => c.chapterId === spec.id,
+                    ) && (
+                      <div className="incomplete-banner">
+                        {DOSSIER_DRAFT_STAMP_VI} — chương mẫu cũ (legacy), cần
+                        sinh lại theo mẫu v3.
+                      </div>
+                    )}
                   {!isDone && (
                     <div className="incomplete-banner">
                       CHƯA HOÀN TẤT — Chương này chưa có bài luận giải AI đầy đủ.
@@ -2335,6 +2407,12 @@ export default function DetailedDossierModal({
                 </section>
               );
             })}
+            {printExportState.isDraft && (
+              <footer>
+                <strong>{DOSSIER_DRAFT_STAMP_VI}</strong> — trạng thái:{' '}
+                {printExportState.labelVi}.
+              </footer>
+            )}
           </div>,
           document.body,
         )
@@ -2565,6 +2643,91 @@ export default function DetailedDossierModal({
               </div>
             )}
 
+            {/* Checklist xuất 3 trạng thái (panel 26/12/2026) */}
+            <div
+              className={`rounded-lg border px-3 py-2 text-xs space-y-1.5 ${
+                exportState.isDraft
+                  ? 'border-amber-500/50 bg-amber-950/25 text-amber-100'
+                  : 'border-emerald-500/40 bg-emerald-950/20 text-emerald-100'
+              }`}
+            >
+              <div className="font-semibold">
+                Xuất bản: {exportState.labelVi}
+                {exportState.isDraft
+                  ? ` — file xuất sẽ mang dấu «${DOSSIER_DRAFT_STAMP_VI}» và tên file có -nhap-`
+                  : ' — QC tươi + Phụ lục B1–B4 thật'}
+                {` · ${exportState.completedCount}/8 chương hoàn tất · QC ${exportState.qcFresh ? 'tươi' : 'chưa có/đã cũ'} · Phụ lục ${exportState.appendixOk ? 'đủ' : 'chưa đủ'}`}
+              </div>
+              {exportState.legacyChapters.length > 0 && (
+                <div className="space-y-1">
+                  <div>Chương mẫu cũ (legacy) cần sinh lại từng chương:</div>
+                  {exportState.legacyChapters.map((c) => (
+                    <div
+                      key={c.chapterId}
+                      className="flex flex-wrap items-center gap-2"
+                    >
+                      <span>{c.titleVi}</span>
+                      {confirmRegenLegacyId === c.chapterId ? (
+                        <>
+                          <span>
+                            Sinh lại chương này theo mẫu v3? Các chương còn lại
+                            giữ nguyên; bản cũ được giữ tới khi bản mới thành
+                            công.
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!isHydrated || isAnyBusy}
+                            onClick={() => {
+                              setConfirmRegenLegacyId(null);
+                              void handleGenerateSingleChapter(c.chapterId);
+                            }}
+                            className="px-2 py-0.5 rounded-md font-semibold bg-[var(--t-gold)] text-slate-950 disabled:opacity-45 cursor-pointer"
+                          >
+                            Xác nhận sinh lại
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRegenLegacyId(null)}
+                            className="px-2 py-0.5 rounded-md border border-[var(--t-border)] cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!isHydrated || isAnyBusy}
+                          onClick={() => setConfirmRegenLegacyId(c.chapterId)}
+                          className="px-2 py-0.5 rounded-md border border-amber-400/60 font-medium disabled:opacity-45 cursor-pointer"
+                        >
+                          Sinh lại chương này
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {exportState.incompleteChapters.length > 0 && (
+                <div>
+                  Chương chưa hoàn tất:{' '}
+                  {exportState.incompleteChapters
+                    .map((c) => c.titleVi)
+                    .join('; ')}
+                </div>
+              )}
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showSourceTags}
+                  onChange={(e) => setShowSourceTags(e.target.checked)}
+                />
+                <span>
+                  Hiện thẻ nguồn [CL-...]/[Nguồn:...] và ghi chú kiểm chứng
+                  (mặc định ẩn ở hiển thị/xuất; dữ liệu gốc vẫn giữ truy vết)
+                </span>
+              </label>
+            </div>
+
             {autoRunSummary &&
               !autoRunning &&
               (autoRunSummary.haltedReason === 'fatal_error' ||
@@ -2778,7 +2941,7 @@ export default function DetailedDossierModal({
                   {!qcEligibility.ok && (<div className="rounded-xl px-3.5 py-2.5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs text-[var(--t-text2)]">Cần đủ 8 chương mẫu v3 hoàn chỉnh để sinh Kết Luận Nhanh.{qcEligibility.missingChapterIds.length > 0 ? ` Thiếu: ${qcEligibility.missingChapterIds.join(", ")}.` : ""}{qcEligibility.nonV3ChapterIds.length > 0 ? ` Chương mẫu cũ chưa nâng cấp v3: ${qcEligibility.nonV3ChapterIds.join(", ")}.` : ""}</div>)}
                   {qcError && (<div className="rounded-xl px-3.5 py-2.5 border border-rose-500/45 bg-rose-950/30 text-xs text-rose-200">{qcError}</div>)}
                   {checklistError && (<div className="rounded-xl px-3.5 py-2.5 border border-rose-500/45 bg-rose-950/30 text-xs text-rose-200">{checklistError}</div>)}
-                  {quickConclusion?.text ? (<div className="rounded-xl p-4 sm:p-5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs sm:text-sm leading-relaxed"><MarkdownContent content={quickConclusion.text} /></div>) : (<div className="rounded-xl p-5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs text-[var(--t-text2)]">Chưa có Kết Luận Nhanh. Sau khi hoàn tất đủ 8 chương mẫu v3, bấm "Sinh Kết Luận Nhanh" để tạo tầng tổng hợp.</div>)}
+                  {quickConclusion?.text ? (<div className="rounded-xl p-4 sm:p-5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs sm:text-sm leading-relaxed"><MarkdownContent content={hideSourceTagsForDisplay(quickConclusion.text, showSourceTags)} /></div>) : (<div className="rounded-xl p-5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs text-[var(--t-text2)]">Chưa có Kết Luận Nhanh. Sau khi hoàn tất đủ 8 chương mẫu v3, bấm "Sinh Kết Luận Nhanh" để tạo tầng tổng hợp.</div>)}
                 </div>
               ) : activeSpecialView === "appendix" ? (
                 <div className="space-y-4">
@@ -3137,7 +3300,7 @@ export default function DetailedDossierModal({
                   )}
                   {selectedState.text ? (
                     <div className="rounded-xl p-4 sm:p-5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs sm:text-sm leading-relaxed">
-                      <MarkdownContent content={selectedState.text} />
+                      <MarkdownContent content={hideSourceTagsForDisplay(selectedState.text, showSourceTags)} />
                       <span className="inline-block w-1.5 h-4 bg-[var(--t-gold)] animate-pulse ml-1" />
                     </div>
                   ) : (
@@ -3153,7 +3316,7 @@ export default function DetailedDossierModal({
 
               {selectedState.status === 'completed' && selectedState.text && (
                 <div className="rounded-xl p-4 sm:p-5 border border-[var(--t-border)] bg-[var(--t-surface)] text-xs sm:text-sm leading-relaxed">
-                  <MarkdownContent content={selectedState.text} />
+                  <MarkdownContent content={hideSourceTagsForDisplay(selectedState.text, showSourceTags)} />
                 </div>
               )}
 
@@ -3213,7 +3376,7 @@ export default function DetailedDossierModal({
                       <div className="text-[11px] font-semibold text-amber-300">
                         Phần nội dung đã nhận trước khi gián đoạn:
                       </div>
-                      <MarkdownContent content={selectedState.incompleteText} />
+                      <MarkdownContent content={hideSourceTagsForDisplay(selectedState.incompleteText, showSourceTags)} />
                     </div>
                   )}
 

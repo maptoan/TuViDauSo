@@ -129,6 +129,7 @@ check("2. Bản ghi mới ghi templateVersion v3-2tier và khóa đệm period c
     sectionCacheKey: chartKey + "::chapter_overview",
     status: "completed",
     text: "Nội dung chương 1 mẫu mới v3-2tier.",
+    templateVersion: DOSSIER_TEMPLATE_VERSION_V3,
     updatedAt: Date.now(),
   });
   assert.equal(ok, true);

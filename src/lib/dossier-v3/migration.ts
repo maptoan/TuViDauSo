@@ -90,13 +90,34 @@ export function computeDossierSourceHash(
   return h.map((x) => x.toString(16).padStart(8, "0")).join("");
 }
 
+/**
+ * Provenance thật (panel xuất nháp 26/12/2026): templateVersion cấp hồ sơ
+ * chỉ suy từ chương có nội dung — mọi chương có nội dung đều v3 mới là v3;
+ * thiếu dấu ở bất kỳ chương nào = không đóng dấu v3 cấp hồ sơ.
+ */
+export function deriveRecordTemplateVersion(
+  sections: Record<string, DossierSectionLike | undefined> | null | undefined,
+): typeof DOSSIER_TEMPLATE_VERSION_V3 | undefined {
+  if (!sections) return undefined;
+  let contentCount = 0;
+  for (const sec of Object.values(sections)) {
+    if (!sec) continue;
+    const hasContent =
+      (sec.status === "completed" && Boolean(sec.text?.trim())) ||
+      (sec.status === "incomplete" && Boolean(sec.incompleteText?.trim()));
+    if (!hasContent) continue;
+    contentCount += 1;
+    if (sec.templateVersion !== DOSSIER_TEMPLATE_VERSION_V3) return undefined;
+  }
+  return contentCount > 0 ? DOSSIER_TEMPLATE_VERSION_V3 : undefined;
+}
+
 export function classifyDossierRecord(
   record: DossierRecordLike | null | undefined,
 ): DossierRecordKind {
   if (!record || !record.sections) {
-    return record?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3
-      ? "v3-2tier"
-      : "legacy";
+    // Không tin cờ cấp hồ sơ khi không có chương để đối chiếu provenance.
+    return "legacy";
   }
   let v3Count = 0;
   let legacyCount = 0;
@@ -114,10 +135,8 @@ export function classifyDossierRecord(
   }
   if (v3Count > 0 && legacyCount > 0) return "mixed";
   if (v3Count > 0) return "v3-2tier";
-  if (legacyCount > 0) return "legacy";
-  return record.templateVersion === DOSSIER_TEMPLATE_VERSION_V3
-    ? "v3-2tier"
-    : "legacy";
+  // legacyCount > 0 hoặc chưa có chương nội dung: không nâng cấp theo cờ hồ sơ.
+  return "legacy";
 }
 
 export function getDossierRecordKindLabel(kind: DossierRecordKind): string {

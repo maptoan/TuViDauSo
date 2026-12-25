@@ -51,6 +51,7 @@ import {
   CHECKLIST_SOURCE_CHAPTER_IDS,
   computeDossierSourceHash,
   classifyDossierRecord,
+  deriveRecordTemplateVersion,
   getDossierRecordKindLabel,
   isQuickConclusionStale,
   canGenerateQuickConclusion,
@@ -81,6 +82,7 @@ export {
   CHECKLIST_SOURCE_CHAPTER_IDS,
   computeDossierSourceHash,
   classifyDossierRecord,
+  deriveRecordTemplateVersion,
   getDossierRecordKindLabel,
   isQuickConclusionStale,
   canGenerateQuickConclusion,
@@ -170,8 +172,24 @@ export function buildPeriodCacheKeyForYear(chart: ZiweiChart, year: number): str
 export function buildDossierChapterCacheKey(
   chartIdentityKey: string,
   sectionKey: DossierChapterId,
+  templateVersion?: string,
 ): string {
-  return `${chartIdentityKey}::${sectionKey}`;
+  // Khóa cache mang templateVersion của lượt sinh thật (panel 26/12/2026):
+  // chương v3 và chương cũ không dùng chung khóa; thiếu provenance giữ khóa
+  // gốc (legacy) để cache cũ không bị mồ côi.
+  return templateVersion
+    ? `${chartIdentityKey}::${sectionKey}::${templateVersion}`
+    : `${chartIdentityKey}::${sectionKey}`;
+}
+
+export function isDossierChapterCacheKeyFor(
+  sectionCacheKey: string | undefined,
+  chartIdentityKey: string,
+  sectionKey: DossierChapterId,
+): boolean {
+  if (!sectionCacheKey) return false;
+  const base = `${chartIdentityKey}::${sectionKey}`;
+  return sectionCacheKey === base || sectionCacheKey.startsWith(`${base}::`);
 }
 
 export function buildChatStorageKey(chartIdentityKey: string, contextKey: string): string {
@@ -564,6 +582,45 @@ export function stripCitationTagsForExport(text: string | undefined): string {
   return cleanupPunctuationAndSpacesPreserveLines(out);
 }
 
+/** Thẻ trần [CL-...]/[KB-...] (mã nguồn hoặc mã luật lọt vào thân bài). */
+export const BARE_SOURCE_TAG_RE = /\[(?:CL|KB)-[A-Za-z0-9][A-Za-z0-9_-]*\]/gu;
+
+export function findBareSourceTags(text: string | undefined): string[] {
+  if (typeof text !== 'string' || !text) return [];
+  // Bỏ khối tham chiếu 📚 (nơi mã nguồn được liệt kê hợp lệ) trước khi quét.
+  const { cleanedText } = extractReferenceBlocksFromChapter(text, 0);
+  return Array.from(new Set(cleanedText.match(BARE_SOURCE_TAG_RE) ?? []));
+}
+
+/**
+ * Gỡ thẻ trần [CL-...]/[KB-...] ở lớp xuất/hiển thị; dữ liệu gốc trong
+ * store giữ nguyên để truy vết nội bộ (panel R7). Phụ lục nguồn vẫn giữ mã.
+ */
+export function stripBareSourceTagsForExport(text: string | undefined): string {
+  if (typeof text !== 'string') return '';
+  if (!text.trim()) return text;
+  const out = text
+    .replace(/`\[(?:CL|KB)-[A-Za-z0-9][A-Za-z0-9_-]*\]`/gu, '')
+    .replace(BARE_SOURCE_TAG_RE, '');
+  return cleanupPunctuationAndSpacesPreserveLines(out);
+}
+
+/**
+ * Ẩn thẻ nguồn + khối ghi chú kiểm chứng ở lớp hiển thị (mặc định ẩn,
+ * nút bật xem nguồn ở modal). Chỉ biến đổi bản hiển thị, không đụng store
+ * nên sourceHash/QC không đổi.
+ */
+export function hideSourceTagsForDisplay(
+  text: string | undefined,
+  showSourceTags: boolean,
+): string {
+  if (typeof text !== 'string') return '';
+  if (showSourceTags) return text;
+  const withoutWarn = stripWarningBlockForExport(text);
+  const withoutCitation = stripCitationTagsForExport(withoutWarn);
+  return stripBareSourceTagsForExport(withoutCitation);
+}
+
 /**
  * X4: Gỡ câu lưu ý lặp cuối từng chương để chỉ giữ 1 câu lưu ý duy nhất ở cuối toàn hồ sơ.
  */
@@ -622,7 +679,7 @@ export function cleanChapterTextForExport(
   // X2 -> X1b -> X1 -> X4 -> B1
   const afterX2 = stripWarningBlockForExport(afterX3.cleanedText);
   const afterX1b = stripSiHuaAddendumAndTagsForExport(afterX2);
-  const afterX1 = stripCitationTagsForExport(afterX1b);
+  const afterX1 = stripBareSourceTagsForExport(stripCitationTagsForExport(afterX1b));
   const afterX4 = stripChapterDisclaimersForExport(afterX1);
   const afterB1 =
     chapterId === "horizon_10y" ? stripHorizon10yYearGanZhiForExport(afterX4) : afterX4;
@@ -768,7 +825,8 @@ export function saveDossierSectionToCache(
   const normalizedChapterState: DossierChapterState = {
     ...chapterState,
     chapterId,
-    templateVersion: chapterState.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
+    // Chỉ đóng dấu theo provenance lượt sinh thật; thiếu dấu = legacy.
+    ...(chapterState.templateVersion ? { templateVersion: chapterState.templateVersion } : { templateVersion: undefined }),
     text: sanitizedText,
     incompleteText: sanitizedIncomplete,
     updatedAt: chapterState.updatedAt ?? Date.now(),
@@ -798,10 +856,7 @@ export function saveDossierSectionToCache(
   const record: StoredDossierRecord = {
     chartIdentityKey,
     updatedAt: Date.now(),
-    templateVersion:
-      existing?.templateVersion ??
-      normalizedChapterState.templateVersion ??
-      DOSSIER_TEMPLATE_VERSION_V3,
+    templateVersion: deriveRecordTemplateVersion(nextSections),
     ...(existing?.quickConclusion
       ? { quickConclusion: existing.quickConclusion }
       : {}),
@@ -827,7 +882,7 @@ export function saveDossierQuickConclusionToCache(
   const record: StoredDossierRecord = {
     ...existing,
     updatedAt: Math.max(existing.updatedAt || 0, quickConclusion.updatedAt || Date.now()),
-    templateVersion: existing.templateVersion ?? DOSSIER_TEMPLATE_VERSION_V3,
+    templateVersion: deriveRecordTemplateVersion(existing.sections),
     quickConclusion,
   };
   return upsertLruSessionEntry(
@@ -1915,7 +1970,7 @@ export function resolveDossierChapterFromCaches(
   const rawLocal = localChapters[spec.id];
   // Chốt chặn rò dữ liệu chéo (Mục vá 2): Bỏ qua hoàn toàn mọi mục trong localChapters không khớp sectionCacheKey của lá số hiện tại
   const matchingLocal =
-    rawLocal && rawLocal.sectionCacheKey === sectionCacheKey ? rawLocal : undefined;
+    rawLocal && isDossierChapterCacheKeyFor(rawLocal.sectionCacheKey, chartIdentityKey, spec.id) ? rawLocal : undefined;
 
   if (spec.mode === 'period' && typeof spec.year === 'number') {
     const pKey = buildPeriodCacheKeyForYear(chart, spec.year);
@@ -3580,6 +3635,8 @@ export interface CriticalExportChapterInfo {
 }
 
 export interface DossierExportOptions {
+  /** Danh sách chương critical đã xác nhận; truyền vào thì cổng chặn cả nháp nếu còn thiếu. */
+  confirmedCriticalChapterIds?: readonly DossierChapterId[];
   includeManualFlagWarningsForChapters?:
     | ReadonlySet<DossierChapterId>
     | readonly DossierChapterId[];
@@ -3590,49 +3647,40 @@ export interface DossierExportOptions {
 }
 
 export type DossierExportBlockReason =
-  | 'non_v3'
   | 'qc_missing_or_stale'
-  | 'appendix_missing';
+  | 'appendix_missing'
+  | 'cl_tag_leak'
+  | 'critical_unconfirmed';
 
-/**
- * Gói C mục 6.7: tắt xuất non-v3 fail-closed mọi định dạng (HTML/MD/TXT/
- * copy/print) tại builder. v3 chỉ xuất khi có QC tươi (khớp sourceHash của
- * chương hiện tại) + appendix payload thật (B1 12 cung, B2 có dòng, B3/B4 đủ cấu trúc).
- */
-export function checkDossierExportAllowed(
-  states: Record<DossierChapterId, DossierChapterState>,
-  options?: DossierExportOptions,
-): { ok: true } | { ok: false; reason: DossierExportBlockReason; messageVi: string } {
-  const isV3 =
-    options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 ||
-    options?.recordKind === 'v3-2tier';
-  if (!isV3 || options?.recordKind === 'legacy' || options?.recordKind === 'mixed') {
-    return {
-      ok: false,
-      reason: 'non_v3',
-      messageVi:
-        'Hồ sơ này không phải mẫu v3 (2 tầng) nên tạm tắt xuất mọi định dạng (HTML/MD/TXT/sao chép/in). Hãy sinh lại hồ sơ theo mẫu v3 để xuất bản đầy đủ kèm Kết Luận Nhanh và Phụ lục B1–B4.',
-    };
-  }
-  const qc = options?.quickConclusion;
-  const qcChapters = QC_SOURCE_CHAPTER_IDS.map((id) => ({
-    id,
-    text: states[id as DossierChapterId]?.text ?? '',
-  }));
-  if (
-    !qc?.text?.trim() ||
-    qc.templateVersion !== DOSSIER_TEMPLATE_VERSION_V3 ||
-    qc.sourceHash !== computeDossierSourceHash(qcChapters)
-  ) {
-    return {
-      ok: false,
-      reason: 'qc_missing_or_stale',
-      messageVi:
-        'Chưa xuất được: Kết Luận Nhanh (QC) chưa có hoặc đã cũ so với nội dung chương hiện tại. Hãy sinh lại Kết Luận Nhanh rồi xuất.',
-    };
-  }
-  const appendix = options?.appendixPayload;
-  const appendixOk =
+/** Dấu nháp dùng chung mọi bề mặt xuất (panel 26/12/2026, O2). */
+export const DOSSIER_DRAFT_STAMP_VI = 'BẢN NHÁP — CHƯA ĐẠT CHUẨN V3/QC';
+
+export type DossierExportStateKind = 'v3-full' | 'draft-mixed' | 'draft-legacy';
+
+export interface DossierExportChapterInfo {
+  chapterId: DossierChapterId;
+  order: number;
+  titleVi: string;
+  shortLabelVi: string;
+}
+
+export interface DossierExportState {
+  kind: DossierExportStateKind;
+  isDraft: boolean;
+  labelVi: string;
+  /** Chương có nội dung nhưng không phải v3 (thiếu dấu = legacy). */
+  legacyChapters: DossierExportChapterInfo[];
+  /** Chương chưa hoàn tất/thiếu nội dung. */
+  incompleteChapters: DossierExportChapterInfo[];
+  completedCount: number;
+  qcFresh: boolean;
+  appendixOk: boolean;
+  /** Chương v3 còn thẻ trần [CL-...]/[KB-...] trong thân bài. */
+  clTagChapters: DossierExportChapterInfo[];
+}
+
+function appendixPayloadOk(appendix: DossierAppendixPayload | null | undefined): boolean {
+  return (
     Boolean(appendix) &&
     Array.isArray(appendix!.b1?.rows) &&
     appendix!.b1.rows.length >= 12 &&
@@ -3643,24 +3691,166 @@ export function checkDossierExportAllowed(
     Array.isArray(appendix!.b4?.ids) &&
     Array.isArray(appendix!.b4?.items) &&
     Array.isArray(appendix!.b4?.missingIds) &&
-    renderAppendixMarkdown(appendix!).trim().length > 0;
-  if (!appendixOk) {
+    renderAppendixMarkdown(appendix!).trim().length > 0
+  );
+}
+
+/**
+ * Trạng thái xuất suy từ templateVersion TỪNG chương (không tin cờ cấp hồ
+ * sơ — panel R4): v3 đầy đủ / nháp mixed / nháp legacy. Chương thiếu nội
+ * dung ghi chưa hoàn tất, không tự biến hồ sơ v3 thành nháp (giữ hành vi
+ * xuất CHƯA HOÀN TẤT hiện hành) nhưng QC/phụ lục vẫn là cổng của bản đầy đủ.
+ */
+export function resolveDossierExportState(
+  states: Record<DossierChapterId, DossierChapterState>,
+  options?: DossierExportOptions,
+): DossierExportState {
+  const legacyChapters: DossierExportChapterInfo[] = [];
+  const incompleteChapters: DossierExportChapterInfo[] = [];
+  const clTagChapters: DossierExportChapterInfo[] = [];
+  let v3ContentCount = 0;
+  let completedCount = 0;
+  for (const spec of DOSSIER_CHAPTER_SPECS) {
+    const st = states[spec.id];
+    const info: DossierExportChapterInfo = {
+      chapterId: spec.id,
+      order: spec.order,
+      titleVi: spec.titleVi,
+      shortLabelVi: spec.shortLabelVi,
+    };
+    const hasCompleted = st?.status === 'completed' && Boolean(st.text?.trim());
+    const hasIncomplete = st?.status === 'incomplete' && Boolean(st.incompleteText?.trim());
+    if (hasCompleted) completedCount += 1;
+    if (!hasCompleted) incompleteChapters.push(info);
+    if (hasCompleted || hasIncomplete) {
+      if (st?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3) {
+        v3ContentCount += 1;
+      } else {
+        legacyChapters.push(info);
+      }
+      const bodyText = hasCompleted ? st?.text : st?.incompleteText;
+      if (findBareSourceTags(bodyText).length > 0) clTagChapters.push(info);
+    }
+  }
+  const qc = options?.quickConclusion;
+  const qcChapters = QC_SOURCE_CHAPTER_IDS.map((id) => ({
+    id,
+    text: states[id as DossierChapterId]?.text ?? '',
+  }));
+  const qcFresh = Boolean(
+    qc?.text?.trim() &&
+      qc.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 &&
+      qc.sourceHash === computeDossierSourceHash(qcChapters) &&
+      findBareSourceTags(qc.text).length === 0,
+  );
+  const appendixOk = appendixPayloadOk(options?.appendixPayload);
+  const kind: DossierExportStateKind =
+    legacyChapters.length === 0
+      ? 'v3-full'
+      : v3ContentCount > 0
+        ? 'draft-mixed'
+        : 'draft-legacy';
+  const labelVi =
+    kind === 'v3-full'
+      ? 'v3 đầy đủ'
+      : kind === 'draft-mixed'
+        ? `nháp mixed (còn ${legacyChapters.length} chương cũ)`
+        : 'nháp legacy';
+  return {
+    kind,
+    isDraft: kind !== 'v3-full',
+    labelVi,
+    legacyChapters,
+    incompleteChapters,
+    completedCount,
+    qcFresh,
+    appendixOk,
+    clTagChapters,
+  };
+}
+
+/** Tên file xuất: nháp luôn chứa -nhap- kèm trạng thái (panel R1). */
+export function buildDossierExportFileName(
+  fileSlug: string,
+  format: 'md' | 'html',
+  state: DossierExportState,
+): string {
+  if (!state.isDraft) return `ho-so-tu-vi-${fileSlug}.${format}`;
+  const tag = state.kind === 'draft-mixed' ? 'mixed' : 'legacy';
+  return `ho-so-tu-vi-${fileSlug}-nhap-${tag}.${format}`;
+}
+
+/**
+ * Cổng xuất 3 trạng thái (Saint chốt 26/12/2026): bản v3 đầy đủ giữ
+ * fail-closed QC tươi + phụ lục B1–B4 thật + không còn thẻ [CL-...] trần
+ * (còn thẻ = fail QC); nháp mixed/legacy được xuất kèm dấu nháp, không
+ * mượn QC cũ/phụ lục thiếu để trình như bản đầy đủ. Cờ critical chưa xác
+ * nhận chặn cả nháp khi caller truyền danh sách đã xác nhận.
+ */
+export function checkDossierExportAllowed(
+  states: Record<DossierChapterId, DossierChapterState>,
+  options?: DossierExportOptions,
+):
+  | { ok: true; state: DossierExportState }
+  | { ok: false; reason: DossierExportBlockReason; messageVi: string; state: DossierExportState } {
+  const state = resolveDossierExportState(states, options);
+  if (options?.confirmedCriticalChapterIds !== undefined) {
+    const confirmed = new Set(options.confirmedCriticalChapterIds);
+    const unconfirmed = collectCriticalChaptersForExport(states).filter(
+      (c) => !confirmed.has(c.chapterId),
+    );
+    if (unconfirmed.length > 0) {
+      return {
+        ok: false,
+        reason: 'critical_unconfirmed',
+        messageVi:
+          'Chưa xuất được (kể cả bản nháp): còn chương có cờ lỗi nghiêm trọng chưa xác nhận xuất thủ công: ' +
+          unconfirmed.map((c) => c.titleVi).join('; ') +
+          '.',
+        state,
+      };
+    }
+  }
+  if (state.isDraft) return { ok: true, state };
+  if (state.clTagChapters.length > 0) {
+    return {
+      ok: false,
+      reason: 'cl_tag_leak',
+      messageVi:
+        'Chưa xuất bản đầy đủ: còn thẻ [CL-...] trần trong thân bài (fail QC) ở ' +
+        state.clTagChapters.map((c) => c.titleVi).join('; ') +
+        '. Hãy sinh lại các chương này rồi xuất.',
+      state,
+    };
+  }
+  if (!state.qcFresh) {
+    return {
+      ok: false,
+      reason: 'qc_missing_or_stale',
+      messageVi:
+        'Chưa xuất bản đầy đủ: Kết Luận Nhanh (QC) chưa có, đã cũ so với nội dung chương hiện tại, hoặc còn thẻ [CL-...]. Hãy sinh lại Kết Luận Nhanh rồi xuất.',
+      state,
+    };
+  }
+  if (!state.appendixOk) {
     return {
       ok: false,
       reason: 'appendix_missing',
       messageVi:
-        'Chưa xuất được: Phụ lục B1–B4 chưa tải đủ dữ liệu thật. Hãy tải Phụ lục B1–B4 rồi xuất lại.',
+        'Chưa xuất bản đầy đủ: Phụ lục B1–B4 chưa tải đủ dữ liệu thật. Hãy tải Phụ lục B1–B4 rồi xuất lại.',
+      state,
     };
   }
-  return { ok: true };
+  return { ok: true, state };
 }
 
 export function assertDossierExportAllowed(
   states: Record<DossierChapterId, DossierChapterState>,
   options?: DossierExportOptions,
-): void {
+): DossierExportState {
   const check = checkDossierExportAllowed(states, options);
   if (!check.ok) throw new Error(check.messageVi);
+  return check.state;
 }
 
 export function collectCriticalChaptersForExport(
@@ -3766,6 +3956,7 @@ export function injectFirstTuHoaGlossaryAcrossChapters(chapters: string[]): stri
 interface PreparedChapterExportItem {
   spec: DossierChapterSpec;
   isDone: boolean;
+  isLegacy: boolean;
   bodyMarkdown: string;
   readingMinutes: number;
   refs: ExtractedReferenceItem[];
@@ -3834,6 +4025,9 @@ function prepareAllChaptersForExport(
     items.push({
       spec,
       isDone,
+      isLegacy:
+        (isDone || Boolean(cleanInc.cleanedText)) &&
+        st?.templateVersion !== DOSSIER_TEMPLATE_VERSION_V3,
       bodyMarkdown,
       readingMinutes: 1,
       refs,
@@ -3856,6 +4050,35 @@ function prepareAllChaptersForExport(
   return { items, allRefs };
 }
 
+function draftNoticeLinesVi(state: DossierExportState): string[] {
+  if (!state.isDraft) return [];
+  const lines = [
+    `> **${DOSSIER_DRAFT_STAMP_VI}** — trạng thái: ${state.labelVi}.`,
+    '> Bản này chỉ để đọc/soát nội dung hiện có; không phải hồ sơ v3 đầy đủ kèm QC tươi và Phụ lục B1–B4.',
+  ];
+  if (state.legacyChapters.length > 0) {
+    lines.push(
+      '> Chương mẫu cũ (legacy) cần sinh lại: ' +
+        state.legacyChapters.map((c) => c.titleVi).join('; ') +
+        '.',
+    );
+  }
+  if (state.incompleteChapters.length > 0) {
+    lines.push(
+      '> Chương chưa hoàn tất: ' +
+        state.incompleteChapters.map((c) => c.titleVi).join('; ') +
+        '.',
+    );
+  }
+  lines.push(
+    state.qcFresh
+      ? '> Kết Luận Nhanh (QC) kèm theo đã cũ/không thuộc bản nháp này nên không đưa vào file.'
+      : '> Chưa có Kết Luận Nhanh (QC) tươi thuộc bản nháp này; phần tóm tắt dưới đây là bản rút gọn xác định, không phải QC v3.',
+  );
+  lines.push('> Phụ lục kèm theo là bản rút gọn xác định, không phải Phụ lục B1–B4 đầy đủ.');
+  return lines;
+}
+
 /**
  * F1 + S5 + B6 + Nhánh B (1.5.8 X1–X8): Xuất bản .MD chuẩn người đọc
  * (Header + 3 dòng tóm tắt + Kết Luận Nhanh 5 Câu + Bảng Thuật Ngữ 11 mục + Mục Lục có phút đọc & hướng dẫn + 8 Chương sạch thẻ/cảnh báo/tham chiếu/bổ sung/disclaimer + Phụ lục A/B/C + 1 câu lưu ý cuối file).
@@ -3866,7 +4089,7 @@ export function buildDossierMarkdownExport(
   exportedAt = new Date(),
   options?: DossierExportOptions,
 ): string {
-  assertDossierExportAllowed(states, options);
+  const exportState = assertDossierExportAllowed(states, options);
   const info = buildDossierHeaderMetadata(chart);
   const quickHeader = buildDossierQuickHeaderLines(chart);
   const summaryLines = buildDeterministicExecutiveSummaryVi(chart);
@@ -3876,7 +4099,12 @@ export function buildDossierMarkdownExport(
   const nextYear = focusYear + 1;
 
   const lines: string[] = [];
-  lines.push(`# HỒ SƠ LUẬN GIẢI TỬ VI THIÊN KỶ — ${info.name.toUpperCase()}`);
+  lines.push(
+    exportState.isDraft
+      ? `# ${DOSSIER_DRAFT_STAMP_VI} — HỒ SƠ LUẬN GIẢI TỬ VI THIÊN KỶ — ${info.name.toUpperCase()}`
+      : `# HỒ SƠ LUẬN GIẢI TỬ VI THIÊN KỶ — ${info.name.toUpperCase()}`,
+  );
+  if (exportState.isDraft) lines.push(...draftNoticeLinesVi(exportState));
   lines.push(`- **Đương số**: ${info.name} (${info.yinYang}) · **Cục số**: ${info.ju}`);
   lines.push(
     `- **Dương lịch**: ${info.solar} · **Âm lịch**: ${info.lunar} · **An Mệnh tại ${info.mingBranch}**: ${info.mingMajors}`,
@@ -3892,7 +4120,7 @@ export function buildDossierMarkdownExport(
     `- **Tiến độ hoàn thiện**: ${completedCount}/8 chương · **Xuất lúc**: ${exportedAt.toLocaleString('vi-VN')}`,
   );
 
-  if ((options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || options?.recordKind === "v3-2tier") && options?.quickConclusion?.text?.trim()) {
+  if (!exportState.isDraft && exportState.qcFresh && options?.quickConclusion?.text?.trim()) {
     lines.push("\n## Kết Luận Nhanh (Tầng 1)");
     lines.push(options.quickConclusion.text.trim());
   } else {
@@ -3918,18 +4146,57 @@ export function buildDossierMarkdownExport(
 
   for (const item of items) {
     lines.push(`\n---\n\n## ${item.spec.titleVi}`);
+    if (exportState.isDraft && item.isLegacy) {
+      lines.push(`> **${DOSSIER_DRAFT_STAMP_VI}** — chương mẫu cũ (legacy), cần sinh lại theo mẫu v3.`);
+    }
     lines.push(`Đọc trong ${item.readingMinutes} phút`);
     lines.push('');
     lines.push(item.bodyMarkdown);
   }
 
-  const isV3Md = options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || options?.recordKind === "v3-2tier";
-  lines.push("\n---\n\n" + (isV3Md && options?.appendixPayload ? renderAppendixMarkdown(options.appendixPayload) : buildDossierAppendicesMarkdown(chart, allRefs)));
+  lines.push(
+    "\n---\n\n" +
+      (!exportState.isDraft && options?.appendixPayload
+        ? renderAppendixMarkdown(options.appendixPayload)
+        : buildDossierAppendicesMarkdown(chart, allRefs)),
+  );
 
   lines.push(
     '\n---\n*Lưu ý: Hồ sơ phục vụ tham khảo nghiên cứu mệnh lý Tử Vi Đẩu Số theo hệ thống Thiên Kỷ.*',
   );
+  if (exportState.isDraft) {
+    lines.push(`\n**${DOSSIER_DRAFT_STAMP_VI}** — trạng thái: ${exportState.labelVi}.`);
+  }
   return lines.join('\n');
+}
+
+/**
+ * Đường in trực tiếp: cùng lớp làm sạch xuất bản (ẩn thẻ [CL-...]/
+ * [Nguồn:...], khối ghi chú kiểm chứng) + trạng thái để đóng dấu nháp.
+ */
+export function buildDossierPrintChapterTexts(
+  chart: ZiweiChart,
+  states: Record<DossierChapterId, DossierChapterState>,
+  options?: DossierExportOptions,
+): { state: DossierExportState; chapterTexts: string[] } {
+  const state = resolveDossierExportState(states, options);
+  const chapterTexts = injectFirstTuHoaGlossaryAcrossChapters(
+    DOSSIER_CHAPTER_SPECS.map((spec) => {
+      const st = states[spec.id];
+      const isDone = st?.status === 'completed' && Boolean(st.text?.trim());
+      const fallbackMd =
+        st?.incompleteText?.trim() ||
+        resolveChapterDeterministicFactSheet(chart, spec).factSheetMarkdown;
+      return cleanChapterTextForExport(
+        isDone ? st.text : fallbackMd,
+        spec.id,
+        spec.order,
+        chart,
+        !isDone,
+      ).cleanedText;
+    }),
+  );
+  return { state, chapterTexts };
 }
 
 export function buildDossierPlainTextExport(
@@ -3953,7 +4220,7 @@ export function buildDossierStandaloneHtmlExport(
   exportedAt = new Date(),
   options?: DossierExportOptions,
 ): string {
-  assertDossierExportAllowed(states, options);
+  const exportState = assertDossierExportAllowed(states, options);
   const info = buildDossierHeaderMetadata(chart);
   const { items, allRefs } = prepareAllChaptersForExport(chart, states, options);
   const completedCount = items.filter((item) => item.isDone).length;
@@ -3982,9 +4249,14 @@ export function buildDossierStandaloneHtmlExport(
             ? buildMultiYearMatrixTableHtml(chart, 10)
             : '';
 
+      const legacyStampHtml =
+        exportState.isDraft && item.isLegacy
+          ? `<div class="incomplete-banner">${DOSSIER_DRAFT_STAMP_VI} — chương mẫu cũ (legacy), cần sinh lại theo mẫu v3.</div>`
+          : '';
       if (item.isDone) {
         return `<section id="sec-${item.spec.id}" class="chapter">
         <h2>${escapeHtml(item.spec.titleVi)}</h2>
+        ${legacyStampHtml}
         <div class="chapter-meta">Đọc trong ${item.readingMinutes} phút</div>
         ${matrixPrefixHtml}
         <div class="chapter-body">${simpleMarkdownToHtml(item.bodyMarkdown)}</div>
@@ -3993,6 +4265,7 @@ export function buildDossierStandaloneHtmlExport(
 
       return `<section id="sec-${item.spec.id}" class="chapter chapter-incomplete">
       <h2>${escapeHtml(item.spec.titleVi)}</h2>
+      ${legacyStampHtml}
       <div class="chapter-meta">Đọc trong ${item.readingMinutes} phút</div>
       <div class="incomplete-banner">CHƯA HOÀN TẤT — Chương này chưa có bài luận giải AI đầy đủ.</div>
       ${matrixPrefixHtml}
@@ -4001,16 +4274,18 @@ export function buildDossierStandaloneHtmlExport(
     })
     .join('\n');
 
-  const isV3Export = options?.templateVersion === DOSSIER_TEMPLATE_VERSION_V3 || options?.recordKind === "v3-2tier";
-  const qcHtml = isV3Export && options?.quickConclusion?.text?.trim() ? `<section class="qc-section"><h2>Kết Luận Nhanh (Tầng 1)</h2>${simpleMarkdownToHtml(options.quickConclusion.text.trim())}</section>` : "";
-  const appendicesHtml = isV3Export && options?.appendixPayload ? `<section class="appendices-section">${renderAppendixHtml(options.appendixPayload)}</section>` : `<section class="appendices-section">${simpleMarkdownToHtml(buildDossierAppendicesMarkdown(chart, allRefs))}</section>`;
+  const qcHtml = !exportState.isDraft && exportState.qcFresh && options?.quickConclusion?.text?.trim() ? `<section class="qc-section"><h2>Kết Luận Nhanh (Tầng 1)</h2>${simpleMarkdownToHtml(options.quickConclusion.text.trim())}</section>` : "";
+  const appendicesHtml = !exportState.isDraft && options?.appendixPayload ? `<section class="appendices-section">${renderAppendixHtml(options.appendixPayload)}</section>` : `<section class="appendices-section">${simpleMarkdownToHtml(buildDossierAppendicesMarkdown(chart, allRefs))}</section>`;
+  const draftBannerHtml = exportState.isDraft
+    ? `<section class="draft-banner" style="border:2px solid #B45309;padding:12px 16px;margin-bottom:16px;">${simpleMarkdownToHtml(draftNoticeLinesVi(exportState).join('\n'))}</section>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hồ Sơ Luận Giải Tử Vi Thiên Kỷ — ${escapeHtml(info.name)}</title>
+  <title>${exportState.isDraft ? `${DOSSIER_DRAFT_STAMP_VI} — ` : ''}Hồ Sơ Luận Giải Tử Vi Thiên Kỷ — ${escapeHtml(info.name)}</title>
   <style>
     :root {
       color-scheme: light;
@@ -4036,6 +4311,7 @@ export function buildDossierStandaloneHtmlExport(
 </head>
 <body>
   <article class="sheet ziwei-editorial-root">
+    ${draftBannerHtml}
     ${qcHtml}
     ${pageOneHtml}
     ${glossaryHtml}
@@ -4048,6 +4324,7 @@ export function buildDossierStandaloneHtmlExport(
     ${appendicesHtml}
     <footer class="dossier-foot">
       Lưu ý: Hồ sơ phục vụ tham khảo nghiên cứu mệnh lý Tử Vi Đẩu Số theo hệ thống Thiên Kỷ.
+      ${exportState.isDraft ? `<div><strong>${DOSSIER_DRAFT_STAMP_VI}</strong> — trạng thái: ${escapeHtml(exportState.labelVi)}.</div>` : ''}
     </footer>
   </article>
 </body>

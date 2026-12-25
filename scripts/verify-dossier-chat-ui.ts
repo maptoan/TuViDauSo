@@ -177,14 +177,28 @@ function v3ExportOptions(chart: any, states: any) {
     },
   };
 }
+// Fixture xuất bản = lượt sinh mẫu v3: đóng dấu provenance từng chương có
+// nội dung (thiếu dấu nay là legacy/nháp theo panel 26/12/2026).
+function stampV3Provenance(states: any) {
+  const out: any = {};
+  for (const [id, st] of Object.entries<any>(states)) {
+    out[id] = st && (st.text?.trim() || st.incompleteText?.trim())
+      ? { ...st, templateVersion: DOSSIER_TEMPLATE_VERSION_V3 }
+      : st;
+  }
+  return out;
+}
 function buildDossierMarkdownExport(chart: any, states: any, exportedAt?: Date, options?: any) {
-  return buildDossierMarkdownExportRaw(chart, states, exportedAt, { ...v3ExportOptions(chart, states), ...options });
+  const stamped = stampV3Provenance(states);
+  return buildDossierMarkdownExportRaw(chart, stamped, exportedAt, { ...v3ExportOptions(chart, stamped), ...options });
 }
 function buildDossierStandaloneHtmlExport(chart: any, states: any, exportedAt?: Date, options?: any) {
-  return buildDossierStandaloneHtmlExportRaw(chart, states, exportedAt, { ...v3ExportOptions(chart, states), ...options });
+  const stamped = stampV3Provenance(states);
+  return buildDossierStandaloneHtmlExportRaw(chart, stamped, exportedAt, { ...v3ExportOptions(chart, stamped), ...options });
 }
 function buildDossierPlainTextExport(chart: any, states: any, exportedAt?: Date, options?: any) {
-  return buildDossierPlainTextExportRaw(chart, states, exportedAt, { ...v3ExportOptions(chart, states), ...options });
+  const stamped = stampV3Provenance(states);
+  return buildDossierPlainTextExportRaw(chart, stamped, exportedAt, { ...v3ExportOptions(chart, stamped), ...options });
 }
 
 
