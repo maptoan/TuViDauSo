@@ -202,7 +202,7 @@ function buildDossierPlainTextExport(chart: any, states: any, exportedAt?: Date,
 }
 
 
-const EXPECTED_VERSION = '1.13.2';
+const EXPECTED_VERSION = '1.13.3';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
